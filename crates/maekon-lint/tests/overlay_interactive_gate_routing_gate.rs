@@ -20,15 +20,11 @@
 //! unit-tested by `magic_overlay::tests::decide_*` and the platform probe is
 //! validated on real desktop targets.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under the workspace root")
-        .to_path_buf()
-}
+mod common;
+
+use common::workspace_root;
 
 fn read(root: &Path, rel: &str) -> String {
     let path = root.join(rel);

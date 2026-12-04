@@ -32,13 +32,9 @@ use std::path::{Path, PathBuf};
 
 const MARKER: &str = "lint:allow-unregistered-command";
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under the workspace root")
-        .to_path_buf()
-}
+mod common;
+
+use common::workspace_root;
 
 #[test]
 fn every_defined_command_is_registered_in_invoke_handler() {

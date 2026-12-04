@@ -73,6 +73,10 @@ tonic-prost = { workspace = true, optional = true }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+# Process-tree reap (Job Object) for ACP stdio subprocesses on Windows (ADR-036, #14116).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true }
+
 [dev-dependencies]
 mockito = { workspace = true }
 tokio-test = { workspace = true }

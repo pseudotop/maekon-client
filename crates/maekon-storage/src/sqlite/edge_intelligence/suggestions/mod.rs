@@ -7,6 +7,7 @@ mod legacy;
 mod row_mapper;
 mod unified;
 
+pub(crate) use context_columns::suggestion_context_columns;
 // Re-export the shared row mapper that sibling modules (events.rs,
 // calibration_store_impl.rs, integration_query_impl.rs) use directly.
 pub(crate) use row_mapper::map_local_suggestion_row;
@@ -165,6 +166,47 @@ mod tests {
             .collect::<Vec<_>>();
 
         assert_eq!(ids, vec!["active-suggestion".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn saved_suggestion_scope_survives_reopening_the_database() {
+        use maekon_core::ports::storage::StorageService;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("suggestions.db");
+        let scoped = suggestion_with_scope("scoped", "Review order", "Orders", "Review", "B-208");
+        let partial = suggestion_with_scope("partial", "Review notes", "  ", "Notes", "");
+        let unscoped = suggestion("unscoped", "Review schedule", 0);
+        {
+            let storage = SqliteStorage::open(&path, 30, None).unwrap();
+            for item in [&scoped, &partial, &unscoped] {
+                storage.save_suggestion(item).await.unwrap();
+            }
+        }
+
+        let storage = SqliteStorage::open(&path, 30, None).unwrap();
+        let rows = storage.list_suggestions(10).unwrap();
+        assert_eq!(rows.len(), 3);
+        for (item, expected_scope) in [
+            (&scoped, (Some("Orders"), Some("Review"), Some("B-208"))),
+            (&partial, (None, Some("Notes"), None)),
+            (&unscoped, (None, None, None)),
+        ] {
+            let row = rows
+                .iter()
+                .find(|row| row.suggestion_id == item.suggestion_id)
+                .unwrap();
+            assert_eq!(
+                (
+                    row.context_app.as_deref(),
+                    row.context_window.as_deref(),
+                    row.context_target_id.as_deref()
+                ),
+                expected_scope
+            );
+            assert_eq!(row.created_at, item.created_at.to_rfc3339());
+            assert_eq!(row.source, "LLM_LOCAL");
+        }
     }
 
     #[test]

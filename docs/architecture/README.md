@@ -63,8 +63,9 @@ client workspace.
 
 | [034](./ADR-034-http-core-extraction.md) | `maekon-http-core` — Shared Outbound-HTTP Substrate Below the Adapters | Proposed | new crate `maekon-http-core`, `maekon-network` as consumer, future `maekon-integration` |
 | [035](./ADR-035-release-pipeline-determinism.md) | Release Pipeline Determinism — Decide Before the Expensive Step | Accepted | release checklist and gates, release-decision evidence, toolchain determinism, public export, tag-to-assets path |
+| [036](./ADR-036-antigravity-acp-transport-and-tos-gate.md) | Antigravity ACP Transport and Subscription ToS Gate | Proposed | `provider_surface_catalog`, future `maekon-network::acp`, `subprocess_provider`, `session_manager`, `provider-surface-catalog.json` |
 
-**Next available ID**: `ADR-036`.
+**Next available ID**: `ADR-037`.
 
 ## Conventions Summary
 

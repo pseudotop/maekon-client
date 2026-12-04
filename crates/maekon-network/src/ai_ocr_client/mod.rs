@@ -406,39 +406,42 @@ impl OcrProvider for RemoteOcrProvider {
         };
         let model = self.model.as_deref().unwrap_or("");
         self.ensure_runtime_ocr_model_ready(model).await?;
-        let request_shape = self.ocr_request_shape()?;
-        match request_shape {
-            ProviderRequestShape::AnthropicMessages
-            | ProviderRequestShape::AnthropicVisionMessages => {
+        let strategy = OcrProviderStrategy::try_from(self.ocr_request_shape()?)?;
+        let mut openai_token_limit = "max_tokens";
+        match strategy {
+            OcrProviderStrategy::Anthropic => {
                 self.ensure_ocr_parameters_supported(&["model", "max_tokens", "messages"])?;
             }
-            ProviderRequestShape::OpenAiChatCompletions
-            | ProviderRequestShape::OpenAiVisionChatCompletions
-            | ProviderRequestShape::OpenAiResponses => {
+            OcrProviderStrategy::OpenAi => {
+                if provider_specs::resolved_surface_supports_parameter(
+                    self.provider_type,
+                    self.surface_id.as_deref(),
+                    provider_specs::SurfaceCapabilityKind::Ocr,
+                    "max_completion_tokens",
+                )
+                .map_err(|message| CoreError::Config {
+                    code: maekon_core::error_codes::ConfigCode::Invalid,
+                    message,
+                })? {
+                    openai_token_limit = "max_completion_tokens";
+                }
                 self.ensure_ocr_parameters_supported(&[
                     "model",
-                    "max_tokens",
+                    openai_token_limit,
                     "response_format",
                     "messages",
                 ])?;
             }
-            ProviderRequestShape::GoogleGenerateContent
-            | ProviderRequestShape::GoogleVisionAnnotate => {
+            OcrProviderStrategy::Google => {
                 self.ensure_ocr_parameters_supported(&[
                     "requests",
                     "TEXT_DETECTION",
                     "maxResults",
                 ])?;
             }
-            ProviderRequestShape::BedrockConverse => {
-                return Err(CoreError::Config {
-                    code: maekon_core::error_codes::ConfigCode::UnsupportedProviderBedrock,
-                    message: "AWS Bedrock is intentionally unsupported in this build".into(),
-                });
-            }
         }
-        let strategy = OcrProviderStrategy::try_from(request_shape)?;
-        let request_body = strategy.build_request_body(&encoded, media_type, model);
+        let request_body =
+            strategy.build_request_body(&encoded, media_type, model, openai_token_limit);
         debug!(endpoint = %self.endpoint, model = model, image_size = image.len(), "Calling external OCR API");
         let mut builder = self
             .http_client

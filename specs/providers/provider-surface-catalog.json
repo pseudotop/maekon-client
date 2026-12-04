@@ -1,6 +1,6 @@
 {
   "version": 2,
-  "updated_at": "2026-07-26T00:00:00Z",
+  "updated_at": "2026-11-28T00:00:00Z",
   "vendors": [
     {
       "vendor_id": "anthropic",
@@ -514,11 +514,13 @@
       },
       "default_models": {
         "llm_models": [
+          "gpt-6.2-sol",
           "gpt-5.4",
           "gpt-5.2",
           "gpt-5-mini"
         ],
         "ocr_models": [
+          "gpt-6.2-sol",
           "gpt-5.4",
           "gpt-5-mini"
         ]
@@ -607,6 +609,20 @@
       },
       "known_models": [
         {
+          "id": "gpt-6.2-sol",
+          "display_name": "GPT-6.2 Sol",
+          "aliases": [],
+          "id_prefixes": [],
+          "capabilities": {
+            "llm": true,
+            "ocr": true,
+            "image_input": true
+          },
+          "notes": [
+            "General-purpose Sol model."
+          ]
+        },
+        {
           "id": "gpt-5.4",
           "display_name": "GPT-5.4",
           "aliases": [],
@@ -617,7 +633,7 @@
             "image_input": true
           },
           "notes": [
-            "Preferred multimodal OpenAI surface in Maekon."
+            "Earlier multimodal OpenAI model."
           ]
         },
         {
@@ -715,7 +731,7 @@
           "supported": [
             "model",
             "messages",
-            "max_tokens",
+            "max_completion_tokens",
             "response_format"
           ],
           "unsupported": [
@@ -949,6 +965,7 @@
       },
       "default_models": {
         "llm_models": [
+          "gpt-6.2-sol",
           "gpt-5.6-sol",
           "gpt-5.6-terra",
           "gpt-5.6-luna",
@@ -957,6 +974,7 @@
           "gpt-5.2"
         ],
         "ocr_models": [
+          "gpt-6.2-sol",
           "gpt-5.6-sol",
           "gpt-5.6-terra",
           "gpt-5.6-luna",
@@ -970,6 +988,20 @@
         "ocr": "warn"
       },
       "known_models": [
+        {
+          "id": "gpt-6.2-sol",
+          "display_name": "GPT-6.2 Sol",
+          "aliases": [],
+          "id_prefixes": [],
+          "capabilities": {
+            "llm": true,
+            "ocr": true,
+            "image_input": true
+          },
+          "notes": [
+            "General-purpose Sol model."
+          ]
+        },
         {
           "id": "gpt-5.6-sol",
           "display_name": "GPT-5.6 Sol",
@@ -1189,6 +1221,7 @@
       },
       "default_models": {
         "llm_models": [
+          "gpt-6.2-sol",
           "gpt-5.6-sol",
           "gpt-5.6-terra",
           "gpt-5.6-luna",
@@ -1203,6 +1236,20 @@
         "ocr": "warn"
       },
       "known_models": [
+        {
+          "id": "gpt-6.2-sol",
+          "display_name": "GPT-6.2 Sol",
+          "aliases": [],
+          "id_prefixes": [],
+          "capabilities": {
+            "llm": true,
+            "ocr": false,
+            "image_input": true
+          },
+          "notes": [
+            "General-purpose Sol model."
+          ]
+        },
         {
           "id": "gpt-5.6-sol",
           "display_name": "GPT-5.6 Sol",
@@ -2343,6 +2390,148 @@
       },
       "references": [
         "https://antigravity.google/product/antigravity-cli?app=antigravity-ide"
+      ]
+    },
+    {
+      "surface_id": "provider_surface.google.antigravity_acp",
+      "vendor_id": "google",
+      "provider_type": "Google",
+      "display_name": "Antigravity CLI (ACP)",
+      "execution_kind": "subprocess_cli",
+      "placement_kind": "installed_cli",
+      "credential_kind": "cli_subscription",
+      "stability": "experimental",
+      "preferred_for_product_auth": false,
+      "usage_attribution": {
+        "mechanism": "client_info_name",
+        "value": "maekon",
+        "target": "Google Antigravity ACP CLI initialize clientInfo",
+        "evidence": "ACP JSON-RPC 2.0 initialize clientInfo.name (crates/maekon-network/src/acp/transport.rs; contract-tested by crates/maekon-network/tests/acp_transport_integration.rs::acp_initialize_request_carries_jsonrpc_2_and_client_info)"
+      },
+      "host_injects_token": false,
+      "tos_notes": [
+        "cli_subscription drives the user's own installed Antigravity CLI ('agy') session; Maekon does NOT read, persist, relay, or inject Antigravity credentials (host_injects_token=false).",
+        "Interactive human-attended use only; unattended or scheduled background consumption is disallowed. On 429/rate-limit/quota: back off and surface to the user without re-routing.",
+        "Live falsification confirmed 'agy acp' executes view_file and in-cwd write_to_file without emitting session/request_permission; runtime sessions MUST reject tools_enabled=false fail-closed (#12094) and route permission prompts through ApprovalDecider.",
+        "Governed by ADR-036 (docs/architecture/ADR-036-antigravity-acp-transport-and-tos-gate.md)."
+      ],
+      "catalog_strategy": "subprocess_probe",
+      "supports": {
+        "llm": true,
+        "ocr": false,
+        "model_catalog": false,
+        "context_bridge": true
+      },
+      "llm_capabilities": {
+        "structured_output": false
+      },
+      "ocr_capabilities": {
+        "strategy": "none",
+        "supports_geometry": false,
+        "supports_confidence": false,
+        "requires_image_input_model": false
+      },
+      "default_models": {
+        "llm_models": [
+          "gemini-4-neon",
+          "gemini-4-carbon",
+          "gemini-4-hydrogen"
+        ],
+        "ocr_models": []
+      },
+      "unknown_model_policy": {
+        "llm": "allow",
+        "ocr": "warn"
+      },
+      "known_models": [],
+      "parameter_profiles": {
+        "llm": {
+          "supported": [
+            "model",
+            "prompt",
+            "cwd",
+            "approval_policy"
+          ],
+          "unsupported": [
+            "response_format",
+            "json_schema"
+          ],
+          "notes": [
+            "Antigravity ACP sessions dynamically advertise available models, modes, and configOptions on session/new."
+          ]
+        },
+        "ocr": {
+          "supported": [],
+          "unsupported": [
+            "image",
+            "json_schema"
+          ],
+          "notes": [
+            "Antigravity ACP is conversation-only; headless OCR subprocess execution is unsupported."
+          ]
+        }
+      },
+      "subprocess_transport": {
+        "tool_id": "agy",
+        "executable_candidates": [
+          "agy"
+        ],
+        "auth_probe_command": [
+          "acp",
+          "--stdio"
+        ],
+        "auth_probe_mode": "acp_initialize",
+        "invocation_mode": "acp_stdio",
+        "model_flag": null,
+        "json_output_supported": true,
+        "oneshot_flags": [],
+        "session_flags": [],
+        "app_server_args": [
+          "acp",
+          "--stdio",
+          "--include-default-customizations=false",
+          "--sandbox"
+        ]
+      },
+      "compatibility": {
+        "matrix_version": "2026-12-03.adr036-acp",
+        "supported_oses": [
+          "windows",
+          "macos",
+          "linux"
+        ],
+        "minimum_supported_version": "Antigravity CLI (agy >= 1.5.20) with 'agy acp --stdio' JSON-RPC 2.0 ACP support",
+        "known_bad_versions": [
+          "manual GUI-only antigravity builds without 'agy acp --stdio' JSON-RPC 2.0 support"
+        ],
+        "version_probe_command": [
+          "--version"
+        ],
+        "auth_probe_command": [
+          "acp",
+          "--stdio"
+        ],
+        "invocation_mode": "acp_stdio",
+        "output_envelope": "json_envelope",
+        "ocr_support": "unsupported",
+        "session_support": "acp_stdio_session",
+        "ci_fake_cli_contracts": [
+          "acp_transport_integration::acp_initialize_request_carries_jsonrpc_2_and_client_info",
+          "acp_transport_integration::acp_session_new_prompt_and_string_id_permission_round_trip",
+          "acp_transport_integration::acp_process_reaps_child_and_grandchild_on_drop"
+        ],
+        "manual_live_smoke_required": false,
+        "notes": [
+          "Conversation-only ACP stdio transport (ADR-036); Unix process-group and Windows Job Object reap. Runtime session and RC-MANUAL-007 ACP initialize probe wire in Step 3 before enabling manual_live_smoke_required."
+        ]
+      },
+      "references": [
+        "https://antigravity.google/product/antigravity-cli?app=antigravity-ide",
+        "https://agentclientprotocol.com/"
+      ],
+      "related_surface_ids": [
+        "provider_surface.google.antigravity_cli",
+        "provider_surface.google.subprocess_cli"
       ]
     },
     {

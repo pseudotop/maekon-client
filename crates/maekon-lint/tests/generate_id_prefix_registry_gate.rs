@@ -47,14 +47,9 @@ use std::path::{Path, PathBuf};
 /// dynamic-prefix call site is introduced, add its `src/**` path here with a one-line reason.
 const NON_LITERAL_CALLSITE_EXCEPTIONS: &[(&str, &str)] = &[];
 
-/// Absolute path to the maekon-client workspace root (two levels above this crate manifest).
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under the workspace root")
-        .to_path_buf()
-}
+mod common;
+
+use common::workspace_root;
 
 /// The registry file that owns `USED_PREFIXES` — also excluded from the call-site scan.
 fn registry_definition_file(root: &Path) -> PathBuf {

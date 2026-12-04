@@ -60,7 +60,9 @@ fn probe_args_for_surface(
     mode: SubprocessAuthProbeMode,
 ) -> Result<Vec<String>, String> {
     match mode {
-        SubprocessAuthProbeMode::CodexAccountReadJson => app_server_args_for_surface(surface_id),
+        SubprocessAuthProbeMode::CodexAccountReadJson | SubprocessAuthProbeMode::AcpInitialize => {
+            app_server_args_for_surface(surface_id)
+        }
         _ => auth_probe_command_for_surface(surface_id),
     }
 }
@@ -80,6 +82,10 @@ fn auth_probe_runtime_for_mode(
         SubprocessAuthProbeMode::CodexAccountReadJson => Some(SubprocessAuthProbeRuntime {
             probe: probe_codex_account_read,
         }),
+        // ADR-036 (#14112): ACP initialize probe runtime lands with Step 3 once
+        // the `maekon-network::acp` transport exists; resolve to None (Unknown)
+        // fail-safely until then.
+        SubprocessAuthProbeMode::AcpInitialize => None,
         SubprocessAuthProbeMode::None => None,
     }
 }
@@ -846,6 +852,9 @@ mod tests {
                 .expect("codex app-server probe runtime should resolve")
                 .is_some()
         );
+        // ADR-036 (#14112): AcpInitialize is recognized but has no probe runtime
+        // until the ACP transport lands in Step 2/3.
+        assert!(auth_probe_runtime_for_mode(SubprocessAuthProbeMode::AcpInitialize).is_none());
     }
 
     #[test]

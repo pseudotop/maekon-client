@@ -12,7 +12,6 @@ import {
   chatProviderIdentity,
   recommendedChatTransport,
 } from '../../features/aiReadiness'
-import { defaultSurfaceModel } from '../../features/providerSurfaces'
 import { useAiReadinessSnapshot } from '../../hooks/useAiReadinessSnapshot'
 import { addErrorToast, addToast } from '../../hooks/useToast'
 import { type ErrorDisplay, useErrorDisplay } from '../../i18n/errorDisplay'
@@ -25,7 +24,7 @@ import { STATE_DOT } from './constants'
 import { useAudioCapture } from './hooks/useAudioCapture'
 import { useMessageStream } from './hooks/useMessageStream'
 import { useSessionHandlers } from './hooks/useSessionHandlers'
-import { useSessionSetup } from './hooks/useSessionSetup'
+import { resolveSessionModel, useSessionSetup } from './hooks/useSessionSetup'
 import { buildSendSessionMessageArgs } from './ipcPayloads'
 import { MessageBubble } from './MessageBubble'
 import { completeSessionTurn } from './messageStreamState'
@@ -44,6 +43,7 @@ export default function Chat() {
   const {
     httpApiSurfaces,
     httpSurfaceId,
+    configuredHttpModel,
     setHttpSurfaceId,
     sessions,
     setSessions,
@@ -93,17 +93,10 @@ export default function Chat() {
 
   // ---- Derived values ----
   const selectedHttpSurface = useMemo(
-    () => httpApiSurfaces.find((surface) => surface.surface_id === httpSurfaceId) ?? httpApiSurfaces[0] ?? null,
+    () => httpApiSurfaces.find((surface) => surface.surface_id === httpSurfaceId) ?? null,
     [httpApiSurfaces, httpSurfaceId],
   )
-  const resolvedModel = useMemo(() => {
-    const override = modelOverride.trim()
-    if (override) return override
-    if (transport === 'http_api') {
-      return defaultSurfaceModel(selectedHttpSurface ?? undefined, 'llm_api') ?? undefined
-    }
-    return undefined
-  }, [modelOverride, selectedHttpSurface, transport])
+  const resolvedModel = resolveSessionModel(modelOverride, transport, selectedHttpSurface, configuredHttpModel)
   const messageContext = useMemo(() => {
     const regime = contextRegime.trim()
     const activeApp = contextActiveApp.trim()

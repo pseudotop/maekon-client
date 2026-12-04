@@ -1,0 +1,708 @@
+{
+  "contract_version": "tmd-map-columns/1",
+  "source_items": [
+    {
+      "item_id": "child",
+      "wbs_code": "1.1",
+      "name": "=분석",
+      "depth": 1,
+      "parent_item_id": "root",
+      "order_index": 1,
+      "row_seq": 2,
+      "skill_id": "analysis",
+      "skill_label": "분석",
+      "effort": 3.5,
+      "effort_unit": "MD",
+      "is_leaf": true,
+      "depends_on": [],
+      "deliverable": "요구사항",
+      "owner_side": "vendor"
+    },
+    {
+      "item_id": "root",
+      "wbs_code": "1",
+      "name": "루트",
+      "depth": 0,
+      "parent_item_id": null,
+      "order_index": 1,
+      "row_seq": 1,
+      "skill_id": "analysis",
+      "skill_label": "분석",
+      "effort": 3.5,
+      "effort_unit": "MD",
+      "is_leaf": false,
+      "depends_on": [],
+      "deliverable": "계획서",
+      "owner_side": "vendor"
+    }
+  ],
+  "expected_projection": {
+    "sheet": "WBS",
+    "header": [
+      "WBS 코드",
+      "레벨",
+      "공수",
+      "작업명"
+    ],
+    "rows": [
+      {
+        "wbs_code": "1",
+        "level": 1,
+        "effort_value": 3.5,
+        "name": "루트"
+      },
+      {
+        "wbs_code": "1.1",
+        "level": 2,
+        "effort_value": 3.5,
+        "name": "=분석"
+      }
+    ],
+    "rollup_groups": [
+      {
+        "parent_row": 7,
+        "child_rows": [
+          8
+        ]
+      }
+    ]
+  },
+  "expected_headers": [
+    {
+      "column": "A",
+      "expected": "WBS 코드"
+    },
+    {
+      "column": "C",
+      "expected": "레벨"
+    },
+    {
+      "column": "Z",
+      "expected": "공수"
+    },
+    {
+      "column": "AA",
+      "expected": "작업명"
+    }
+  ],
+  "expected_cells": [
+    {
+      "coordinate": "A7",
+      "kind": "text",
+      "value": "1"
+    },
+    {
+      "coordinate": "C7",
+      "kind": "integer",
+      "value": 1
+    },
+    {
+      "coordinate": "Z7",
+      "kind": "formula",
+      "value": "SUM(Z8)"
+    },
+    {
+      "coordinate": "AA7",
+      "kind": "text",
+      "value": "루트"
+    },
+    {
+      "coordinate": "A8",
+      "kind": "text",
+      "value": "1.1"
+    },
+    {
+      "coordinate": "C8",
+      "kind": "integer",
+      "value": 2
+    },
+    {
+      "coordinate": "Z8",
+      "kind": "number",
+      "value": 3.5
+    },
+    {
+      "coordinate": "AA8",
+      "kind": "text",
+      "value": "=분석"
+    }
+  ],
+  "cases": [
+    {
+      "id": "single_step",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              },
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              },
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "4ca335597b48949a438f437223369004b108440c4834b6f8bde38528f62769d3",
+      "reject_reason": null
+    },
+    {
+      "id": "multiple_steps",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              }
+            ]
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              },
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"},{\"bindings\":[{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "60fee2bd6fa448d36d7de9fa9f93f40b8e75d2da1e21e79a73e0ed7803059019",
+      "reject_reason": null
+    },
+    {
+      "id": "multiple_steps_reordered",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              },
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              },
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              }
+            ]
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"},{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "e4b36a9f3bc7ee37c69c695aa52be6b5dc36e3b437b4eb7f1883f727ebfad3dc",
+      "reject_reason": null
+    },
+    {
+      "id": "cross_step_source_field",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              }
+            ]
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              },
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "wbs_code",
+                "column": "B",
+                "kind": "text",
+                "header": "다른 코드"
+              }
+            ]
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"},{\"bindings\":[{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"},{\"bindings\":[{\"column\":\"B\",\"header\":\"다른 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"}],\"type\":\"map_columns\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "518083961ccd50838b4f7592089af0d294d9eb50ca30deecc1168297a266fba9",
+      "reject_reason": "duplicate map_columns source_field: wbs_code"
+    },
+    {
+      "id": "cross_step_column",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              }
+            ]
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              },
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "item_id",
+                "column": "A",
+                "kind": "text",
+                "header": "항목 ID"
+              }
+            ]
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"},{\"bindings\":[{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"},{\"bindings\":[{\"column\":\"A\",\"header\":\"항목 ID\",\"kind\":\"text\",\"source_field\":\"item_id\"}],\"type\":\"map_columns\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "68970d302e255559507975a08861c7610b4771b62ebcf91963d84968388b05e3",
+      "reject_reason": "duplicate map_columns column: A"
+    },
+    {
+      "id": "repeated_binding",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              }
+            ]
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              },
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              }
+            ]
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"},{\"bindings\":[{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"},{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"}],\"type\":\"map_columns\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "7f802d42fb5cfab2f85dab323f0f490d44eae102897f6c4e44ee4c902756a7b0",
+      "reject_reason": "duplicate map_columns column: A"
+    },
+    {
+      "id": "same_step_source_field",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "B",
+                "kind": "text",
+                "header": "다른 코드"
+              }
+            ]
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              },
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"B\",\"header\":\"다른 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"},{\"bindings\":[{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "f7b58b31817f99d4295e35038dff2e1ffb3bdd94ae03c5e97061fea3db1d1002",
+      "reject_reason": "duplicate map_columns source_field: wbs_code"
+    },
+    {
+      "id": "same_step_column",
+      "document": {
+        "schema_version": "tmd/1",
+        "sheet": "WBS",
+        "first_data_row": 7,
+        "template_ref": {
+          "template_id": "template-contract",
+          "version_label": "1",
+          "content_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        },
+        "input": {
+          "sources": [
+            {
+              "role": "structure",
+              "source": "wbs_template_version",
+              "contract_ref": "wbs_template_version@catalog.v1"
+            }
+          ]
+        },
+        "steps": [
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "name",
+                "column": "AA",
+                "kind": "text",
+                "header": "작업명"
+              },
+              {
+                "source_field": "wbs_code",
+                "column": "A",
+                "kind": "text",
+                "header": "WBS 코드"
+              },
+              {
+                "source_field": "item_id",
+                "column": "A",
+                "kind": "text",
+                "header": "항목 ID"
+              }
+            ]
+          },
+          {
+            "type": "map_columns",
+            "bindings": [
+              {
+                "source_field": "effort_value",
+                "column": "Z",
+                "kind": "number",
+                "header": "공수"
+              },
+              {
+                "source_field": "level",
+                "column": "C",
+                "kind": "int",
+                "header": "레벨"
+              }
+            ]
+          },
+          {
+            "type": "rollup",
+            "strategy": "sum_cells",
+            "target_column": "Z",
+            "applies_to": "non_leaf_rows"
+          }
+        ]
+      },
+      "canonical_content": "{\"first_data_row\":7,\"input\":{\"sources\":[{\"contract_ref\":\"wbs_template_version@catalog.v1\",\"role\":\"structure\",\"source\":\"wbs_template_version\"}]},\"schema_version\":\"tmd/1\",\"sheet\":\"WBS\",\"steps\":[{\"bindings\":[{\"column\":\"A\",\"header\":\"WBS 코드\",\"kind\":\"text\",\"source_field\":\"wbs_code\"},{\"column\":\"A\",\"header\":\"항목 ID\",\"kind\":\"text\",\"source_field\":\"item_id\"},{\"column\":\"AA\",\"header\":\"작업명\",\"kind\":\"text\",\"source_field\":\"name\"}],\"type\":\"map_columns\"},{\"bindings\":[{\"column\":\"C\",\"header\":\"레벨\",\"kind\":\"int\",\"source_field\":\"level\"},{\"column\":\"Z\",\"header\":\"공수\",\"kind\":\"number\",\"source_field\":\"effort_value\"}],\"type\":\"map_columns\"},{\"applies_to\":\"non_leaf_rows\",\"strategy\":\"sum_cells\",\"target_column\":\"Z\",\"type\":\"rollup\"}],\"template_ref\":{\"content_hash\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"template_id\":\"template-contract\",\"version_label\":\"1\"}}",
+      "content_hash": "fdaa9e205fe2f018659c6eb898697bcf33280b90ba78f7e8650373f0d8dc2793",
+      "reject_reason": "duplicate map_columns column: A"
+    }
+  ]
+}

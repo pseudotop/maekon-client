@@ -88,6 +88,10 @@ fn extract_openai_text(response: &Value) -> Option<String> {
         }
     }
 
+    extract_openai_responses_text(response)
+}
+
+pub(crate) fn extract_openai_responses_text(response: &Value) -> Option<String> {
     if let Some(text) = response.get("output_text").and_then(|value| value.as_str()) {
         let trimmed = text.trim();
         if !trimmed.is_empty() {
@@ -96,17 +100,29 @@ fn extract_openai_text(response: &Value) -> Option<String> {
     }
 
     let mut chunks = Vec::new();
-    if let Some(outputs) = response.get("output").and_then(|value| value.as_array()) {
-        for output in outputs {
-            if let Some(content) = output.get("content").and_then(|value| value.as_array()) {
-                for part in content {
-                    if let Some(text) = part.get("text").and_then(|value| value.as_str()) {
-                        let trimmed = text.trim();
-                        if !trimmed.is_empty() {
-                            chunks.push(trimmed.to_string());
-                        }
-                    }
-                }
+    for item in response.get("output")?.as_array()? {
+        if item.get("type").is_some_and(|kind| kind != "message")
+            || item.get("role").is_some_and(|role| role != "assistant")
+        {
+            continue;
+        }
+        let Some(content) = item.get("content").and_then(Value::as_array) else {
+            continue;
+        };
+        for part in content {
+            if part
+                .get("type")
+                .is_some_and(|kind| kind != "output_text" && kind != "text")
+            {
+                continue;
+            }
+            if let Some(text) = part
+                .get("text")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                chunks.push(text);
             }
         }
     }

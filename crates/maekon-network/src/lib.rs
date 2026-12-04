@@ -48,7 +48,7 @@ pub fn default_model_for_provider(provider: &maekon_core::config::AiProviderType
     use maekon_core::config::AiProviderType;
     match provider {
         AiProviderType::Anthropic => "claude-sonnet-5",
-        AiProviderType::OpenAi => "gpt-5.4",
+        AiProviderType::OpenAi => "gpt-6.2-sol",
         AiProviderType::Google => "gemini-2.5-flash",
         AiProviderType::Ollama => "qwen3:8b",
         AiProviderType::Bedrock => "anthropic.claude-3-5-sonnet-20241022-v2:0",
@@ -60,6 +60,7 @@ pub fn default_model_for_provider(provider: &maekon_core::config::AiProviderType
 pub mod error;
 pub use error::NetworkError;
 
+pub mod acp;
 pub mod ai_llm_client;
 // Re-export from maekon-core so callers using `maekon_network::LlmCallHealth`
 // continue to compile without change.  The canonical definition lives in
@@ -97,6 +98,7 @@ pub mod local_llm_session;
 pub(crate) mod mutex_ext;
 pub mod oauth;
 pub mod ollama_discovery;
+pub mod process_tree;
 pub mod provider_model_catalog_client;
 pub mod remote_embedding_client;
 pub mod sse_client;

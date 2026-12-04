@@ -54,6 +54,7 @@ pub fn parse_subprocess_invocation_mode(raw: &str) -> Result<SubprocessInvocatio
         "gemini_cli_prompt" => Ok(SubprocessInvocationMode::GeminiCliPrompt),
         "manual_chat_gui" => Ok(SubprocessInvocationMode::ManualChatGui),
         "codex_app_server" => Ok(SubprocessInvocationMode::CodexAppServer),
+        "acp_stdio" => Ok(SubprocessInvocationMode::AcpStdio),
         other => Err(format!("Unsupported subprocess invocation mode '{other}'.")),
     }
 }
@@ -66,6 +67,8 @@ pub fn parse_subprocess_auth_probe_mode(raw: &str) -> Result<SubprocessAuthProbe
         // E21 #4868 Part 1: structured read-only `account/read` probe for the
         // codex app-server surface (replaces the text grep on that surface only).
         "codex_account_read_json" => Ok(SubprocessAuthProbeMode::CodexAccountReadJson),
+        // ADR-036 (#14112): read-only ACP stdio initialize handshake probe.
+        "acp_initialize" => Ok(SubprocessAuthProbeMode::AcpInitialize),
         other => Err(format!("Unsupported subprocess auth probe mode '{other}'.")),
     }
 }
@@ -183,6 +186,41 @@ mod tests {
         assert!(
             err.contains("Unsupported subprocess auth probe mode"),
             "unknown probe mode must report unsupported; got: {err}"
+        );
+    }
+
+    #[test]
+    fn parses_acp_stdio_invocation_mode() {
+        // ADR-036 (#14112): ACP stdio is recognized alongside existing modes.
+        assert_eq!(
+            parse_subprocess_invocation_mode("acp_stdio"),
+            Ok(SubprocessInvocationMode::AcpStdio)
+        );
+        assert_eq!(
+            serde_json::to_string(&SubprocessInvocationMode::AcpStdio).expect("serialize"),
+            "\"acp_stdio\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SubprocessInvocationMode>("\"acp_stdio\"").expect("deserialize"),
+            SubprocessInvocationMode::AcpStdio
+        );
+    }
+
+    #[test]
+    fn parses_acp_initialize_auth_probe_mode() {
+        // ADR-036 (#14112): read-only ACP initialize auth probe mode round-trips.
+        assert_eq!(
+            parse_subprocess_auth_probe_mode("acp_initialize"),
+            Ok(SubprocessAuthProbeMode::AcpInitialize)
+        );
+        assert_eq!(
+            serde_json::to_string(&SubprocessAuthProbeMode::AcpInitialize).expect("serialize"),
+            "\"acp_initialize\""
+        );
+        assert_eq!(
+            serde_json::from_str::<SubprocessAuthProbeMode>("\"acp_initialize\"")
+                .expect("deserialize"),
+            SubprocessAuthProbeMode::AcpInitialize
         );
     }
 }

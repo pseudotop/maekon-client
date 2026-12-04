@@ -1,7 +1,8 @@
-use maekon_core::config::AiProviderType;
 use maekon_core::models::memory_graph::{ClaimStatusChange, RelationEdgeProposal};
 use maekon_core::models::suggestion::Suggestion;
 
+use super::AnalysisFormat;
+use crate::ai_llm_client::extract_openai_responses_text;
 use crate::error::NetworkError;
 use maekon_http_core::provider_error_body::provider_parse_error_message;
 
@@ -51,12 +52,14 @@ pub(crate) fn parse_status_changes(text: &str) -> Vec<ClaimStatusChange> {
 pub(crate) type SuggestionCandidate = maekon_core::models::suggestion::LlmSuggestionCandidate;
 
 /// Extract text content from provider-specific response format.
-pub(crate) fn extract_text(
-    provider_type: AiProviderType,
+pub(super) fn extract_text(
+    format: AnalysisFormat,
     body: &serde_json::Value,
 ) -> Result<String, NetworkError> {
-    match provider_type {
-        AiProviderType::Anthropic => body
+    match format {
+        AnalysisFormat::Responses => extract_openai_responses_text(body)
+            .ok_or_else(|| NetworkError::Analysis("No text in OpenAI Responses output".into())),
+        AnalysisFormat::AnthropicMessages => body
             .get("content")
             .and_then(|c| c.as_array())
             .and_then(|arr| arr.first())
@@ -64,7 +67,7 @@ pub(crate) fn extract_text(
             .and_then(|t| t.as_str())
             .map(|s| s.to_string())
             .ok_or_else(|| NetworkError::Analysis("No text in Anthropic response".to_string())),
-        _ => {
+        AnalysisFormat::ChatCompletions => {
             // OpenAI / Generic / Ollama: choices[0].message.content
             body.get("choices")
                 .and_then(|c| c.as_array())

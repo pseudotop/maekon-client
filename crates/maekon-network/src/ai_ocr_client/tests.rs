@@ -320,14 +320,103 @@ fn parse_openai_vision_response_line_fallback() {
 
 #[test]
 fn strategy_openai_request_uses_image_url_and_json_mode() {
-    let payload =
-        OcrProviderStrategy::OpenAi.build_request_body("ZmFrZS1pbWFnZQ==", "image/png", "gpt");
+    let payload = OcrProviderStrategy::OpenAi.build_request_body(
+        "ZmFrZS1pbWFnZQ==",
+        "image/png",
+        "gpt",
+        "max_tokens",
+    );
     assert_eq!(payload["response_format"]["type"], "json_object");
     assert_eq!(payload["messages"][0]["content"][1]["type"], "image_url");
     let url = payload["messages"][0]["content"][1]["image_url"]["url"]
         .as_str()
         .unwrap_or("");
     assert!(url.starts_with("data:image/png;base64,"));
+}
+
+async fn assert_ocr_output_limit(
+    provider_type: AiProviderType,
+    surface_id: Option<&str>,
+    expected_field: &'static str,
+) {
+    use maekon_core::ports::ocr_provider::OcrProvider;
+
+    let mut server = mockito::Server::new_async().await;
+    let _show = server
+        .mock("POST", "/api/show")
+        .with_status(200)
+        .with_body(r#"{"capabilities":["vision"]}"#)
+        .create_async()
+        .await;
+    let result = serde_json::json!({
+        "results": [{"text": "A", "x": 0, "y": 0, "width": 4, "height": 4, "confidence": 1.0}]
+    });
+    let mock = server
+        .mock("POST", "/v1/chat/completions")
+        .match_request(move |request| {
+            let body: serde_json::Value = serde_json::from_slice(request.body().unwrap()).unwrap();
+            let other_field = if expected_field == "max_tokens" {
+                "max_completion_tokens"
+            } else {
+                "max_tokens"
+            };
+            body[expected_field] == 2048
+                && body.get(other_field).is_none()
+                && body["messages"][0]["content"][1]["type"] == "image_url"
+                && body["response_format"]["type"] == "json_object"
+        })
+        .with_status(200)
+        .with_body(
+            serde_json::json!({"choices": [{"message": {"content": result.to_string()}}]})
+                .to_string(),
+        )
+        .create_async()
+        .await;
+    let config = ExternalApiEndpoint {
+        endpoint: format!("{}/v1/chat/completions", server.url()),
+        api_key: "test-key".into(),
+        model: None,
+        timeout_secs: 10,
+        provider_type,
+        surface_id: surface_id.map(str::to_owned),
+        credential: None,
+    };
+    let provider = RemoteOcrProvider::new(
+        &config,
+        maekon_http_core::circuit_breaker::CircuitBreakerRegistry::new(),
+    )
+    .unwrap();
+    let result = provider
+        .extract_elements(b"synthetic image bytes", "png")
+        .await;
+    mock.assert_async().await;
+    assert_eq!(result.unwrap()[0].text, "A");
+}
+
+#[tokio::test]
+async fn ocr_output_limit_openai_default_surface() {
+    assert_ocr_output_limit(AiProviderType::OpenAi, None, "max_completion_tokens").await;
+}
+
+#[tokio::test]
+async fn ocr_output_limit_openai_explicit_surface() {
+    assert_ocr_output_limit(
+        AiProviderType::OpenAi,
+        Some("provider_surface.openai.direct_api"),
+        "max_completion_tokens",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn ocr_output_limit_compatible_surfaces_keep_their_catalog_contract() {
+    assert_ocr_output_limit(AiProviderType::Generic, None, "max_tokens").await;
+    assert_ocr_output_limit(
+        AiProviderType::Ollama,
+        Some("provider_surface.ollama.local_http"),
+        "max_tokens",
+    )
+    .await;
 }
 
 #[test]

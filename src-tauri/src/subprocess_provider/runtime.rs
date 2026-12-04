@@ -38,6 +38,10 @@ pub(super) fn invocation_runtime_for_mode(
         // arm therefore resolves to no headless OCR/LLM runtime here — the
         // app-server LLM path is routed via the session factory, not this map.
         SubprocessInvocationMode::CodexAppServer => None,
+        // ADR-036 (#14112): ACP stdio is a human-attended conversation session
+        // transport (routed via the future ACP session factory) and provides no
+        // headless one-shot OCR/LLM runtime here.
+        SubprocessInvocationMode::AcpStdio => None,
     }
 }
 
@@ -152,6 +156,15 @@ mod tests {
     fn codex_app_server_mode_has_no_runtime_yet() {
         use maekon_api_contracts::provider_specs::SubprocessInvocationMode;
         assert!(invocation_runtime_for_mode(SubprocessInvocationMode::CodexAppServer).is_none());
+    }
+
+    /// ADR-036 (#14112): `AcpStdio` is conversation-only and resolves to no
+    /// headless one-shot OCR/LLM runtime here, keeping future ACP catalog
+    /// surfaces out of unattended one-shot selection.
+    #[test]
+    fn acp_stdio_mode_has_no_headless_runtime() {
+        use maekon_api_contracts::provider_specs::SubprocessInvocationMode;
+        assert!(invocation_runtime_for_mode(SubprocessInvocationMode::AcpStdio).is_none());
     }
 
     /// E21 #4885 decision guard: Codex OCR stays on the `codex exec` path. The

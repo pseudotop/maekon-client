@@ -16,6 +16,7 @@ use maekon_http_core::circuit_breaker::{CircuitBreaker, CircuitBreakerRegistry};
 use maekon_http_core::resilience::endpoint_authority;
 
 mod parsers;
+pub(crate) use parsers::extract_openai_responses_text;
 mod request;
 #[cfg(test)]
 mod tests;

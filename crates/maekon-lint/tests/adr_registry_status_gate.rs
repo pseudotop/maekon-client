@@ -7,15 +7,11 @@
 //! cannot leave either locale behind.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under workspace root")
-        .to_path_buf()
-}
+mod common;
+
+use common::workspace_root;
 
 #[test]
 fn adr_document_statuses_match_both_registry_indexes() {

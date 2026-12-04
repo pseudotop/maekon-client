@@ -9,8 +9,7 @@ use maekon_core::ports::storage::StorageService;
 use maekon_core::types::TimeWindow;
 use tracing::{debug, info, warn};
 
-use super::edge_intelligence::enum_to_sql_str;
-use super::edge_intelligence::suggestion_stamp;
+use super::edge_intelligence::{enum_to_sql_str, suggestion_context_columns, suggestion_stamp};
 use super::SqliteStorage;
 use crate::error::StorageError;
 
@@ -636,12 +635,14 @@ impl StorageService for SqliteStorage {
             // server-synthesized prose never cross-broadcasts between a user's devices.
             let (hw, hc, hd) = suggestion_stamp(&clock, conn, &suggestion.source)
                 .map_err(|e| StorageError::Internal(format!("hlc stamp: {e}")))?;
+            let (context_app, context_window, context_target_id) = suggestion_context_columns(&suggestion);
             conn.execute(
                 "INSERT OR REPLACE INTO suggestions \
                  (suggestion_id, suggestion_type, source, content, priority, \
                   confidence_score, relevance_score, is_actionable, reasoning, \
-                  created_at, expires_at, hlc_wall_ms, hlc_counter, origin_device_id) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                  created_at, expires_at, context_app, context_window, context_target_id, \
+                  hlc_wall_ms, hlc_counter, origin_device_id) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
                 rusqlite::params![
                     suggestion.suggestion_id,
                     enum_to_sql_str(&suggestion.suggestion_type),
@@ -654,6 +655,9 @@ impl StorageService for SqliteStorage {
                     suggestion.reasoning,
                     suggestion.created_at.to_rfc3339(),
                     suggestion.expires_at.map(|t| t.to_rfc3339()),
+                    context_app,
+                    context_window,
+                    context_target_id,
                     hw,
                     hc,
                     hd,

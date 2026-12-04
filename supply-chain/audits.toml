@@ -2199,6 +2199,34 @@ criteria = "safe-to-deploy"
 delta = "4.1.3 -> 5.0.0"
 notes = """Major bump on the crate that carries the field and group arithmetic under ed25519-dalek, so the constant-time scalar path was followed specifically. The change that mattered looked at first like a regression: both `Scalar29::sub` and `Scalar52::sub` delete a local `black_box` helper built on `core::ptr::read_volatile`, which existed as an optimisation barrier stopping the compiler from turning the conditional reduction into a branch. It is not a regression — the barrier moves rather than disappears. The hand-rolled `underflow_mask = ((borrow >> 31) ^ 1).wrapping_sub(1)` and its masked add are replaced by `difference.conditional_add_l(Choice::from((borrow >> 31) as u8))`, which selects each limb with `u32::conditional_select(&0, &constants::L[i], condition)` from subtle, the purpose-built constant-time abstraction that carries its own barriers. The semantics were checked to be identical: the old mask was all-ones exactly when the borrow's top bit was set, and the new `Choice` is one under the same condition, so L is added on underflow in both. The source's own TODO asked for exactly this — "find a better home (or abstraction) for this" — and it is now answered. Also added is `shr1_assign`, a carrying right shift over limbs that is plain arithmetic. Scope recorded: the correctness of the curve arithmetic itself is not something a delta review establishes, and the remaining changes across the other files are API and backend reorganisation for the 5.0 release."""
 
+[[audits.curve25519-dalek]]
+who = "Codex (ONESHIM issue #14070)"
+criteria = "safe-to-deploy"
+delta = "5.0.0 -> 5.1.0"
+notes = """
+Reviewed the published delta for RUSTSEC-2026-0620. Repackaging the two
+upstream releases reproduced their registry SHA-256 digests
+b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23 and
+94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f.
+
+The build script, runtime dependencies and feature declarations are unchanged.
+The IFMA fix adjusts a fixed field-arithmetic bias. The serial square helper
+uses fixed-size limbs and wider intermediates. Both precomputed generator
+points and all eight odd multiples in each representation matched independent
+Edwards arithmetic from the RFC 8032 generator. The half-width scalar type
+checks the upper bytes on conversion. Its variable-time multiplication uses
+bounded table indices and the existing CPU feature dispatch. The new strict
+decoders add canonical re-encoding and subgroup checks as explicit APIs.
+The delta adds no raw memory access, FFI, assembly, filesystem, subprocess or
+network access. The SIMD specialization uses the existing target-feature macro.
+
+Serial and SIMD builds with tables, SIMD without tables, and IFMA with tables
+compiled from the published source. IFMA without precomputed-tables fails to
+compile because an import references a feature-gated table. The default fast
+feature of ed25519-dalek 3.0.0 enables those tables. Upstream release commit
+d0d2dd7863decd4db8e05d7c575c16cdca94b83b records the tested target matrix.
+"""
+
 [[audits.curve25519-dalek-derive]]
 who = "ONESHIM Contributors <security@oneshim.thengd.com>"
 criteria = "safe-to-deploy"
