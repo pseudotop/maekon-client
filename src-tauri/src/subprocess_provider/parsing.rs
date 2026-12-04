@@ -13,7 +13,7 @@ use super::{
     catalog_subprocess_transport, SubprocessOcrEnvelope, ACTION_SCHEMA_JSON, OCR_SCHEMA_JSON,
 };
 
-pub(crate) const DEFAULT_CODEX_SUBPROCESS_MODEL: &str = "gpt-5.6-sol";
+pub(crate) const DEFAULT_CODEX_SUBPROCESS_MODEL: &str = "gpt-6.2-sol";
 const DEFAULT_CODEX_REASONING_CONFIG: &str = "model_reasoning_effort=\"medium\"";
 
 pub(super) fn build_intent_prompt(

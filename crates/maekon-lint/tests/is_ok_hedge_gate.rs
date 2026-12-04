@@ -9,17 +9,13 @@
 //! `lint:allow-is-ok-hedge` marker comment on the call; prefer
 //! `.expect("intent")` plus value assertions instead.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MARKER: &str = "lint:allow-is-ok-hedge";
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under the workspace root")
-        .to_path_buf()
-}
+mod common;
+
+use common::workspace_root;
 
 #[test]
 fn no_is_ok_hedge_assertions_in_workspace() {

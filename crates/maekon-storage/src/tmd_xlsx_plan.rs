@@ -106,12 +106,16 @@ pub fn build_fill_plan(
     validate_projection_shape(&input.projection, &bindings)?;
 
     let mut updates = row_updates(&input.projection, &bindings, document.first_data_row)?;
-    updates.extend(rollup_updates(
+    let rollups = rollup_updates(
         &input.projection,
         &document.steps,
         &bindings,
         document.first_data_row,
-    )?);
+    )?;
+    // The subtotal formula supplies the final value for each parent cell.
+    let subtotal_cells: HashSet<_> = rollups.iter().map(|update| &update.coordinate).collect();
+    updates.retain(|update| !subtotal_cells.contains(&update.coordinate));
+    updates.extend(rollups);
     updates.sort_by_key(|update| cell_sort_key(&update.coordinate).unwrap_or((u32::MAX, u32::MAX)));
 
     Ok(TmdXlsxFillPlan {
@@ -431,9 +435,164 @@ mod tests {
         }
     }
 
+    #[derive(Deserialize)]
+    struct BindingContractFixture {
+        contract_version: String,
+        expected_projection: WbsXlsxProjection,
+        expected_headers: Vec<FixtureHeader>,
+        expected_cells: Vec<FixtureCell>,
+        cases: Vec<BindingContractCase>,
+    }
+
+    #[derive(Deserialize)]
+    struct BindingContractCase {
+        id: String,
+        canonical_content: String,
+        content_hash: String,
+        reject_reason: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct FixtureHeader {
+        column: String,
+        expected: String,
+    }
+
+    #[derive(Deserialize)]
+    struct FixtureCell {
+        coordinate: String,
+        #[serde(flatten)]
+        value: FixtureCellValue,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+    enum FixtureCellValue {
+        Text(String),
+        Integer(i64),
+        Number(f64),
+        Formula(String),
+    }
+
+    fn binding_contract_fixture() -> BindingContractFixture {
+        // Both languages read this exported fixture. The expected cells and
+        // headers are literal oracles, not recalculated from the bindings.
+        let fixture: BindingContractFixture = serde_json::from_str(include_str!(
+            "../../../api/fixtures/tmd-map-columns.v1.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture.contract_version, "tmd-map-columns/1");
+        fixture
+    }
+
+    fn contract_input(
+        fixture: &BindingContractFixture,
+        case: &BindingContractCase,
+    ) -> EffectiveWbsXlsxProjection {
+        let mut value = input();
+        value.effective.content.clone_from(&case.canonical_content);
+        value.effective.content_hash.clone_from(&case.content_hash);
+        value.projection = fixture.expected_projection.clone();
+        value
+    }
+
+    fn expected_contract_plan(fixture: &BindingContractFixture) -> TmdXlsxFillPlan {
+        TmdXlsxFillPlan {
+            sheet: fixture.expected_projection.sheet.clone(),
+            headers: fixture
+                .expected_headers
+                .iter()
+                .map(|header| HeaderExpectation {
+                    column: header.column.clone(),
+                    expected: header.expected.clone(),
+                })
+                .collect(),
+            updates: fixture
+                .expected_cells
+                .iter()
+                .map(|cell| CellUpdate {
+                    coordinate: cell.coordinate.clone(),
+                    value: match &cell.value {
+                        FixtureCellValue::Text(value) => CellValue::Text(value.clone()),
+                        FixtureCellValue::Integer(value) => CellValue::Integer(*value),
+                        FixtureCellValue::Number(value) => CellValue::Number(*value),
+                        FixtureCellValue::Formula(value) => CellValue::Formula(value.clone()),
+                    },
+                })
+                .collect(),
+            row_count: fixture.expected_projection.rows.len(),
+        }
+    }
+
+    #[test]
+    fn shared_contract_accepts_disjoint_steps_with_exact_cells() {
+        let fixture = binding_contract_fixture();
+        let expected = expected_contract_plan(&fixture);
+        assert!(fixture
+            .cases
+            .iter()
+            .any(|case| case.reject_reason.is_none()));
+        for case in fixture
+            .cases
+            .iter()
+            .filter(|case| case.reject_reason.is_none())
+        {
+            let actual = build_fill_plan(&contract_input(&fixture, case)).unwrap();
+            assert_eq!(actual, expected, "fixture case: {}", case.id);
+        }
+    }
+
+    #[test]
+    fn shared_contract_rejects_duplicate_fields_and_columns() {
+        let fixture = binding_contract_fixture();
+        assert!(fixture
+            .cases
+            .iter()
+            .any(|case| case.reject_reason.is_some()));
+        for case in &fixture.cases {
+            let Some(expected_reason) = &case.reject_reason else {
+                continue;
+            };
+            let error = build_fill_plan(&contract_input(&fixture, case)).unwrap_err();
+            assert!(
+                matches!(&error, XlsxWriterError::Malformed(reason) if reason == expected_reason),
+                "fixture case {}: {error}",
+                case.id
+            );
+        }
+    }
+
+    #[test]
+    fn shared_contract_rejects_changed_bytes_under_the_approved_hash() {
+        let fixture = binding_contract_fixture();
+        for case in fixture
+            .cases
+            .iter()
+            .filter(|case| case.reject_reason.is_none())
+        {
+            let mut value = contract_input(&fixture, case);
+            assert!(value.effective.content_hash_matches(), "{}", case.id);
+            // Valid JSON with unchanged mapping semantics still changes the
+            // approved bytes. Recanonicalizing here would hide that drift.
+            value.effective.content.push(' ');
+            let error = build_fill_plan(&value).unwrap_err();
+            assert!(
+                matches!(&error, XlsxWriterError::Malformed(reason) if reason.contains("content hash")),
+                "fixture case {}: {error}",
+                case.id
+            );
+        }
+    }
+
     #[test]
     fn binds_source_fields_to_sorted_columns_and_rollup_formula() {
         let plan = build_fill_plan(&input()).unwrap();
+        let coordinates: HashSet<_> = plan
+            .updates
+            .iter()
+            .map(|update| &update.coordinate)
+            .collect();
+        assert_eq!(coordinates.len(), plan.updates.len());
         assert_eq!(
             plan.headers
                 .iter()
@@ -452,6 +611,10 @@ mod tests {
         assert!(plan.updates.contains(&CellUpdate {
             coordinate: "I2".into(),
             value: CellValue::Formula("SUM(I3)".into())
+        }));
+        assert!(plan.updates.contains(&CellUpdate {
+            coordinate: "I3".into(),
+            value: CellValue::Number(3.5)
         }));
     }
 

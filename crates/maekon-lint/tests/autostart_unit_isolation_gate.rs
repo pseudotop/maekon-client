@@ -7,12 +7,144 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+fn json_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len() + 2);
+    escaped.push('"');
+    for ch in value.chars() {
+        match ch {
+            '"' => escaped.push_str(r#"\""#),
+            '\\' => escaped.push_str(r"\\"),
+            '\n' => escaped.push_str(r"\n"),
+            '\r' => escaped.push_str(r"\r"),
+            '\t' => escaped.push_str(r"\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(escaped, r"\u{:04x}", c as u32);
+            }
+            c => escaped.push(c),
+        }
+    }
+    escaped.push('"');
+    escaped
+}
+
+fn normalize_display_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    raw.strip_prefix(r"\\?\").unwrap_or(&raw).to_string()
+}
+
 fn client_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    // This file is compiled both as a `maekon-lint` integration test and via
+    // `#[path = ...]` inside `src-tauri`, so resolve the active client root
+    // dynamically at runtime without external crate or `mod common` coupling (#12305).
+    let runtime_manifest_dir = std::env::var_os("CARGO_MANIFEST_DIR")
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            std::fs::canonicalize(Path::new(&value)).unwrap_or_else(|err| {
+                panic!(
+                    "maekon-lint source binding failed: cannot canonicalize runtime CARGO_MANIFEST_DIR ({}): {err}",
+                    Path::new(&value).display()
+                )
+            })
+        });
+
+    let expected_root = std::env::var_os("MAEKON_LINT_EXPECTED_WORKSPACE_ROOT").map(|value| {
+        assert!(
+            !value.is_empty(),
+            "maekon-lint source binding failed: MAEKON_LINT_EXPECTED_WORKSPACE_ROOT is empty"
+        );
+        std::fs::canonicalize(Path::new(&value)).unwrap_or_else(|err| {
+            panic!(
+                "maekon-lint source binding failed: cannot canonicalize MAEKON_LINT_EXPECTED_WORKSPACE_ROOT ({}): {err}",
+                Path::new(&value).display()
+            )
+        })
+    });
+
+    let search_anchor = runtime_manifest_dir
+        .clone()
+        .or_else(|| expected_root.clone())
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
+
+    let candidate = search_anchor
         .ancestors()
         .find(|path| path.join("src-tauri/src/autostart/tests.rs").is_file())
-        .expect("client source root")
-        .to_path_buf()
+        .unwrap_or_else(|| {
+            panic!(
+                "maekon-lint source binding failed: cannot find client source root from {}",
+                search_anchor.display()
+            )
+        });
+    let resolved = std::fs::canonicalize(candidate).unwrap_or_else(|err| {
+        panic!(
+            "maekon-lint source binding failed: cannot canonicalize client source root ({}): {err}",
+            candidate.display()
+        )
+    });
+
+    if let Some(ref expected) = expected_root {
+        assert_eq!(
+            &resolved,
+            expected,
+            "maekon-lint source binding mismatch: executable resolved workspace root `{}` \
+             does not match expected `{}`",
+            normalize_display_path(&resolved),
+            normalize_display_path(expected),
+        );
+    }
+
+    if let Some(evidence_dir) = std::env::var_os("MAEKON_LINT_BINDING_EVIDENCE_DIR") {
+        static AUTOSTART_EVIDENCE_WRITTEN: std::sync::Once = std::sync::Once::new();
+        assert!(
+            !evidence_dir.is_empty(),
+            "maekon-lint source binding failed: MAEKON_LINT_BINDING_EVIDENCE_DIR is empty"
+        );
+        AUTOSTART_EVIDENCE_WRITTEN.call_once(|| {
+            let executable = std::env::current_exe()
+                .map(|p| normalize_display_path(&p))
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "maekon-lint source binding failed: cannot observe current executable: {err}"
+                    )
+                });
+            let nonce = std::env::var("MAEKON_LINT_BINDING_NONCE").unwrap_or_default();
+            let pid = std::process::id();
+            let runtime_json = runtime_manifest_dir
+                .as_deref()
+                .map(|p| json_escape(&normalize_display_path(p)))
+                .unwrap_or_else(|| "null".to_string());
+            let expected_json = expected_root
+                .as_deref()
+                .map(|p| json_escape(&normalize_display_path(p)))
+                .unwrap_or_else(|| "null".to_string());
+            let line = format!(
+                "{{\"executable\":{},\"pid\":{},\"nonce\":{},\"runtimeManifestDir\":{},\"compileTimeManifestDir\":{},\"resolvedWorkspaceRoot\":{},\"expectedWorkspaceRoot\":{}}}\n",
+                json_escape(&executable),
+                pid,
+                json_escape(&nonce),
+                runtime_json,
+                json_escape(env!("CARGO_MANIFEST_DIR")),
+                json_escape(&normalize_display_path(&resolved)),
+                expected_json,
+            );
+            let dir_path = Path::new(&evidence_dir);
+            std::fs::create_dir_all(dir_path).unwrap_or_else(|err| {
+                panic!(
+                    "maekon-lint source binding failed: cannot create evidence dir {}: {err}",
+                    dir_path.display()
+                )
+            });
+            let file_path = dir_path.join(format!("binding-autostart-{pid}.json"));
+            std::fs::write(&file_path, line).unwrap_or_else(|err| {
+                panic!(
+                    "maekon-lint source binding failed: cannot write evidence file {}: {err}",
+                    file_path.display()
+                )
+            });
+        });
+    }
+
+    resolved
 }
 
 fn test_item(source: &str, name: &str) -> String {

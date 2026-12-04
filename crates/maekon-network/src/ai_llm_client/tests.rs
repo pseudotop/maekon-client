@@ -47,7 +47,7 @@ fn openai_llm_uses_spec_default_model() {
         maekon_http_core::circuit_breaker::CircuitBreakerRegistry::new(),
     )
     .expect("provider should initialize");
-    assert_eq!(provider.model, "gpt-5.4");
+    assert_eq!(provider.model, "gpt-6.2-sol");
     assert_eq!(
         provider.intent_provider_class(),
         maekon_core::models::intent_execution::IntentProviderClass::RemoteModel

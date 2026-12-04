@@ -684,7 +684,11 @@ export async function handleStandaloneRequest(
     return jsonResponse(DEFAULT_PROVIDER_SURFACE_CATALOG)
   }
   if (path === '/api/ai/providers/models' && method === 'POST') {
-    const payload = body as { provider_type?: string } | null
+    const payload = body as { provider_type?: string; surface_id?: string } | null
+    if (payload?.surface_id) {
+      const surface = DEFAULT_PROVIDER_SURFACE_CATALOG.surfaces.find((entry) => entry.surface_id === payload.surface_id)
+      return jsonResponse({ models: surface?.default_models.llm_models ?? [] })
+    }
     const provider = String(payload?.provider_type ?? 'generic')
       .trim()
       .toLowerCase()
@@ -705,7 +709,11 @@ export async function handleStandaloneRequest(
       })
     }
     return jsonResponse({
-      models: ['gpt-5.4', 'gpt-5.2', 'gpt-5-mini'],
+      models: ['openai', 'open_ai'].includes(provider)
+        ? (DEFAULT_PROVIDER_SURFACE_CATALOG.surfaces.find(
+            (entry) => entry.surface_id === 'provider_surface.openai.direct_api',
+          )?.default_models.llm_models ?? [])
+        : [],
     })
   }
   if (path === '/api/update/status' && method === 'GET') {

@@ -9,12 +9,15 @@ import ollamaIcon from '@lobehub/icons-static-svg/icons/ollama.svg?url'
 import openaiIcon from '@lobehub/icons-static-svg/icons/openai.svg?url'
 import openrouterIcon from '@lobehub/icons-static-svg/icons/openrouter.svg?url'
 import xaiIcon from '@lobehub/icons-static-svg/icons/xai.svg?url'
-import { useCallback, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { discoverProviderModels } from '../../api/client'
+import type { ProviderModelsResponse } from '../../api/contracts'
+import { DEFAULT_PROVIDER_SURFACE_CATALOG } from '../../api/defaultProviderSurfaceCatalog'
 import { Badge, Button, Card, Input } from '../../components/ui'
+import { providerSurfaceById, resolveProviderTypeForSurface } from '../../features/providerSurfaces'
 import { colors, motion, radius, typography } from '../../styles/tokens'
 import type { BadgeColor } from '../../styles/variants'
-import { resolveApiUrl, withResolvedLocalAuthHeaders } from '../../utils/api-base'
 import { cn } from '../../utils/cn'
 import type { SettingsFormResult } from '../hooks/useSettingsForm'
 
@@ -31,6 +34,24 @@ interface ProviderDef {
   surfaceId: string
   defaultModel: string
 }
+
+const OPENAI_DIRECT = 'provider_surface.openai.direct_api'
+const openAiDefaults =
+  providerSurfaceById(DEFAULT_PROVIDER_SURFACE_CATALOG, OPENAI_DIRECT)?.default_models.llm_models ?? []
+
+function preferredOpenAiModel({ models, model_details }: ProviderModelsResponse): string | undefined {
+  const unsupported = new Set(
+    model_details?.filter((model) => model.llm_support === 'unsupported').map((model) => model.id),
+  )
+  const available = models.filter((model) => !unsupported.has(model))
+  const generalSol = available.filter((model) => /^gpt-\d+(?:\.\d+){0,2}-sol$/.test(model))
+  return (
+    generalSol.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0] ??
+    openAiDefaults.find((model) => available.includes(model))
+  )
+}
+
+type ModelProbe = { status: 'idle' | 'testing' | 'error' | 'unavailable' } | { status: 'success'; model: string }
 
 const PROVIDERS: ProviderDef[] = [
   {
@@ -54,8 +75,8 @@ const PROVIDERS: ProviderDef[] = [
     apiKeyEnv: 'OPENAI_API_KEY',
     docsUrl: 'https://platform.openai.com/api-keys',
     placeholder: 'sk-...',
-    surfaceId: 'provider_surface.openai.direct_api',
-    defaultModel: 'gpt-5.4',
+    surfaceId: OPENAI_DIRECT,
+    defaultModel: openAiDefaults[0] ?? '',
   },
   {
     id: 'groq',
@@ -210,46 +231,58 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
   const { t } = useTranslation()
   const [selected, setSelected] = useState<ProviderDef | null>(null)
   const [apiKey, setApiKey] = useState('')
-  const [testing, setTesting] = useState(false)
-  const [testResult, setTestResult] = useState<'idle' | 'success' | 'error'>('idle')
+  const [probe, setProbe] = useState<ModelProbe>({ status: 'idle' })
+  const generation = useRef(0)
   const [showAll, setShowAll] = useState(false)
+
+  useEffect(
+    () => () => {
+      generation.current += 1
+    },
+    [],
+  )
 
   const visibleProviders = showAll ? PROVIDERS : PROVIDERS.slice(0, 6)
 
-  const handleTest = useCallback(async () => {
-    if (!selected) return
-    setTesting(true)
-    setTestResult('idle')
-    try {
-      // E20-41 (#4833): resolve loopback URL and local-auth before the provider probe.
-      const url = await resolveApiUrl('/api/ai/providers/models')
-      const resp = await fetch(
-        url,
-        await withResolvedLocalAuthHeaders({
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            surface_id: selected.surfaceId,
-            endpoint: null,
-            api_key: apiKey.trim() || null,
-          }),
-        }),
-      )
-      setTestResult(resp.ok ? 'success' : 'error')
-    } catch {
-      setTestResult('error')
-    } finally {
-      setTesting(false)
-    }
-  }, [selected, apiKey])
+  function resetProbe() {
+    generation.current += 1
+    setProbe({ status: 'idle' })
+  }
 
-  const handleSave = useCallback(() => {
-    if (!selected) return
-    onSelect(selected, apiKey.trim())
+  async function testProvider(provider: ProviderDef) {
+    const current = ++generation.current
+    setProbe({ status: 'testing' })
+    let result: ModelProbe
+    try {
+      const response = await discoverProviderModels({
+        provider_type: resolveProviderTypeForSurface(DEFAULT_PROVIDER_SURFACE_CATALOG, provider.surfaceId),
+        surface_id: provider.surfaceId,
+        endpoint: null,
+        api_key: apiKey.trim(),
+      })
+      const model = provider.surfaceId === OPENAI_DIRECT ? preferredOpenAiModel(response) : provider.defaultModel
+      result = model ? { status: 'success', model } : { status: 'unavailable' }
+    } catch {
+      result = { status: 'error' }
+    }
+    if (generation.current !== current) return
+    setProbe(result)
+    return result
+  }
+
+  async function handleSave() {
+    if (!selected || probe.status === 'testing' || probe.status === 'unavailable') return
+    let model = probe.status === 'success' ? probe.model : selected.defaultModel
+    if (selected.surfaceId === OPENAI_DIRECT && probe.status === 'idle') {
+      const result = await testProvider(selected)
+      if (result?.status !== 'success') return
+      model = result.model
+    }
+    onSelect({ ...selected, defaultModel: model }, apiKey.trim())
     setSelected(null)
     setApiKey('')
-    setTestResult('idle')
-  }, [selected, apiKey, onSelect])
+    resetProbe()
+  }
 
   // Step 2: Setup form for selected provider
   if (selected) {
@@ -262,7 +295,7 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
           onClick={() => {
             setSelected(null)
             setApiKey('')
-            setTestResult('idle')
+            resetProbe()
           }}
           className={cn(
             'absolute top-4 right-4 px-2 py-1 text-xs',
@@ -294,7 +327,10 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
               data-testid="provider-wizard-api-key"
               type="password"
               value={apiKey}
-              onChange={(e) => setApiKey(e.target.value)}
+              onChange={(e) => {
+                resetProbe()
+                setApiKey(e.target.value)
+              }}
               placeholder={selected.placeholder}
               className={cn('w-full', typography.family.mono)}
             />
@@ -344,7 +380,7 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
           <Input
             id="wizard-model"
             type="text"
-            value={selected.defaultModel}
+            value={probe.status === 'success' ? probe.model : selected.defaultModel}
             readOnly
             className={cn('w-full bg-surface-hover', typography.family.mono)}
           />
@@ -352,18 +388,30 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
 
         <div className="flex items-center gap-2">
           {needsApiKey && (
-            <Button variant="secondary" onClick={handleTest} disabled={!apiKey || testing} className="text-sm">
-              {testing ? t('settings.ai.testing', 'Testing...') : t('settings.ai.testConnection', 'Test Connection')}
+            <Button
+              data-testid="provider-wizard-test"
+              variant="secondary"
+              onClick={() => testProvider(selected)}
+              disabled={!apiKey.trim() || probe.status === 'testing'}
+              className="text-sm"
+            >
+              {probe.status === 'testing'
+                ? t('settings.ai.testing', 'Testing...')
+                : t('settings.ai.testConnection', 'Test Connection')}
             </Button>
           )}
 
-          {testResult === 'success' && (
+          {probe.status === 'success' && (
             <span className={cn('text-xs', colors.semantic.success)}>{t('settings.ai.connected', 'Connected')}</span>
           )}
-          {testResult === 'error' && (
+          {probe.status === 'error' && (
             <span className={cn('text-xs', colors.semantic.error)}>
               {t('settings.ai.connectionFailed', 'Connection failed — check your API key')}
             </span>
+          )}
+
+          {probe.status === 'unavailable' && (
+            <span className={cn('text-xs', colors.semantic.error)}>{t('aiReadiness.reason.model_unavailable')}</span>
           )}
 
           <div className="flex-1" />
@@ -371,7 +419,7 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
           <Button
             variant="primary"
             onClick={handleSave}
-            disabled={needsApiKey && !apiKey}
+            disabled={(needsApiKey && !apiKey.trim()) || probe.status === 'testing' || probe.status === 'unavailable'}
             className="text-sm"
             data-testid="provider-wizard-save"
           >

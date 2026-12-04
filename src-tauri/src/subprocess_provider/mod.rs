@@ -1,3 +1,4 @@
+mod acp_auth_probe;
 mod analysis_provider;
 mod auth_probe;
 mod llm_provider;

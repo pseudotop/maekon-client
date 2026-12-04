@@ -111,6 +111,10 @@ pub enum SubprocessInvocationMode {
     /// runtime adapter lands in #4865; until then this mode is recognized but
     /// has no runtime (treated like `ManualChatGui` — `runtime_supported=false`).
     CodexAppServer,
+    /// Agent Client Protocol (ACP) stdio JSON-RPC 2.0 transport (ADR-036, #14112).
+    /// Conversation-only session transport routed via the future ACP session
+    /// factory; resolves to no headless one-shot OCR/LLM runtime here.
+    AcpStdio,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
@@ -131,6 +135,11 @@ pub enum SubprocessAuthProbeMode {
     /// legal-gated (ADR-025 Decision 4 + #4868 B4/R5) and explicitly NOT part of
     /// this mode.
     CodexAccountReadJson,
+    /// Read-only ACP stdio handshake probe (`initialize` + `session/new` /
+    /// `session/close`) for ACP-backed CLI surfaces such as Antigravity
+    /// (ADR-036, #14112). The CLI owns OAuth end-to-end (`host_injects_token:
+    /// false`); Maekon never reads, persists, relays, or injects provider tokens.
+    AcpInitialize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]

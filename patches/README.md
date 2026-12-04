@@ -298,10 +298,10 @@ tray-icon 0.25), refresh them in one PR but keep one port commit per crate (#130
 
 ## Weekly audit lane
 
-`scripts/audit-e31-experimental-patches.sh` is cheap (ripgrep pattern
-matching over `patches/` plus a `Cargo.lock` scan; no `cargo` invocation, no
-GTK/WebKitGTK system packages required) and now runs on a weekly schedule
-in `.github/workflows/maekon-client-patch-audit.yml` (workflow display name
+`scripts/audit-e31-experimental-patches.sh` scans `patches/` with ripgrep and
+checks the locked Linux dependency graph for `maekon-app --features webdriver`
+with `cargo tree`. It runs weekly in
+`.github/workflows/maekon-client-patch-audit.yml` (workflow display name
 `Maekon Client Weekly Checks`), in addition to its existing
 `workflow_dispatch` invocation in `maekon-client-private-tests.yml`'s
 `e31_linux_capture_only` lane (which bundles it with a full Linux
