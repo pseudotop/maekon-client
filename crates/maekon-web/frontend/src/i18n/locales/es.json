@@ -162,7 +162,8 @@
     "tasks": "Tareas",
     "contextHome": "Contexto",
     "assignmentEmailDraft": "Borrador de correo de asignación",
-    "wbsXlsxDraft": "Borrador WBS XLSX"
+    "wbsXlsxDraft": "Borrador WBS XLSX",
+    "purchaseQuoteReview": "Revisar presupuesto de compra"
   },
   "dashboard": {
     "metricsError": "Error al cargar las métricas del sistema",
@@ -846,7 +847,17 @@
       "tierCloud": "Nube",
       "tierOauth": "OAuth",
       "tierAws": "AWS",
-      "tierAggregator": "Aggregator"
+      "tierAggregator": "Aggregator",
+      "tierCli": "CLI local",
+      "antigravityCliNotice": "Usa tu Antigravity CLI instalado localmente (`agy acp --login`). Maekon nunca lee ni almacena tokens OAuth de Google.",
+      "discoverCliModels": "Descubrir modelos CLI",
+      "discoveringCliModels": "Descubriendo modelos CLI...",
+      "acpAgentMeta": "Agente: {{name}} {{version}}",
+      "acpAuthRequired": "Se requiere inicio de sesión en CLI. Ejecuta `agy acp --login` en tu terminal y vuelve a intentarlo.",
+      "acpDiscoveryFailed": "No se pudieron descubrir las opciones de ACP CLI. Verifica que `agy` esté instalado y accesible.",
+      "acpNoModels": "El CLI no anunció modelos disponibles.",
+      "acpMode": "Modo de ejecución",
+      "acpThoughtLevel": "Nivel de razonamiento"
     },
     "viewSetupGuide": "Ver guía de configuración",
     "viewSetupGuideDesc": "Reabrir la guía de configuración inicial.",
@@ -2541,6 +2552,12 @@
             "auth_required": "Antigravity CLI is installed but not authenticated yet. Run the provider-owned CLI sign-in flow first, then return to this panel.",
             "partially_available": "Antigravity CLI was detected, but this surface is manual GUI-only. Maekon cannot invoke it through the headless subprocess adapter yet.",
             "unavailable": "Antigravity CLI is not installed or not available on PATH."
+          },
+          "antigravity_acp": {
+            "available": "Antigravity CLI (ACP) está instalado y autenticado. Maekon puede ejecutar sesiones interactivas supervisadas mediante esta superficie CLI del proveedor.",
+            "auth_required": "Antigravity CLI (ACP) está instalado, pero aún no ha iniciado sesión. Ejecuta `agy acp --login` en tu terminal y vuelve a este panel.",
+            "partially_available": "Se detectó Antigravity CLI (ACP). Inicia sesión con `agy acp --login` para habilitar sesiones interactivas en esta superficie experimental.",
+            "unavailable": "Antigravity CLI (`agy`) no está instalado ni disponible en PATH."
           }
         },
         "ollama": {
@@ -3899,5 +3916,68 @@
         "unavailable": "La transición a Console no está disponible temporalmente."
       }
     }
+  },
+  "purchaseQuoteReview": {
+    "description": "Seleccione primero la solicitud de compra y después el presupuesto del proveedor. Maekon comprueba los importes en este dispositivo. Los archivos y los resultados no se envían al revisor.",
+    "supported": "Use las hojas XLSX en coreano compatibles, KRW y las unidades EA o BOX. El IVA del 10 % se redondea al won más cercano.",
+    "consent": "Acepto revisar en este dispositivo los dos documentos seleccionados",
+    "select": "Seleccionar solicitud y presupuesto",
+    "cancel": "Cancelar revisión",
+    "clear": "Borrar resultado",
+    "desktop": "Abra esta pantalla en la aplicación de escritorio Maekon para seleccionar archivos.",
+    "selecting": "Seleccione la solicitud de compra y después el presupuesto.",
+    "cancelling": "Cancelando la selección de archivos…",
+    "cancelled": "No se seleccionaron archivos. Si no se abrió el selector, compruebe el selector de archivos del sistema y vuelva a intentarlo.",
+    "superseded": "Esta selección ya no está activa.",
+    "failed": "No se pudieron verificar los documentos",
+    "retry": "Compruebe los archivos y vuelva a seleccionarlos.",
+    "match": "El importe declarado coincide",
+    "mismatch": "El importe declarado difiere",
+    "case": "Expediente",
+    "requestRevision": "Revisión de la solicitud",
+    "requestHash": "SHA-256 de la solicitud",
+    "quoteRevision": "Revisión del presupuesto",
+    "quoteHash": "SHA-256 del presupuesto",
+    "requestTotal": "Total de la solicitud",
+    "requestTotalSource": "Celda del total de la solicitud",
+    "subtotal": "Subtotal del presupuesto",
+    "tax": "IVA",
+    "total": "Total calculado del presupuesto",
+    "claimed": "Total declarado por el proveedor",
+    "claimedSource": "Celda del total declarado",
+    "difference": "Diferencia (declarado menos calculado)",
+    "evidence": "Partidas y celdas de origen",
+    "item": "Partida",
+    "field": "Campo",
+    "value": "Valor",
+    "requestCell": "Celda de la solicitud",
+    "quoteCell": "Celda del presupuesto",
+    "code": "Código de artículo",
+    "quantity": "Cantidad",
+    "unit": "Unidad",
+    "unit_price": "Precio unitario (KRW)",
+    "amount": "Importe de la partida (KRW)",
+    "errors": {
+      "unreadable": "No se pudo leer un archivo seleccionado.",
+      "too_large": "El libro supera el tamaño permitido.",
+      "unsupported_format": "El archivo no es un libro XLSX de compras compatible.",
+      "unsupported_currency": "Use un presupuesto en KRW.",
+      "unsupported_unit": "Use las unidades EA o BOX.",
+      "missing_evidence": "Falta una hoja, un campo o una celda de origen obligatorios.",
+      "ambiguous_evidence": "Hay más de un origen para un campo obligatorio.",
+      "untrusted_formula": "No se puede verificar una fórmula a partir de sus celdas de origen.",
+      "invalid_number": "Una celda numérica contiene un valor no válido.",
+      "overflow": "Un importe supera el intervalo numérico admitido.",
+      "case_mismatch": "Los documentos corresponden a expedientes diferentes.",
+      "item_mismatch": "Los códigos de artículo o los detalles de las partidas no coinciden.",
+      "invalid_request": "La aplicación no pudo aceptar esta selección.",
+      "arithmetic_mismatch": "Un importe o total calculado no coincide con sus celdas de origen.",
+      "invalid_response": "La aplicación devolvió un resultado incompleto o incoherente.",
+      "bridge_unavailable": "El selector de archivos de escritorio no pudo confirmar la operación."
+    }
+  },
+  "agent": {
+    "approvalTitle": "Aprobación de acción del agente",
+    "approvalTitleWithProvider": "Aprobación de {{provider}}"
   }
 }

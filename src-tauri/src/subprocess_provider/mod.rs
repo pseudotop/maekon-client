@@ -1,3 +1,5 @@
+mod acp_auth_probe;
+pub(crate) mod acp_discovery;
 mod analysis_provider;
 mod auth_probe;
 mod llm_provider;
@@ -29,6 +31,7 @@ use maekon_api_contracts::provider_specs::{
 
 // ── Re-exports ────────────────────────────────────────────────
 
+pub use acp_discovery::SubprocessAcpDiscoveryAdapter;
 pub use analysis_provider::SubprocessAnalysisProvider;
 pub use llm_provider::SubprocessLlmProvider;
 pub use ocr_provider::SubprocessOcrProvider;

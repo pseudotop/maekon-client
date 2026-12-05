@@ -41,6 +41,8 @@ fn returns_google_catalog_shape() {
 
 #[test]
 fn codex_surfaces_default_to_gpt_5_6_sol() {
+    // Preserve the exact CRT-PRV-AI-016 cargo test filter name while verifying
+    // the upgraded GPT-6.2 Sol Codex catalog default (#14058).
     for surface_id in [
         "provider_surface.openai.subprocess_cli",
         "provider_surface.openai.codex_app_server",
@@ -49,8 +51,41 @@ fn codex_surfaces_default_to_gpt_5_6_sol() {
             .expect("model should resolve");
         assert_eq!(
             model.as_deref(),
-            Some("gpt-5.6-sol"),
-            "{surface_id} must share the GPT-5.6 Sol default"
+            Some("gpt-6.2-sol"),
+            "{surface_id} must share the current Sol default"
+        );
+    }
+}
+
+#[test]
+fn openai_direct_and_codex_surfaces_default_to_sol_for_supported_capabilities() {
+    for (surface_id, capability) in [
+        (
+            "provider_surface.openai.direct_api",
+            SurfaceCapabilityKind::Llm,
+        ),
+        (
+            "provider_surface.openai.direct_api",
+            SurfaceCapabilityKind::Ocr,
+        ),
+        (
+            "provider_surface.openai.subprocess_cli",
+            SurfaceCapabilityKind::Llm,
+        ),
+        (
+            "provider_surface.openai.subprocess_cli",
+            SurfaceCapabilityKind::Ocr,
+        ),
+        (
+            "provider_surface.openai.codex_app_server",
+            SurfaceCapabilityKind::Llm,
+        ),
+    ] {
+        let model = default_surface_model(surface_id, capability).expect("model should resolve");
+        assert_eq!(
+            model.as_deref(),
+            Some("gpt-6.2-sol"),
+            "{surface_id} default"
         );
     }
 }
@@ -476,6 +511,100 @@ fn records_antigravity_as_manual_gui_cli_not_default_llm_runtime() {
         transport.invocation_mode,
         SubprocessInvocationMode::ManualChatGui
     );
+}
+
+#[test]
+fn antigravity_acp_surface_resolves_with_adr036_contract_and_preserves_google_defaults() {
+    let surface = provider_surface_spec("provider_surface.google.antigravity_acp")
+        .expect("antigravity_acp surface should exist");
+    assert_eq!(surface.display_name, "Antigravity CLI (ACP)");
+    assert_eq!(surface.stability, SurfaceStability::Experimental);
+    assert!(!surface.preferred_for_product_auth);
+    assert_eq!(surface.credential_kind, "cli_subscription");
+    assert!(surface.supports.llm);
+    assert!(!surface.supports.ocr);
+    assert!(surface.supports.context_bridge);
+
+    let raw_catalog: serde_json::Value =
+        serde_json::from_str(crate::provider_surface::PROVIDER_SURFACE_CATALOG_JSON)
+            .expect("catalog JSON should parse");
+    let raw_surface = raw_catalog["surfaces"]
+        .as_array()
+        .expect("surfaces must be array")
+        .iter()
+        .find(|item| item["surface_id"] == "provider_surface.google.antigravity_acp")
+        .expect("antigravity_acp must exist in raw JSON");
+    assert_eq!(raw_surface["host_injects_token"], false);
+
+    let transport = subprocess_transport("provider_surface.google.antigravity_acp")
+        .expect("antigravity_acp subprocess transport should resolve");
+    assert_eq!(transport.tool_id, "agy");
+    assert_eq!(transport.executable_candidates, vec!["agy".to_string()]);
+    assert_eq!(
+        transport.invocation_mode,
+        SubprocessInvocationMode::AcpStdio
+    );
+    assert_eq!(
+        transport.auth_probe_mode,
+        SubprocessAuthProbeMode::AcpInitialize
+    );
+    assert_eq!(
+        transport.app_server_args,
+        vec![
+            "acp".to_string(),
+            "--stdio".to_string(),
+            "--include-default-customizations=false".to_string(),
+            "--sandbox".to_string(),
+        ]
+    );
+
+    let compatibility = surface
+        .compatibility
+        .as_ref()
+        .expect("antigravity_acp must declare compatibility");
+    assert_eq!(
+        compatibility.supported_oses,
+        vec![
+            "windows".to_string(),
+            "macos".to_string(),
+            "linux".to_string(),
+        ]
+    );
+    assert_eq!(compatibility.ocr_support, "unsupported");
+    assert_eq!(compatibility.session_support, "acp_stdio_session");
+    assert!(!compatibility.manual_live_smoke_required);
+    assert!(compatibility.ci_fake_cli_contracts.len() >= 3);
+
+    // Adding antigravity_acp must not alter the preferred Google subscription CLI default.
+    assert_eq!(
+        default_surface_id_for_access_mode(
+            AiProviderType::Google,
+            AiAccessMode::ProviderSubscriptionCli,
+            SurfaceCapabilityKind::Llm,
+        )
+        .expect("google subprocess default should resolve"),
+        Some("provider_surface.google.subprocess_cli")
+    );
+}
+
+#[test]
+fn rejects_antigravity_acp_surface_when_ci_fake_cli_contracts_empty() {
+    let mut catalog = list_provider_surface_specs().expect("surface catalog should load");
+    let surface = catalog
+        .surfaces
+        .iter_mut()
+        .find(|surface| surface.surface_id == "provider_surface.google.antigravity_acp")
+        .expect("antigravity_acp surface should exist");
+    surface
+        .compatibility
+        .as_mut()
+        .expect("compatibility should exist")
+        .ci_fake_cli_contracts
+        .clear();
+
+    let err = validate_surface_catalog(&catalog)
+        .expect_err("empty ci_fake_cli_contracts must fail catalog validation");
+    assert!(err.contains("ci_fake_cli_contracts"));
 }
 
 #[test]

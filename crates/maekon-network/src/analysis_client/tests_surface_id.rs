@@ -27,8 +27,8 @@ mod tests {
     }
 
     /// AC2 — THE headline defect. The catalog's Google LLM surface is
-    /// `google_generate_content`, but this client only ever sends a fixed
-    /// chat-completions body and parses `choices[]`. It used to send that body
+    /// `google_generate_content`, which this client does not implement.
+    /// It used to send a chat-completions body
     /// (plus a wrong `Authorization: Bearer`) to `…:generateContent` and fail
     /// with a confusing downstream error. It must now fail closed BEFORE any
     /// request is issued.
@@ -165,5 +165,109 @@ mod tests {
             .await
             .expect("openai path must succeed");
         mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn openai_responses_summary_uses_the_catalog_protocol() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/v1/responses")
+            .match_header("authorization", "Bearer test-key")
+            .match_body(mockito::Matcher::Json(serde_json::json!({
+                "model": "test-model",
+                "instructions": "Summarize the count.",
+                "input": "Counted 6 bolts.",
+                "max_output_tokens": 1024
+            })))
+            .with_status(200)
+            .with_body(serde_json::json!({
+                "output": [
+                    {"type": "reasoning", "role": "assistant", "content": [{"type": "text", "text": "scratch"}]},
+                    {"type": "message", "role": "user", "content": [{"type": "text", "text": "Counted 6 bolts."}]},
+                    {"type": "message", "role": "assistant", "content": [
+                        {"type": "output_text", "text": "Six counted."},
+                        {"type": "reasoning_text", "text": "internal note"},
+                        {"type": "refusal", "refusal": "unrelated"},
+                        {"type": "text", "text": "Ready to review."}
+                    ]}
+                ]
+            }).to_string())
+            .create_async()
+            .await;
+        let config = endpoint_with_surface(
+            format!("{}/v1/responses", server.url()),
+            AiProviderType::OpenAi,
+            None,
+            "test-key",
+        );
+        let client = AnalysisClient::new(&config, CircuitBreakerRegistry::new());
+        let summary = client
+            .summarize_text("Counted 6 bolts.", "Summarize the count.")
+            .await
+            .unwrap();
+        assert_eq!(summary, "Six counted.\nReady to review.");
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn openai_responses_suggestions_read_the_output_text() {
+        let mut server = mockito::Server::new_async().await;
+        let mock = server
+            .mock("POST", "/edge/v1/responses/")
+            .match_body(mockito::Matcher::PartialJson(serde_json::json!({"input": "B-208"})))
+            .with_status(200)
+            .with_body(serde_json::json!({
+                "output_text": r#"[{"type":"ProductivityTip","content":"Review B-208","confidence":0.9}]"#
+            }).to_string())
+            .create_async()
+            .await;
+        let config = endpoint_with_surface(
+            format!("{}/edge/v1/responses/", server.url()),
+            AiProviderType::OpenAi,
+            Some("provider_surface.openai.direct_api"),
+            "test-key",
+        );
+        let client = AnalysisClient::new(&config, CircuitBreakerRegistry::new());
+        let suggestions = client.analyze("B-208", "Suggest a review.").await.unwrap();
+        assert_eq!(suggestions.len(), 1);
+        assert_eq!(suggestions[0].content, "Review B-208");
+        mock.assert_async().await;
+    }
+
+    #[tokio::test]
+    async fn openai_analysis_requires_the_configured_response_envelope() {
+        let mut server = mockito::Server::new_async().await;
+        let chat = serde_json::json!({"choices": [{"message": {"content": "six"}}]});
+        let responses = serde_json::json!({"output_text": "six"});
+        for (url, body, expected) in [
+            ("/v1/responses", &chat, None),
+            ("/v1/chat/completions", &responses, None),
+            ("/v1/chat/completions", &chat, Some("six")),
+        ] {
+            let mock = server
+                .mock("POST", url)
+                .with_status(200)
+                .with_body(body.to_string())
+                .create_async()
+                .await;
+            let config = endpoint_with_surface(
+                format!("{}{url}", server.url()),
+                AiProviderType::OpenAi,
+                Some("provider_surface.openai.direct_api"),
+                "test-key",
+            );
+            let client = AnalysisClient::new(&config, CircuitBreakerRegistry::new());
+            match expected {
+                Some(text) => {
+                    assert_eq!(client.summarize_text("count", "sum").await.unwrap(), text)
+                }
+                None => assert!(matches!(
+                    client.summarize_text("count", "sum").await,
+                    Err(CoreError::Analysis { .. })
+                )),
+            }
+            mock.assert_async().await;
+            mock.remove_async().await;
+        }
     }
 }

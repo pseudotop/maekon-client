@@ -34,6 +34,12 @@ fn main() -> Result<(), serde_json::Error> {
     generator.subschema_for::<maekon_api_contracts::ai_providers::ProviderModelsRequest>();
     generator.subschema_for::<maekon_api_contracts::ai_providers::ProviderDiscoveredModel>();
     generator.subschema_for::<maekon_api_contracts::ai_providers::ProviderModelsResponse>();
+    generator.subschema_for::<maekon_api_contracts::ai_providers::AcpSurfaceDiscoveryRequest>();
+    generator.subschema_for::<maekon_api_contracts::ai_providers::AcpModelOption>();
+    generator.subschema_for::<maekon_api_contracts::ai_providers::AcpModeOption>();
+    generator.subschema_for::<maekon_api_contracts::ai_providers::AcpConfigOptionValue>();
+    generator.subschema_for::<maekon_api_contracts::ai_providers::AcpConfigOption>();
+    generator.subschema_for::<maekon_api_contracts::ai_providers::AcpSurfaceDiscovery>();
     generator.subschema_for::<maekon_api_contracts::annotations::CreateAnnotationRequest>();
     generator.subschema_for::<maekon_api_contracts::audit_export::AuditExportEntryDto>();
     generator.subschema_for::<maekon_api_contracts::audit_export::AuditExportQuery>();

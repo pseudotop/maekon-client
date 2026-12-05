@@ -13,6 +13,7 @@ use maekon_api_contracts::bug_report::BugReportBundleDto;
 use maekon_api_contracts::integration::IntegrationOutboundRuntimeStatus;
 use maekon_core::config::CredentialBackendKind;
 use maekon_core::config_manager::ConfigManager;
+use maekon_core::ports::acp_discovery::AcpSurfaceDiscoveryPort;
 use maekon_core::ports::adaptive_search::AdaptiveSearchPort;
 use maekon_core::ports::audit_chain_verifier::AuditChainVerifierPort;
 use maekon_core::ports::audit_log::AuditLogPort;
@@ -261,6 +262,7 @@ pub struct AnalysisState {
     /// off-by-default state is inside the port (empty projection), not here.
     pub memory_graph_projection: Option<Arc<dyn MemoryGraphProjectionPort>>,
     pub model_catalog_client: Option<Arc<dyn ProviderModelCatalogPort>>,
+    pub acp_discovery: Option<Arc<dyn AcpSurfaceDiscoveryPort>>,
     pub override_store: Option<Arc<dyn OverrideStore>>,
     pub recluster_requested: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub coaching_engine: Option<Arc<dyn CoachingPort>>,

@@ -1,4 +1,5 @@
 pub mod accessibility;
+pub mod acp_discovery;
 pub mod adaptive_scorer_store;
 pub mod adaptive_search;
 pub mod analysis_provider;

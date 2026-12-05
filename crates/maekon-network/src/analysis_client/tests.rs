@@ -16,7 +16,7 @@ mod tests {
     use crate::analysis_client::responses::{
         candidate_to_suggestion, extract_text, parse_candidates, SuggestionCandidate,
     };
-    use crate::analysis_client::AnalysisClient;
+    use crate::analysis_client::{AnalysisClient, AnalysisFormat};
 
     #[test]
     fn parse_valid_json_response() {
@@ -200,7 +200,7 @@ mod tests {
         let body = serde_json::json!({
             "content": [{"type": "text", "text": "[{\"type\": \"ProductivityTip\", \"content\": \"test\", \"confidence\": 0.8}]"}]
         });
-        let text = extract_text(AiProviderType::Anthropic, &body).unwrap();
+        let text = extract_text(AnalysisFormat::AnthropicMessages, &body).unwrap();
         assert!(text.contains("ProductivityTip"));
     }
 
@@ -209,14 +209,14 @@ mod tests {
         let body = serde_json::json!({
             "choices": [{"message": {"content": "[]"}}]
         });
-        let text = extract_text(AiProviderType::OpenAi, &body).unwrap();
+        let text = extract_text(AnalysisFormat::ChatCompletions, &body).unwrap();
         assert_eq!(text, "[]");
     }
 
     #[test]
     fn extract_text_missing_content_returns_error() {
         let body = serde_json::json!({"choices": []});
-        let err = extract_text(AiProviderType::OpenAi, &body).unwrap_err();
+        let err = extract_text(AnalysisFormat::ChatCompletions, &body).unwrap_err();
         assert!(
             matches!(err, NetworkError::Analysis(_)),
             "empty choices must return NetworkError::Analysis, got: {err:?}"

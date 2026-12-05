@@ -225,7 +225,7 @@ pub fn template_structure_hash(input: &[u8]) -> Result<String, XlsxWriterError> 
     Ok(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
-fn workbook_sheet_names(workbook_xml: &[u8]) -> Result<Vec<String>, XlsxWriterError> {
+pub(super) fn workbook_sheet_names(workbook_xml: &[u8]) -> Result<Vec<String>, XlsxWriterError> {
     let mut names = Vec::new();
     let mut reader = secure_reader(workbook_xml);
     let mut buffer = Vec::new();
@@ -421,7 +421,7 @@ pub fn persist_atomic(path: &Path, data: &[u8]) -> Result<(), XlsxWriterError> {
     Ok(())
 }
 
-fn validate_archive(input: &[u8]) -> Result<(), XlsxWriterError> {
+pub(super) fn validate_archive(input: &[u8]) -> Result<(), XlsxWriterError> {
     if input.len() > MAX_TEMPLATE_BYTES {
         return Err(XlsxWriterError::TemplateTooLarge {
             actual: input.len(),
@@ -494,19 +494,19 @@ fn is_unsafe_workbook_part(name: &str) -> bool {
 /// stream, so those checks bound nothing on their own. Sheets may also alias one
 /// part, which a per-entry total never sees. Every part read therefore draws the
 /// bytes it actually produced from this budget.
-struct PartReadBudget {
+pub(super) struct PartReadBudget {
     remaining: u64,
 }
 
 impl PartReadBudget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             remaining: MAX_DECOMPRESSED_BYTES,
         }
     }
 }
 
-fn read_required_part<R: Read + std::io::Seek>(
+pub(super) fn read_required_part<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
     budget: &mut PartReadBudget,
@@ -515,7 +515,7 @@ fn read_required_part<R: Read + std::io::Seek>(
         .ok_or_else(|| XlsxWriterError::MissingPart(name.to_owned()))
 }
 
-fn read_optional_part<R: Read + std::io::Seek>(
+pub(super) fn read_optional_part<R: Read + std::io::Seek>(
     archive: &mut ZipArchive<R>,
     name: &str,
     budget: &mut PartReadBudget,
@@ -550,7 +550,7 @@ fn read_optional_part<R: Read + std::io::Seek>(
     Ok(Some(body))
 }
 
-fn resolve_worksheet_part(
+pub(super) fn resolve_worksheet_part(
     workbook_xml: &[u8],
     rels_xml: &[u8],
     sheet_name: &str,
@@ -638,7 +638,7 @@ fn normalize_worksheet_target(target: &str) -> Result<String, XlsxWriterError> {
     Ok(joined)
 }
 
-fn parse_shared_strings(xml: &[u8]) -> Result<Vec<String>, XlsxWriterError> {
+pub(super) fn parse_shared_strings(xml: &[u8]) -> Result<Vec<String>, XlsxWriterError> {
     let events = parse_xml_events(xml, SHARED_STRINGS_PART)?;
     let mut values = Vec::new();
     let mut index = 0;
@@ -717,7 +717,7 @@ fn detect_header_drift(
     }))
 }
 
-fn cell_text(
+pub(super) fn cell_text(
     start: &BytesStart<'_>,
     body: &[Event<'static>],
     shared_strings: &[String],
@@ -738,7 +738,10 @@ fn cell_text(
     Ok(raw)
 }
 
-fn text_nodes(events: &[Event<'static>], target: &str) -> Result<String, XlsxWriterError> {
+pub(super) fn text_nodes(
+    events: &[Event<'static>],
+    target: &str,
+) -> Result<String, XlsxWriterError> {
     let mut depth = 0_u32;
     let mut value = String::new();
     for event in events {
@@ -1094,7 +1097,10 @@ fn rebuild_archive(
     Ok(destination.finish()?.into_inner())
 }
 
-fn parse_xml_events(xml: &[u8], part_name: &str) -> Result<Vec<Event<'static>>, XlsxWriterError> {
+pub(super) fn parse_xml_events(
+    xml: &[u8],
+    part_name: &str,
+) -> Result<Vec<Event<'static>>, XlsxWriterError> {
     let mut reader = secure_reader(xml);
     let mut buffer = Vec::new();
     let mut events = Vec::new();
@@ -1127,7 +1133,7 @@ fn secure_reader(xml: &[u8]) -> Reader<Cursor<&[u8]>> {
     reader
 }
 
-fn matching_end(
+pub(super) fn matching_end(
     events: &[Event<'static>],
     start_index: usize,
     name: &str,
@@ -1154,7 +1160,7 @@ fn is_start(event: &Event<'_>, name: &str) -> bool {
     matches!(event, Event::Start(start) if local_name(start.name().as_ref()) == name)
 }
 
-fn local_name(name: &str) -> &str {
+pub(super) fn local_name(name: &str) -> &str {
     name.rsplit(':').next().unwrap_or(name)
 }
 
@@ -1173,7 +1179,10 @@ fn attribute_value(start: &BytesStart<'_>, key: &str) -> Result<Option<String>, 
     Ok(None)
 }
 
-fn event_attribute(start: &BytesStart<'_>, key: &str) -> Result<Option<String>, XlsxWriterError> {
+pub(super) fn event_attribute(
+    start: &BytesStart<'_>,
+    key: &str,
+) -> Result<Option<String>, XlsxWriterError> {
     for attribute in start.attributes() {
         let attribute = attribute.map_err(|error| XlsxWriterError::Malformed(error.to_string()))?;
         if local_name(attribute.key.as_ref()) == key {
@@ -1221,7 +1230,7 @@ fn clone_start_without(
     Ok(Event::Start(clone.into_owned()))
 }
 
-fn parse_cell_reference(reference: &str) -> Result<(u32, u32), XlsxWriterError> {
+pub(super) fn parse_cell_reference(reference: &str) -> Result<(u32, u32), XlsxWriterError> {
     let split = reference
         .find(|character: char| character.is_ascii_digit())
         .ok_or_else(|| XlsxWriterError::InvalidCellReference(reference.to_owned()))?;
@@ -1257,7 +1266,7 @@ fn column_index(column: &str) -> Result<u32, XlsxWriterError> {
     Ok(index)
 }
 
-fn column_name(mut index: u32) -> String {
+pub(super) fn column_name(mut index: u32) -> String {
     let mut bytes = Vec::new();
     while index > 0 {
         index -= 1;

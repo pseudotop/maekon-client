@@ -2199,6 +2199,34 @@ criteria = "safe-to-deploy"
 delta = "4.1.3 -> 5.0.0"
 notes = """Major bump on the crate that carries the field and group arithmetic under ed25519-dalek, so the constant-time scalar path was followed specifically. The change that mattered looked at first like a regression: both `Scalar29::sub` and `Scalar52::sub` delete a local `black_box` helper built on `core::ptr::read_volatile`, which existed as an optimisation barrier stopping the compiler from turning the conditional reduction into a branch. It is not a regression — the barrier moves rather than disappears. The hand-rolled `underflow_mask = ((borrow >> 31) ^ 1).wrapping_sub(1)` and its masked add are replaced by `difference.conditional_add_l(Choice::from((borrow >> 31) as u8))`, which selects each limb with `u32::conditional_select(&0, &constants::L[i], condition)` from subtle, the purpose-built constant-time abstraction that carries its own barriers. The semantics were checked to be identical: the old mask was all-ones exactly when the borrow's top bit was set, and the new `Choice` is one under the same condition, so L is added on underflow in both. The source's own TODO asked for exactly this — "find a better home (or abstraction) for this" — and it is now answered. Also added is `shr1_assign`, a carrying right shift over limbs that is plain arithmetic. Scope recorded: the correctness of the curve arithmetic itself is not something a delta review establishes, and the remaining changes across the other files are API and backend reorganisation for the 5.0 release."""
 
+[[audits.curve25519-dalek]]
+who = "Codex (ONESHIM issue #14070)"
+criteria = "safe-to-deploy"
+delta = "5.0.0 -> 5.1.0"
+notes = """
+Reviewed the published delta for RUSTSEC-2026-0620. Repackaging the two
+upstream releases reproduced their registry SHA-256 digests
+b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23 and
+94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f.
+
+The build script, runtime dependencies and feature declarations are unchanged.
+The IFMA fix adjusts a fixed field-arithmetic bias. The serial square helper
+uses fixed-size limbs and wider intermediates. Both precomputed generator
+points and all eight odd multiples in each representation matched independent
+Edwards arithmetic from the RFC 8032 generator. The half-width scalar type
+checks the upper bytes on conversion. Its variable-time multiplication uses
+bounded table indices and the existing CPU feature dispatch. The new strict
+decoders add canonical re-encoding and subgroup checks as explicit APIs.
+The delta adds no raw memory access, FFI, assembly, filesystem, subprocess or
+network access. The SIMD specialization uses the existing target-feature macro.
+
+Serial and SIMD builds with tables, SIMD without tables, and IFMA with tables
+compiled from the published source. IFMA without precomputed-tables fails to
+compile because an import references a feature-gated table. The default fast
+feature of ed25519-dalek 3.0.0 enables those tables. Upstream release commit
+d0d2dd7863decd4db8e05d7c575c16cdca94b83b records the tested target matrix.
+"""
+
 [[audits.curve25519-dalek-derive]]
 who = "ONESHIM Contributors <security@oneshim.thengd.com>"
 criteria = "safe-to-deploy"
@@ -6693,6 +6721,17 @@ notes = """
 Phase 4B async/network audit re-apply (OOS #4191) — pin-project-lite 0.2.17.
 Lightweight declarative-macro alternative to pin-project. No proc-macro dependency.
 MIT OR Apache-2.0. No active RustSec advisories.
+"""
+
+[[audits.pin-project-lite]]
+who = "ONESHIM Contributors <security@oneshim.thengd.com>"
+criteria = "safe-to-deploy"
+delta = "0.2.17 -> 0.2.19"
+notes = """
+Maekon #14131. crates.io yanked every pin-project-lite release except 0.2.19, 0.2.6, 0.2.5 and 0.1.12 on 2026-12-02 (29 versions, 0.2.17 included), so deny.toml's yanked = "deny" (#13705) fails on the 0.2.17 lock entry. Compared the published crates.io archives, normalized manifests and src/lib.rs between 0.2.17 and 0.2.19.
+The 0.2.19 archive has SHA-256 f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe (the Cargo.lock checksum) and points to taiki-e/pin-project-lite commit 84b4841c36fc562b54b8c4be8f31d741cf20dc83.
+src/lib.rs only narrows what pin_project! accepts: PinnedDrop together with project_replace no longer matches a macro arm; a handwritten Drop is rejected when the PinnedDrop impl is cfg-disabled, through a compile-time DetectDrop index/deref probe that requires a private GeneratedDrop marker; PinnedDrop for a different type is rejected; #[project(!Unpin)] accepts only Unpin; and the MustNotImplDrop blanket impl gains ?Sized (the 0.2.18 change). The only new unsafe token is a method-less unsafe impl of the GeneratedDrop marker emitted inside the generated destructor; the Pin::new_unchecked(self) in drop is unchanged apart from moving into a block.
+All of it is type-level and compile-time: no new runtime code path, still build = false and no proc-macro, no new normal dependency (the rustversion dev-dependency became build-context, which dependents never build). maekon-web's only direct use (pin_project! with PinnedDrop, no project_replace) and the crates that depend on pin-project-lite compile unchanged.
 """
 
 [[audits.pin-utils]]

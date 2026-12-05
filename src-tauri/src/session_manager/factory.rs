@@ -295,11 +295,14 @@ pub(super) enum SubprocessAdapterKind {
     Generic,
     /// Codex `app-server` JSON-RPC session (#4866) — long-lived process + thread.
     AppServer,
+    /// Agent Client Protocol (ACP) JSON-RPC 2.0 stdio session (ADR-036, #14124).
+    AcpStdio,
 }
 
-/// `ClaudePrintJson` uses the Claude stream-json adapter; every other (or
-/// unresolved) mode uses the generic adapter, which dispatches by mode itself
-/// and errors for modes without a session implementation.
+/// `ClaudePrintJson` uses the Claude stream-json adapter; `CodexAppServer`
+/// uses the app-server adapter; `AcpStdio` uses the ACP stdio adapter; every
+/// other (or unresolved) mode uses the generic adapter, which dispatches by
+/// mode itself and errors for modes without a session implementation.
 pub(super) fn subprocess_adapter_kind(
     mode: Option<provider_specs::SubprocessInvocationMode>,
 ) -> SubprocessAdapterKind {
@@ -310,6 +313,7 @@ pub(super) fn subprocess_adapter_kind(
         Some(provider_specs::SubprocessInvocationMode::CodexAppServer) => {
             SubprocessAdapterKind::AppServer
         }
+        Some(provider_specs::SubprocessInvocationMode::AcpStdio) => SubprocessAdapterKind::AcpStdio,
         _ => SubprocessAdapterKind::Generic,
     }
 }
@@ -517,6 +521,7 @@ impl SessionManagerImpl {
                 )
                 .await?
             }
+            SubprocessAdapterKind::AcpStdio => self.create_acp_session(&surface, config).await?,
         };
 
         let wrapped: Arc<dyn ConversationSession> = self.decorate_session(inner)?;

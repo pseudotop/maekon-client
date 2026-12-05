@@ -29,6 +29,7 @@
 
 //! # maekon-core
 
+pub mod acp_approval;
 pub mod ai_model_lifecycle_policy;
 pub mod ai_readiness;
 pub mod app_registry;

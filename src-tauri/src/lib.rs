@@ -1024,6 +1024,7 @@ pub fn run() {
         // from the same shared login session as Context Home.
         .manage(commands::console_handoff::ConsoleHandoffState::empty())
         // #10358: shared authenticated transport + process-wide SQLite receipt spool.
+        .manage(commands::purchase_quote_review::ReviewAccess::default())
         .manage(commands::tmd_xlsx::TmdXlsxState::empty())
         // #9625: same slot discipline for the context-home transport. Registered
         // empty here; `app_runtime_launch::auth_wiring` populates it from the
@@ -1265,6 +1266,7 @@ pub fn run() {
             commands::assignment_email_draft::regenerate_assignment_email_draft,
             // Standalone native-file WBS XLSX flow (#10358).
             commands::tmd_xlsx::generate_tmd_xlsx,
+            commands::purchase_quote_review::review_purchase_quote,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|error| panic!("error while building Maekon: {error}"));

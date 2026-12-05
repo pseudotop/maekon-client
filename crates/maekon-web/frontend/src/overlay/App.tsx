@@ -2,10 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useAiReadinessSnapshot } from '../hooks/useAiReadinessSnapshot'
 import { MOD_KEY } from '../utils/platform'
+import { AgentApprovalModal } from './components/AgentApprovalModal'
 import { AutomationConfirmModal } from './components/AutomationConfirmModal'
 import { CaptureFlash } from './components/CaptureFlash'
 import CoachingPopup from './components/CoachingPopup'
-import { CodexApprovalModal } from './components/CodexApprovalModal'
 import DetectionHeader from './components/DetectionHeader'
 import DetectionOverlay from './components/DetectionOverlay'
 import FocusHighlight from './components/FocusHighlight'
@@ -366,9 +366,9 @@ function InteractiveOverlaySurface() {
         />
       )}
 
-      {/* Codex app-server approval modal (E21 #5044) */}
+      {/* Generalized agent approval modal (Codex E21 #5044 + ACP ADR-036 #14135) */}
       {state.pendingCodexApproval && (
-        <CodexApprovalModal
+        <AgentApprovalModal
           approval={state.pendingCodexApproval}
           onDismiss={() => dispatch({ type: 'codex-approval-dismiss' })}
         />

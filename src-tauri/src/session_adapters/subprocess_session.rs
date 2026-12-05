@@ -1756,14 +1756,22 @@ fn main() {
 
     #[test]
     fn generic_codex_session_reports_gpt_5_6_sol_by_default() {
+        // Preserve the CRT-PRV-AI-016 cargo test filter name for the default
+        // Codex Sol model assertion (#14058).
+        let session = codex_session_with_model(None);
+        assert_eq!(session.info().model, "gpt-6.2-sol");
+    }
+
+    #[test]
+    fn generic_codex_session_reports_gpt_6_2_sol_by_default() {
         let session = codex_session_with_model(None);
 
-        assert_eq!(session.info().model, "gpt-5.6-sol");
+        assert_eq!(session.info().model, "gpt-6.2-sol");
     }
 
     #[test]
     fn generic_codex_session_preserves_explicit_gpt_5_6_overrides() {
-        for model in ["gpt-5.6-terra", "gpt-5.6-luna"] {
+        for model in ["gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"] {
             let session = codex_session_with_model(Some(model));
 
             assert_eq!(session.info().model, model);
