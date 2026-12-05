@@ -4,15 +4,24 @@ allowBuilds:
   geckodriver: false
 overrides:
   # #13555: GHSA-474x-hrwr-fgx4 repeatedly scans unterminated stop-node tags.
+  # #14143: 5.12.0 is affected by GHSA-7cfw-w2rf-f3jc (<= 5.12.0).
   # Update only vulnerable 5.x releases and leave newer fixes eligible.
-  'fast-xml-parser@>=5.0.0 <5.12.0': 5.12.0
+  'fast-xml-parser@>=5.0.0 <5.12.1': 5.12.1
   # #13659: fix glob abort work leakage (GHSA-3g3m-2fjr-6pw4) and
   # minimatch expansion-limit bypass (GHSA-g3hv-75wg-m249).
   # #14139: lift vulnerable ranges for glob (GHSA-qxr8-q827-836c, <= 14.0.5)
-  # and minimatch (GHSA-cf2h-pxjq-68xw, <= 11.0.6). Preserve unaffected older
-  # majors and permit later patched releases.
+  # and minimatch (GHSA-cf2h-pxjq-68xw, <= 11.0.6).
+  # #14143: lift minimatch through 11.0.10 (GHSA-c859-jr93-m5j4,
+  # GHSA-3924-r96c-gp9w), cross-spawn through 7.1.2 (GHSA-ghv9-86vm-4v8m,
+  # GHSA-m6qr-m48x-3xhh, GHSA-w3gc-668g-rf8f), mocha < 11.0.0 to 11.8.0
+  # so @wdio/mocha-framework moves off mocha@10.8.2's vulnerable glob@8.1.0
+  # (GHSA-c6wh-w8c3-cv3g) onto glob@^10.4.5 -> 14.0.6, and diff >=6.0.0 <8.0.4
+  # to 8.0.4 (GHSA-73rr-hh4g-fpgx).
+  'cross-spawn@>=7.0.0 <7.1.2': 7.1.2
+  'diff@>=6.0.0 <8.0.4': 8.0.4
   'glob@>=9.0.0 <14.0.6': 14.0.6
-  'minimatch@>=7.0.0 <11.0.7': 11.0.7
+  'minimatch@>=7.0.0 <11.0.10': 11.0.10
+  'mocha@<11.0.0': 11.8.0
   # #12049: patch GHSA-w9m9-85wc-3x92 without changing the CSS parser major
   # or holding future patched releases at this version.
   # #13584: 6.1.3 is vulnerable to GHSA-rj75-hqrm-r3gf; keep the 6.x line.
@@ -33,7 +42,9 @@ overrides:
   # (< 4.3.2). Lift only the vulnerable range, as #12049 does above, so later
   # patched releases are not held at this version.
   'js-yaml@<4.3.2': 4.3.2
-  ws: 8.21.0
+  # #14143: the unconditional ws 8.21.0 pin became vulnerable to
+  # GHSA-37g9-w4hg-h9qr (>= 8.0.0 < 8.23.0). Lift only the vulnerable 8.x range.
+  'ws@>=8.0.0 <8.23.1': 8.23.1
   # #11396: not previously pinned. 10.2.0 is covered by three advisories
   # (GHSA-mwp4-54f8-5fhr, -22jq-vg5j-6vgg, -4xrf-jv44-h6hh); 10.3.1 clears all
   # three.
