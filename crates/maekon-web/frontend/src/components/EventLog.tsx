@@ -241,7 +241,7 @@ export default memo(function EventLog({ items, currentTime, onItemClick }: Event
       </div>
 
       {/* event list */}
-      <div className="flex-1 overflow-y-auto" ref={listRef} tabIndex={-1}>
+      <div className="flex-1 overflow-y-auto" ref={listRef} tabIndex={-1} data-testid="event-log-list">
         {items.length === 0 ? (
           <div className={cn('flex h-32 items-center justify-center text-content-secondary', typography.body)}>
             {t('common.noData', 'No data')}
@@ -265,6 +265,7 @@ export default memo(function EventLog({ items, currentTime, onItemClick }: Event
             {items.length > renderLimit ? (
               <button
                 type="button"
+                data-testid="event-log-show-more"
                 className={cn(
                   'w-full px-4 py-3 text-center text-brand-text hover:bg-surface-muted',
                   typography.caption,

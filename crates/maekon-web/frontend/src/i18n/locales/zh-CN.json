@@ -162,7 +162,8 @@
     "tasks": "任务",
     "contextHome": "上下文主页",
     "assignmentEmailDraft": "分配邮件草稿",
-    "wbsXlsxDraft": "WBS XLSX 草稿"
+    "wbsXlsxDraft": "WBS XLSX 草稿",
+    "purchaseQuoteReview": "核对采购报价"
   },
   "dashboard": {
     "metricsError": "加载系统指标失败",
@@ -846,7 +847,17 @@
       "tierCloud": "云端",
       "tierOauth": "OAuth",
       "tierAws": "AWS",
-      "tierAggregator": "Aggregator"
+      "tierAggregator": "Aggregator",
+      "tierCli": "本地 CLI",
+      "antigravityCliNotice": "使用本地安装的 Antigravity CLI (`agy acp --login`)。Maekon 从不读取或存储 Google OAuth 令牌。",
+      "discoverCliModels": "发现 CLI 模型",
+      "discoveringCliModels": "正在发现 CLI 模型...",
+      "acpAgentMeta": "代理: {{name}} {{version}}",
+      "acpAuthRequired": "需要先登录 CLI。请在终端运行 `agy acp --login` 后重新尝试发现。",
+      "acpDiscoveryFailed": "无法发现 ACP CLI 选项。请确认已安装并可访问 `agy`。",
+      "acpNoModels": "CLI 未返回可用模型。",
+      "acpMode": "执行模式",
+      "acpThoughtLevel": "思考深度"
     },
     "viewSetupGuide": "查看设置向导",
     "viewSetupGuideDesc": "重新打开首次运行的设置向导。",
@@ -2541,6 +2552,12 @@
             "auth_required": "Antigravity CLI is installed but not authenticated yet. Run the provider-owned CLI sign-in flow first, then return to this panel.",
             "partially_available": "Antigravity CLI was detected, but this surface is manual GUI-only. Maekon cannot invoke it through the headless subprocess adapter yet.",
             "unavailable": "Antigravity CLI is not installed or not available on PATH."
+          },
+          "antigravity_acp": {
+            "available": "Antigravity CLI (ACP) 已安装并完成认证。Maekon 可通过此提供商自有 CLI 表面运行受监督的交互式会话。",
+            "auth_required": "Antigravity CLI (ACP) 已安装但尚未登录。请在终端中运行 `agy acp --login`，然后返回此面板。",
+            "partially_available": "已检测到 Antigravity CLI (ACP)。请使用 `agy acp --login` 登录后在此实验性表面启用交互式会话。",
+            "unavailable": "Antigravity CLI (`agy`) 未安装或不在 PATH 中。"
           }
         },
         "ollama": {
@@ -3876,5 +3893,68 @@
         "unavailable": "Console 跳转暂时不可用。"
       }
     }
+  },
+  "purchaseQuoteReview": {
+    "description": "请先选择采购申请，再选择供应商报价单。Maekon 在本设备上核算金额。文件和结果不会发送给审核人。",
+    "supported": "请使用受支持的韩文 XLSX 工作表，币种为韩元（KRW），数量单位为 EA 或 BOX。增值税税率为 10%，四舍五入至整韩元。",
+    "consent": "我同意在本设备上核对所选的两份文档",
+    "select": "选择采购申请和报价单",
+    "cancel": "取消核对",
+    "clear": "清除结果",
+    "desktop": "请在 Maekon 桌面应用中打开此页面以选择文件。",
+    "selecting": "请在文件选择器中依次选择采购申请和报价单。",
+    "cancelling": "正在取消文件选择…",
+    "cancelled": "未选择文件。如果文件选择窗口没有打开，请检查系统文件选择器后重试。",
+    "superseded": "此次选择已失效。",
+    "failed": "无法核验文档",
+    "retry": "请检查文件并重新选择。",
+    "match": "申报总额一致",
+    "mismatch": "申报总额不一致",
+    "case": "事项",
+    "requestRevision": "申请版本",
+    "requestHash": "申请 SHA-256",
+    "quoteRevision": "报价版本",
+    "quoteHash": "报价 SHA-256",
+    "requestTotal": "申请总额",
+    "requestTotalSource": "申请总额单元格",
+    "subtotal": "报价小计",
+    "tax": "增值税",
+    "total": "报价核算总额",
+    "claimed": "供应商申报总额",
+    "claimedSource": "供应商申报总额单元格",
+    "difference": "差额（申报额减核算额）",
+    "evidence": "逐项明细和来源单元格",
+    "item": "项目",
+    "field": "字段",
+    "value": "值",
+    "requestCell": "申请单元格",
+    "quoteCell": "报价单元格",
+    "code": "项目代码",
+    "quantity": "数量",
+    "unit": "单位",
+    "unit_price": "单价（KRW）",
+    "amount": "项目金额（KRW）",
+    "errors": {
+      "unreadable": "无法读取所选文件。",
+      "too_large": "工作簿超出支持的大小。",
+      "unsupported_format": "该文件不是受支持的采购 XLSX 工作簿。",
+      "unsupported_currency": "请使用以韩元（KRW）计价的报价单。",
+      "unsupported_unit": "请使用 EA 或 BOX 作为数量单位。",
+      "missing_evidence": "缺少必要的工作表、字段或来源单元格。",
+      "ambiguous_evidence": "一个必填字段有多个可能的数据来源。",
+      "untrusted_formula": "无法根据来源单元格验证公式。",
+      "invalid_number": "数值单元格包含不受支持的值。",
+      "overflow": "金额超出所支持的数值范围。",
+      "case_mismatch": "两份文档对应不同事项。",
+      "item_mismatch": "两份文档的项目代码或明细不一致。",
+      "invalid_request": "应用无法接受此次选择。",
+      "arithmetic_mismatch": "项目金额或核算总额与来源单元格不符。",
+      "invalid_response": "应用返回的核算结果不完整或不一致。",
+      "bridge_unavailable": "桌面文件选择器未能确认操作。"
+    }
+  },
+  "agent": {
+    "approvalTitle": "代理操作审批",
+    "approvalTitleWithProvider": "{{provider}} 审批"
   }
 }

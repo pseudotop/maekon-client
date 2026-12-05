@@ -162,7 +162,8 @@
     "tasks": "タスク",
     "contextHome": "コンテキストホーム",
     "assignmentEmailDraft": "割り当てメール下書き",
-    "wbsXlsxDraft": "WBS XLSX 下書き"
+    "wbsXlsxDraft": "WBS XLSX 下書き",
+    "purchaseQuoteReview": "購入見積書を確認"
   },
   "dashboard": {
     "metricsError": "システムメトリクスの読み込みに失敗しました",
@@ -846,7 +847,17 @@
       "tierCloud": "クラウド",
       "tierOauth": "OAuth",
       "tierAws": "AWS",
-      "tierAggregator": "アグリゲーター"
+      "tierAggregator": "アグリゲーター",
+      "tierCli": "ローカル CLI",
+      "antigravityCliNotice": "ローカルにインストールされた Antigravity CLI (`agy acp --login`) を使用します。Maekon は Google OAuth トークンを読み取ったり保存したりしません。",
+      "discoverCliModels": "CLI モデルを取得",
+      "discoveringCliModels": "CLI モデルを取得中...",
+      "acpAgentMeta": "エージェント: {{name}} {{version}}",
+      "acpAuthRequired": "CLI へのサインインが必要です。ターミナルで `agy acp --login` を実行してから再度お試しください。",
+      "acpDiscoveryFailed": "ACP CLI オプションを取得できませんでした。`agy` がインストールされ実行可能か確認してください。",
+      "acpNoModels": "CLI から利用可能なモデルが返されませんでした。",
+      "acpMode": "実行モード",
+      "acpThoughtLevel": "思考レベル"
     },
     "viewSetupGuide": "セットアップガイドを表示",
     "viewSetupGuideDesc": "初回起動時のセットアップガイドを再度開きます。",
@@ -2541,6 +2552,12 @@
             "auth_required": "Antigravity CLI はインストールされていますが、まだ認証されていません。先にプロバイダー提供の CLI サインインフローを実行してから、このパネルに戻ってください。",
             "partially_available": "Antigravity CLI は検出されましたが、このサーフェスは手動の GUI 専用です。Maekon はまだヘッドレスのサブプロセスアダプター経由で呼び出せません。",
             "unavailable": "Antigravity CLI がインストールされていないか、PATH 上で利用できません。"
+          },
+          "antigravity_acp": {
+            "available": "Antigravity CLI (ACP) がインストールおよび認証されています。Maekon はこのプロバイダー管理 CLI サーフェスを通じて対話型セッションを実行できます。",
+            "auth_required": "Antigravity CLI (ACP) はインストールされていますが、まだサインインしていません。ターミナルで `agy acp --login` を実行してからこのパネルに戻ってください。",
+            "partially_available": "Antigravity CLI (ACP) が検出されました。この実験的サーフェスで対話型セッションを有効にするには `agy acp --login` でサインインしてください。",
+            "unavailable": "Antigravity CLI (`agy`) がインストールされていないか、PATH 上に見つかりません。"
           }
         },
         "ollama": {
@@ -3895,5 +3912,68 @@
         "unavailable": "Consoleへの遷移は一時的に利用できません。"
       }
     }
+  },
+  "purchaseQuoteReview": {
+    "description": "購入申請書、仕入先の見積書の順に選択してください。Maekon はこの端末で金額を検算します。ファイルと結果は確認担当者に送信されません。",
+    "supported": "対応する韓国語の XLSX シートを使用してください。通貨は KRW、数量単位は EA または BOX です。付加価値税は 10% で、1 ウォン単位に四捨五入します。",
+    "consent": "選択した 2 つの文書をこの端末で確認することに同意します",
+    "select": "購入申請書と見積書を選択",
+    "cancel": "確認をキャンセル",
+    "clear": "結果を消去",
+    "desktop": "ファイルを選択するには、Maekon デスクトップアプリでこの画面を開いてください。",
+    "selecting": "ファイル選択画面で購入申請書、見積書の順に選択してください。",
+    "cancelling": "ファイルの選択をキャンセルしています…",
+    "cancelled": "ファイルは選択されていません。選択画面が開かなかった場合は、システムのファイル選択機能を確認してから、もう一度お試しください。",
+    "superseded": "この選択は無効になりました。",
+    "failed": "文書を検算できませんでした",
+    "retry": "ファイルを確認して選び直してください。",
+    "match": "請求額が一致",
+    "mismatch": "請求額が不一致",
+    "case": "案件",
+    "requestRevision": "申請書の版",
+    "requestHash": "申請書の SHA-256",
+    "quoteRevision": "見積書の版",
+    "quoteHash": "見積書の SHA-256",
+    "requestTotal": "申請総額",
+    "requestTotalSource": "申請総額のセル",
+    "subtotal": "見積小計",
+    "tax": "付加価値税",
+    "total": "見積計算総額",
+    "claimed": "仕入先の請求額",
+    "claimedSource": "仕入先の請求額のセル",
+    "difference": "差額（請求額 − 計算総額）",
+    "evidence": "品目別の値と元のセル",
+    "item": "品目",
+    "field": "項目",
+    "value": "値",
+    "requestCell": "申請書のセル",
+    "quoteCell": "見積書のセル",
+    "code": "品目コード",
+    "quantity": "数量",
+    "unit": "単位",
+    "unit_price": "単価（KRW）",
+    "amount": "品目金額（KRW）",
+    "errors": {
+      "unreadable": "選択したファイルを読み取れません。",
+      "too_large": "ブックのサイズが上限を超えています。",
+      "unsupported_format": "対応する購入用 XLSX ブックではありません。",
+      "unsupported_currency": "KRW 建ての見積書を使用してください。",
+      "unsupported_unit": "数量単位は EA または BOX を使用してください。",
+      "missing_evidence": "必要なシート、項目、または元のセルがありません。",
+      "ambiguous_evidence": "必須項目に対応する元のセルが複数あります。",
+      "untrusted_formula": "元のセルから数式を検証できません。",
+      "invalid_number": "数値セルに対応していない値があります。",
+      "overflow": "金額が対応する数値範囲を超えています。",
+      "case_mismatch": "文書の案件が異なります。",
+      "item_mismatch": "品目コードまたは明細が一致しません。",
+      "invalid_request": "アプリが選択を受け付けられませんでした。",
+      "arithmetic_mismatch": "品目金額または計算総額が元のセルと一致しません。",
+      "invalid_response": "アプリから不完全または矛盾する結果が返されました。",
+      "bridge_unavailable": "デスクトップのファイル選択画面で操作を確認できませんでした。"
+    }
+  },
+  "agent": {
+    "approvalTitle": "エージェント操作の承認",
+    "approvalTitleWithProvider": "{{provider}} 承認"
   }
 }

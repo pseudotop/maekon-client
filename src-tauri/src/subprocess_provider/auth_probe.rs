@@ -60,7 +60,9 @@ fn probe_args_for_surface(
     mode: SubprocessAuthProbeMode,
 ) -> Result<Vec<String>, String> {
     match mode {
-        SubprocessAuthProbeMode::CodexAccountReadJson => app_server_args_for_surface(surface_id),
+        SubprocessAuthProbeMode::CodexAccountReadJson | SubprocessAuthProbeMode::AcpInitialize => {
+            app_server_args_for_surface(surface_id)
+        }
         _ => auth_probe_command_for_surface(surface_id),
     }
 }
@@ -79,6 +81,10 @@ fn auth_probe_runtime_for_mode(
         // app-server surface.
         SubprocessAuthProbeMode::CodexAccountReadJson => Some(SubprocessAuthProbeRuntime {
             probe: probe_codex_account_read,
+        }),
+        // ADR-036 (#14124): structured ACP initialize handshake probe.
+        SubprocessAuthProbeMode::AcpInitialize => Some(SubprocessAuthProbeRuntime {
+            probe: super::acp_auth_probe::probe_acp_initialize,
         }),
         SubprocessAuthProbeMode::None => None,
     }
@@ -844,6 +850,14 @@ mod tests {
         assert!(
             auth_probe_runtime_for_surface("provider_surface.openai.codex_app_server")
                 .expect("codex app-server probe runtime should resolve")
+                .is_some()
+        );
+        // ADR-036 (#14124): AcpInitialize now resolves to the structured ACP
+        // initialize probe runtime for `antigravity_acp`.
+        assert!(auth_probe_runtime_for_mode(SubprocessAuthProbeMode::AcpInitialize).is_some());
+        assert!(
+            auth_probe_runtime_for_surface("provider_surface.google.antigravity_acp")
+                .expect("antigravity ACP probe runtime should resolve")
                 .is_some()
         );
     }

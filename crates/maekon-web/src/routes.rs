@@ -47,6 +47,10 @@ pub fn api_routes() -> Router<AppState> {
             post(handlers::ai_models::discover_provider_models),
         )
         .route(
+            "/ai/providers/acp-discovery",
+            post(handlers::acp_discovery::discover_acp_surface),
+        )
+        .route(
             "/ai/sessions",
             post(handlers::ai_session::create_session).get(handlers::ai_session::list_sessions),
         )

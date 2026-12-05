@@ -1,0 +1,148 @@
+import { invoke } from '@tauri-apps/api/core'
+
+/** The native picker owns access to the files. Only an attempt ID crosses from the WebView. */
+const nativeReasons = [
+  'unreadable',
+  'too_large',
+  'unsupported_format',
+  'unsupported_currency',
+  'unsupported_unit',
+  'missing_evidence',
+  'ambiguous_evidence',
+  'untrusted_formula',
+  'invalid_number',
+  'overflow',
+  'case_mismatch',
+  'item_mismatch',
+  'invalid_request',
+  'arithmetic_mismatch',
+] as const
+
+export type ReviewFailure = (typeof nativeReasons)[number] | 'invalid_response' | 'bridge_unavailable'
+export type FieldSources = {
+  sheet: string
+  code: string
+  quantity: string
+  unit: string
+  unit_price: string
+  amount: string
+}
+export type TotalSource = { sheet: string; cell: string }
+export type QuoteLine = {
+  item_code: string
+  quantity: number
+  unit: 'EA' | 'BOX'
+  unit_price: number
+  amount: number
+  request_source: FieldSources
+  quote_source: FieldSources
+}
+export interface QuoteReview {
+  case_id: string
+  request_revision: string
+  quote_revision: string
+  request_sha256: string
+  quote_sha256: string
+  currency: 'KRW'
+  lines: QuoteLine[]
+  subtotal: number
+  tax: number
+  total: number
+  request_total: number
+  request_total_source: TotalSource
+  claimed_total: number
+  claimed_total_source: TotalSource
+  difference: number
+  status: 'match' | 'mismatch'
+}
+export type QuoteOutcome =
+  | { outcome: 'cancelled' }
+  | { outcome: 'superseded' }
+  | { outcome: 'unverified'; reason: ReviewFailure }
+  | { outcome: 'reviewed'; review: QuoteReview }
+
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+function text(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
+}
+function natural(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+function digest(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+function cell(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const parts = /^([A-Z]{1,3})([1-9][0-9]{0,6})$/.exec(value)
+  return parts !== null && (parts[1].length < 3 || parts[1] <= 'XFD') && Number(parts[2]) <= 1048576
+}
+function totalSource(value: unknown): value is TotalSource {
+  return record(value) && text(value.sheet) && cell(value.cell)
+}
+function fieldSources(value: unknown): value is FieldSources {
+  return (
+    record(value) &&
+    text(value.sheet) &&
+    ['code', 'quantity', 'unit', 'unit_price', 'amount'].every((key) => cell(value[key]))
+  )
+}
+function line(value: unknown): value is QuoteLine {
+  return (
+    record(value) &&
+    text(value.item_code) &&
+    (value.unit === 'EA' || value.unit === 'BOX') &&
+    natural(value.quantity) &&
+    value.quantity > 0 &&
+    natural(value.unit_price) &&
+    natural(value.amount) &&
+    fieldSources(value.request_source) &&
+    fieldSources(value.quote_source)
+  )
+}
+function reviewed(value: unknown): value is QuoteReview {
+  if (
+    !record(value) ||
+    !text(value.case_id) ||
+    !text(value.request_revision) ||
+    !text(value.quote_revision) ||
+    !digest(value.request_sha256) ||
+    !digest(value.quote_sha256) ||
+    value.currency !== 'KRW' ||
+    !Array.isArray(value.lines) ||
+    !value.lines.length ||
+    !value.lines.every(line) ||
+    !natural(value.subtotal) ||
+    !natural(value.tax) ||
+    !natural(value.total) ||
+    !natural(value.request_total) ||
+    !natural(value.claimed_total) ||
+    !totalSource(value.request_total_source) ||
+    !totalSource(value.claimed_total_source)
+  )
+    return false
+  return (
+    value.difference === value.claimed_total - value.total &&
+    value.status === (value.difference === 0 ? 'match' : 'mismatch')
+  )
+}
+
+export async function reviewPurchaseQuote(action: 'select' | 'cancel', attemptId: string): Promise<QuoteOutcome> {
+  let response: unknown
+  try {
+    response = await invoke<unknown>('review_purchase_quote', { request: { action, attempt_id: attemptId } })
+  } catch {
+    return { outcome: 'unverified', reason: 'bridge_unavailable' }
+  }
+  if (record(response)) {
+    if (response.outcome === 'cancelled' || response.outcome === 'superseded') return { outcome: response.outcome }
+    if (response.outcome === 'unverified') {
+      const reason = nativeReasons.find((nativeReason) => nativeReason === response.reason)
+      if (reason) return { outcome: 'unverified', reason }
+    }
+    if (action === 'select' && response.outcome === 'reviewed' && reviewed(response.review))
+      return { outcome: 'reviewed', review: response.review }
+  }
+  return { outcome: 'unverified', reason: 'invalid_response' }
+}

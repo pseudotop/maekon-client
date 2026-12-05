@@ -837,6 +837,12 @@
           "markdownDescription": "Enables the retry_ai_session command without any pre-configured scope."
         },
         {
+          "description": "Enables the review_purchase_quote command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-review-purchase-quote",
+          "markdownDescription": "Enables the review_purchase_quote command without any pre-configured scope."
+        },
+        {
           "description": "Enables the run_qc_upload_spool_step command without any pre-configured scope.",
           "type": "string",
           "const": "allow-run-qc-upload-spool-step",
@@ -1711,6 +1717,12 @@
           "type": "string",
           "const": "deny-retry-ai-session",
           "markdownDescription": "Denies the retry_ai_session command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the review_purchase_quote command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-review-purchase-quote",
+          "markdownDescription": "Denies the review_purchase_quote command without any pre-configured scope."
         },
         {
           "description": "Denies the run_qc_upload_spool_step command without any pre-configured scope.",

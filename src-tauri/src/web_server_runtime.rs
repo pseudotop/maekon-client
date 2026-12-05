@@ -722,6 +722,9 @@ impl<'a> WebServerRuntimeBuilder<'a> {
             recluster_requested: self.recluster_requested,
             coaching_engine: self.coaching_engine,
             model_catalog_client: provider_model_catalog_client(),
+            acp_discovery: Some(Arc::new(
+                crate::subprocess_provider::SubprocessAcpDiscoveryAdapter,
+            )),
             // #8059: semantic-search query-side components (None = honest degrade).
             embedding_provider: self.embedding_provider,
             vector_store: self.vector_store,

@@ -49,6 +49,10 @@ if (Object.keys(overrides).length === 0) {
 // alerts when touching this block; a pin that is never re-measured stops being
 // a guard and becomes the thing holding the vulnerability in place.
 const expectedOverrides = {
+  // #14139: lift glob (GHSA-qxr8-q827-836c) and minimatch (GHSA-cf2h-pxjq-68xw)
+  // vulnerable-range floors without pinning safe releases.
+  'glob@>=9.0.0 <14.0.6': '14.0.6',
+  'minimatch@>=7.0.0 <11.0.7': '11.0.7',
   // #13264: bound indexed source-map offsets without pinning safe releases.
   'source-map-js@>=1.0.0 <1.2.2': '1.2.2',
   // #13584: preserve parser 6.x and the serializer's vulnerable-range floor.
@@ -83,6 +87,8 @@ for (const [packageName, expectedVersion] of Object.entries(expectedOverrides)) 
 }
 
 for (const packageName of [
+  'glob',
+  'minimatch',
   'source-map-js',
   'postcss-selector-parser',
   'serialize-javascript',

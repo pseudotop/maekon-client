@@ -106,6 +106,55 @@ pub(crate) fn default_allowed_roots() -> Vec<PathBuf> {
     roots
 }
 
+/// Environment-resolved install-path allowlist keyed by catalog `tool_id`
+/// (ADR-036, #14124). Uses dedicated Antigravity (`agy`) roots plus the
+/// additive `MAEKON_AGY_ALLOWED_DIRS` override for ACP surfaces, and preserves
+/// [`default_allowed_roots`] for Codex surfaces.
+pub(crate) fn default_allowed_roots_for_tool(tool_id: &str) -> Vec<PathBuf> {
+    if matches!(tool_id, "antigravity_acp" | "agy") {
+        default_allowed_roots_for_agy()
+    } else {
+        default_allowed_roots()
+    }
+}
+
+fn default_allowed_roots_for_agy() -> Vec<PathBuf> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+
+    #[cfg(unix)]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            roots.push(home.join(".local").join("bin"));
+        }
+        roots.push(PathBuf::from("/usr/local/bin"));
+        roots.push(PathBuf::from("/opt/homebrew/bin"));
+        roots.push(PathBuf::from("/usr/bin"));
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+            roots.push(local.join("agy").join("bin"));
+        }
+        if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+            roots.push(profile.join(".local").join("bin"));
+        }
+        if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+            roots.push(pf);
+        }
+    }
+
+    if let Some(extra) = std::env::var_os("MAEKON_AGY_ALLOWED_DIRS") {
+        for dir in std::env::split_paths(&extra) {
+            if !dir.as_os_str().is_empty() {
+                roots.push(dir);
+            }
+        }
+    }
+
+    roots
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +238,40 @@ mod tests {
         assert!(
             roots.contains(&extra_path),
             "operator override dir must be appended to the allowlist; got {roots:?}"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial(maekon_agy_allowed_dirs_env)]
+    fn agy_tool_roots_honor_additive_override_and_drop_empty_entries() {
+        let extra = tempfile::tempdir().expect("extra agy dir");
+        let extra_path = extra.path().to_path_buf();
+        let joined = if cfg!(windows) {
+            format!(";{}", extra_path.display())
+        } else {
+            format!(":{}", extra_path.display())
+        };
+        std::env::set_var("MAEKON_AGY_ALLOWED_DIRS", &joined);
+        let agy_roots = default_allowed_roots_for_tool("antigravity_acp");
+        let alias_roots = default_allowed_roots_for_tool("agy");
+        let codex_roots = default_allowed_roots_for_tool("codex");
+        std::env::remove_var("MAEKON_AGY_ALLOWED_DIRS");
+
+        assert!(
+            agy_roots.contains(&extra_path),
+            "MAEKON_AGY_ALLOWED_DIRS must extend antigravity_acp roots; got {agy_roots:?}"
+        );
+        assert!(
+            alias_roots.contains(&extra_path),
+            "MAEKON_AGY_ALLOWED_DIRS must extend agy roots; got {alias_roots:?}"
+        );
+        assert!(
+            !agy_roots.contains(&PathBuf::new()),
+            "empty path entries must be dropped from MAEKON_AGY_ALLOWED_DIRS"
+        );
+        assert!(
+            !codex_roots.contains(&extra_path),
+            "MAEKON_AGY_ALLOWED_DIRS must not leak into codex roots"
         );
     }
 }

@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-//! Tauri IPC command contract tests — CRT-PRV-IPC-001..053.
+//! Tauri IPC command contract tests — CRT-PRV-IPC-001..054.
 //!
 //! Each `#[test]` asserts that the named IPC command module exists +
 //! declares at least one `#[tauri::command]` function. These are SMOKE /
@@ -810,6 +810,7 @@ const COVERED_COMMAND_MODULES: &[&str] = &[
     "system",
     "task",
     "tmd_xlsx",
+    "purchase_quote_review",
     "tray",
     "vault",
 ];
@@ -1839,6 +1840,26 @@ fn module_attribute_stack(source: &str, declaration: &str) -> String {
     }
     stack.reverse();
     stack.join("\n")
+}
+
+/// Feature IPC accepts attempt identity while both file choices stay in native dialogs.
+#[test]
+fn crt_prv_ipc_054_purchase_review_keeps_file_authority_in_native_picker() {
+    assert_command_module("purchase_quote_review");
+    let body = fs::read_to_string(commands_dir().join("purchase_quote_review.rs")).unwrap();
+    let request = body
+        .split("enum ReviewRequest {")
+        .nth(1)
+        .unwrap()
+        .split("#[derive(Serialize)]")
+        .next()
+        .unwrap();
+    assert!(request.contains("attempt_id: Uuid"));
+    assert!(!request.contains("Path") && !request.contains("String") && !request.contains("Vec"));
+    assert!(body.contains(".blocking_pick_file()"));
+    let registered =
+        extract_invoke_handler_commands(&fs::read_to_string(src_dir().join("lib.rs")).unwrap());
+    assert!(registered.contains("review_purchase_quote"));
 }
 
 /// G1 (#7718) enumeration guard: the module set under `src/commands/` must

@@ -1,3 +1,4 @@
+pub mod acp_discovery;
 pub mod ai_models;
 pub mod ai_provider_surfaces;
 pub mod ai_session;

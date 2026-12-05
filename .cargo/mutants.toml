@@ -39,8 +39,16 @@
 # `dirty_region/macos.rs` compiles only for macOS, and only with maekon-vision's
 # `macos-screencapturekit` feature. Its frame and window-list rules live in the
 # measured `dirty_region/macos_rules.rs`, its hand-over in `pending.rs`.
+#
+# The Windows Job Object process-tree backend (#14116) is the same platform-only
+# gap: `process_tree/windows.rs` is `#[cfg(windows)]` Win32 FFI (`CreateJobObjectW`
+# / `AssignProcessToJobObject` / `TerminateJobObject`) and is never compiled by
+# the Linux mutants runners. The cross-platform and Unix `ManagedChild` logic in
+# `process_tree/mod.rs` stays measured, while `acp_transport_integration.rs`
+# verifies live child+grandchild Job Object reap natively on Windows.
 exclude_globs = [
     "crates/**/src/bin/*.rs",
+    "crates/maekon-network/src/process_tree/windows.rs",
     "crates/maekon-vision/src/native_ocr/windows.rs",
     "crates/maekon-vision/src/native_ocr/macos.rs",
     "crates/maekon-vision/src/dirty_region/x11.rs",

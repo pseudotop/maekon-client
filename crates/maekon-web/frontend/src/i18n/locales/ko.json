@@ -110,7 +110,8 @@
     "tasks": "할 일",
     "contextHome": "맥락 홈",
     "assignmentEmailDraft": "배정 메일 초안",
-    "wbsXlsxDraft": "WBS XLSX 초안"
+    "wbsXlsxDraft": "WBS XLSX 초안",
+    "purchaseQuoteReview": "구매 견적 검토"
   },
   "dashboard": {
     "metricsError": "시스템 지표를 불러오지 못했습니다",
@@ -945,7 +946,17 @@
       "tierCloud": "클라우드",
       "tierOauth": "OAuth",
       "tierAws": "AWS",
-      "tierAggregator": "모델 통합"
+      "tierAggregator": "모델 통합",
+      "tierCli": "로컬 CLI",
+      "antigravityCliNotice": "로컬에 설치된 Antigravity CLI(`agy acp --login`)를 사용합니다. Maekon은 Google OAuth 토큰을 읽거나 저장하지 않습니다.",
+      "discoverCliModels": "CLI 모델 불러오기",
+      "discoveringCliModels": "CLI 모델 탐색 중...",
+      "acpAgentMeta": "에이전트: {{name}} {{version}}",
+      "acpAuthRequired": "CLI 로그인이 필요합니다. 터미널에서 `agy acp --login`을 실행한 뒤 다시 탐색하세요.",
+      "acpDiscoveryFailed": "ACP CLI 옵션을 불러오지 못했습니다. `agy`가 설치되어 실행 가능한지 확인하세요.",
+      "acpNoModels": "CLI가 반환한 사용 가능한 모델이 없습니다.",
+      "acpMode": "실행 모드",
+      "acpThoughtLevel": "사고 수준"
     },
     "audio": {
       "title": "오디오 & 음성 인식",
@@ -2170,6 +2181,12 @@
             "auth_required": "Antigravity CLI는 설치되어 있지만 아직 인증되지 않았습니다. 먼저 제공자 공식 CLI 로그인 흐름을 완료한 뒤 이 패널로 돌아오세요.",
             "partially_available": "Antigravity CLI가 감지되었지만 이 연결 방식은 GUI에서 수동으로만 쓸 수 있습니다. Maekon은 아직 이 CLI를 화면 없이 하위 프로세스로 호출할 수 없습니다.",
             "unavailable": "Antigravity CLI가 설치되어 있지 않거나 PATH에서 찾을 수 없습니다."
+          },
+          "antigravity_acp": {
+            "available": "Antigravity CLI(ACP)가 설치되고 인증되었습니다. Maekon이 이 제공자 소유 CLI 연결 방식을 통해 감독형 대화 세션을 실행할 수 있습니다.",
+            "auth_required": "Antigravity CLI(ACP)가 설치되어 있지만 아직 로그인되지 않았습니다. 터미널에서 `agy acp --login`을 실행한 뒤 이 패널로 돌아오세요.",
+            "partially_available": "Antigravity CLI(ACP)가 감지되었습니다. 이 실험적 연결 방식에서 대화 세션을 사용하려면 `agy acp --login`으로 로그인하세요.",
+            "unavailable": "Antigravity CLI(`agy`)가 설치되어 있지 않거나 PATH에서 찾을 수 없습니다."
           }
         },
         "ollama": {
@@ -3892,5 +3909,68 @@
       "completion_accepted": "완료 기록 요청 접수",
       "completion_rejected": "완료 기록 요청 실패"
     }
+  },
+  "purchaseQuoteReview": {
+    "description": "구매품의서를 먼저 선택한 뒤 공급업체 견적서를 선택하세요. Maekon이 이 기기에서 금액을 검산합니다. 파일과 결과를 검토자에게 전송하지 않습니다.",
+    "supported": "지원하는 한국어 XLSX 시트, 원화(KRW), 수량 단위 EA 또는 BOX를 사용하세요. 부가세는 10%를 적용해 원 단위로 반올림합니다.",
+    "consent": "선택한 두 문서를 이 기기에서 검토하는 데 동의합니다",
+    "select": "품의서와 견적서 선택",
+    "cancel": "검토 취소",
+    "clear": "결과 지우기",
+    "desktop": "파일을 선택하려면 Maekon 데스크톱 앱에서 이 화면을 여세요.",
+    "selecting": "파일 선택기에서 구매품의서, 견적서 순으로 선택하세요.",
+    "cancelling": "파일 선택을 취소하는 중입니다.",
+    "cancelled": "선택된 파일이 없습니다. 창이 열리지 않았다면 시스템 파일 선택기를 확인한 뒤 다시 시도하세요.",
+    "superseded": "이 선택은 더 이상 유효하지 않습니다.",
+    "failed": "문서를 검산할 수 없습니다",
+    "retry": "문서를 확인한 뒤 다시 선택하세요.",
+    "match": "청구액 일치",
+    "mismatch": "청구액 불일치",
+    "case": "사건",
+    "requestRevision": "품의서 개정",
+    "requestHash": "품의서 SHA-256",
+    "quoteRevision": "견적서 개정",
+    "quoteHash": "견적서 SHA-256",
+    "requestTotal": "품의 총액",
+    "requestTotalSource": "품의 총액 셀",
+    "subtotal": "견적 공급가액",
+    "tax": "부가세",
+    "total": "견적 검산 총액",
+    "claimed": "공급업체 청구액",
+    "claimedSource": "공급업체 청구액 셀",
+    "difference": "차액(청구액 − 검산 총액)",
+    "evidence": "품목별 값과 원본 셀",
+    "item": "품목",
+    "field": "필드",
+    "value": "값",
+    "requestCell": "품의서 셀",
+    "quoteCell": "견적서 셀",
+    "code": "품목 코드",
+    "quantity": "수량",
+    "unit": "단위",
+    "unit_price": "단가(원)",
+    "amount": "품목 금액(원)",
+    "errors": {
+      "unreadable": "선택한 파일을 읽을 수 없습니다.",
+      "too_large": "통합 문서 크기가 지원 범위를 초과합니다.",
+      "unsupported_format": "지원하는 구매 XLSX 문서가 아닙니다.",
+      "unsupported_currency": "원화(KRW) 견적서를 사용하세요.",
+      "unsupported_unit": "수량 단위는 EA 또는 BOX를 사용하세요.",
+      "missing_evidence": "필수 시트, 필드 또는 원본 셀이 누락됐습니다.",
+      "ambiguous_evidence": "한 필드에 해당하는 원본이 여러 개입니다.",
+      "untrusted_formula": "원본 셀에서 수식을 검증할 수 없습니다.",
+      "invalid_number": "숫자 셀에 지원하지 않는 값이 있습니다.",
+      "overflow": "금액이 지원하는 숫자 범위를 벗어났습니다.",
+      "case_mismatch": "두 문서가 서로 다른 사건을 가리킵니다.",
+      "item_mismatch": "두 문서의 품목 코드나 명세가 일치하지 않습니다.",
+      "invalid_request": "앱이 이 선택 요청을 처리할 수 없습니다.",
+      "arithmetic_mismatch": "품목 금액이나 계산된 총액이 원본 셀과 일치하지 않습니다.",
+      "invalid_response": "앱에서 불완전하거나 모순된 검산 결과를 받았습니다.",
+      "bridge_unavailable": "데스크톱 파일 선택기에서 작업을 확인할 수 없습니다."
+    }
+  },
+  "agent": {
+    "approvalTitle": "에이전트 작업 승인",
+    "approvalTitleWithProvider": "{{provider}} 승인"
   }
 }

@@ -33,22 +33,9 @@
 //! artifact check inside the build script is what turns that into a loud
 //! failure rather than a silent one.
 
-use std::path::{Path, PathBuf};
+mod common;
 
-/// Absolute path to the maekon-client workspace root (two levels above the
-/// `maekon-lint` crate manifest).
-///
-/// Deliberately not `tests/common/mod.rs::workspace_root`: that module also
-/// carries the CI-YAML collectors, and `-D dead-code` fails any test binary
-/// that imports the module without using them. This gate reads scripts and
-/// manifests, not workflows.
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under the workspace root")
-        .to_path_buf()
-}
+use common::workspace_root;
 
 fn read(rel: &str) -> String {
     let path = workspace_root().join(rel);

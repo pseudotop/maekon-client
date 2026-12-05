@@ -156,6 +156,7 @@ const APP_COMMANDS: &[&str] = &[
     "regenerate_assignment_email_draft",
     // Standalone native-file WBS XLSX flow (#10358).
     "generate_tmd_xlsx",
+    "review_purchase_quote",
 ];
 
 fn git_output(package_dir: &Path, args: &[&str]) -> Option<String> {

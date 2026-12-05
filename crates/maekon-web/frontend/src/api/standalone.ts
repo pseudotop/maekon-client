@@ -683,8 +683,47 @@ export async function handleStandaloneRequest(
   if (path === '/api/ai/provider-surfaces' && method === 'GET') {
     return jsonResponse(DEFAULT_PROVIDER_SURFACE_CATALOG)
   }
+  if (path === '/api/ai/providers/acp-discovery' && method === 'POST') {
+    const payload = body as { surface_id?: string | null } | null
+    const surfaceId = payload?.surface_id?.trim() || 'provider_surface.google.antigravity_acp'
+    return jsonResponse({
+      surface_id: surfaceId,
+      protocol_version: 1,
+      agent_name: 'Antigravity ACP Server (Standalone Preview)',
+      agent_version: '1.5.23',
+      supports_image_prompts: true,
+      current_model_id: 'gemini-3-flash',
+      available_models: [
+        { model_id: 'gemini-3-flash', name: 'Gemini 3 Flash' },
+        { model_id: 'gemini-3.1-pro-high', name: 'Gemini 3.1 Pro (High)' },
+        { model_id: 'claude-sonnet-4-6', name: 'Claude Sonnet 4.6' },
+      ],
+      current_mode_id: 'default',
+      available_modes: [
+        { id: 'default', name: 'Default', description: 'Ask permission for sensitive actions' },
+        { id: 'plan', name: 'Plan', description: 'Read-only planning mode' },
+      ],
+      config_options: [
+        {
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          current_value: 'medium',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ],
+    })
+  }
   if (path === '/api/ai/providers/models' && method === 'POST') {
-    const payload = body as { provider_type?: string } | null
+    const payload = body as { provider_type?: string; surface_id?: string } | null
+    if (payload?.surface_id) {
+      const surface = DEFAULT_PROVIDER_SURFACE_CATALOG.surfaces.find((entry) => entry.surface_id === payload.surface_id)
+      return jsonResponse({ models: surface?.default_models.llm_models ?? [] })
+    }
     const provider = String(payload?.provider_type ?? 'generic')
       .trim()
       .toLowerCase()
@@ -705,7 +744,11 @@ export async function handleStandaloneRequest(
       })
     }
     return jsonResponse({
-      models: ['gpt-5.4', 'gpt-5.2', 'gpt-5-mini'],
+      models: ['openai', 'open_ai'].includes(provider)
+        ? (DEFAULT_PROVIDER_SURFACE_CATALOG.surfaces.find(
+            (entry) => entry.surface_id === 'provider_surface.openai.direct_api',
+          )?.default_models.llm_models ?? [])
+        : [],
     })
   }
   if (path === '/api/update/status' && method === 'GET') {

@@ -86,13 +86,9 @@ use std::path::{Path, PathBuf};
 /// file needs a baseline entry (rule 2 in the module doc above).
 const GIANT_FILE_THRESHOLD_LOC: usize = 900;
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under the workspace root")
-        .to_path_buf()
-}
+mod common;
+
+use common::workspace_root;
 
 fn baseline_path(root: &Path) -> PathBuf {
     root.join("crates")

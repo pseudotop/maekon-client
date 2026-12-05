@@ -35,6 +35,7 @@ pub(crate) mod onboarding;
 pub mod os_handoff;
 pub(crate) mod permissions;
 pub(crate) mod privacy_audit;
+pub(crate) mod purchase_quote_review;
 pub(crate) mod qc_upload_spool;
 pub(crate) mod reauth;
 pub(crate) mod settings;

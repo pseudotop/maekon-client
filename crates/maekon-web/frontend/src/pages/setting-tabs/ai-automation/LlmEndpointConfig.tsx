@@ -1,5 +1,7 @@
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Button, FieldHint, Input } from '../../../components/ui'
+import { type AcpSurfaceDiscoveryResponse, ApiClientError, discoverAcpSurface } from '../../../api/client'
+import { Badge, Button, FieldHint, Input, Select } from '../../../components/ui'
 import { typography } from '../../../styles/tokens'
 import {
   apiKeyPlaceholder,
@@ -29,6 +31,60 @@ export default function LlmEndpointConfig({
   showSubprocessFields,
 }: EndpointConfigProps) {
   const { t } = useTranslation()
+  const isAcpSubprocess = Boolean(
+    showSubprocessFields && surface?.subprocess_transport?.invocation_mode === 'acp_stdio',
+  )
+  const [acpStatus, setAcpStatus] = useState<'idle' | 'discovering' | 'success' | 'error' | 'auth_required'>('idle')
+  const [acpData, setAcpData] = useState<AcpSurfaceDiscoveryResponse | null>(null)
+  const [acpMode, setAcpMode] = useState('')
+  const [acpThoughtLevel, setAcpThoughtLevel] = useState('')
+  const acpGenRef = useRef(0)
+
+  const currentSurfaceId = surface?.surface_id ?? ''
+  useEffect(() => {
+    void currentSurfaceId
+    acpGenRef.current += 1
+    setAcpStatus('idle')
+    setAcpData(null)
+    setAcpMode('')
+    setAcpThoughtLevel('')
+  }, [currentSurfaceId])
+
+  const handleDiscoverAcp = async () => {
+    if (!surface?.surface_id) return
+    const gen = ++acpGenRef.current
+    setAcpStatus('discovering')
+    try {
+      const data = await discoverAcpSurface({ surface_id: surface.surface_id })
+      if (acpGenRef.current !== gen) return
+      setAcpData(data)
+      setAcpStatus('success')
+      const thoughtOption = data.config_options.find(
+        (opt) => opt.id === 'thought_level' || opt.category === 'thought_level',
+      )
+      setAcpMode(data.current_mode_id ?? data.available_modes[0]?.id ?? '')
+      setAcpThoughtLevel(thoughtOption?.current_value ?? thoughtOption?.options[0]?.value ?? '')
+      if (!formData.ai_provider.llm_api?.model?.trim()) {
+        const defaultModel = data.current_model_id ?? data.available_models[0]?.model_id ?? null
+        if (defaultModel) {
+          onExternalApiChange('llm_api', 'model', defaultModel)
+        }
+      }
+    } catch (error) {
+      if (acpGenRef.current !== gen) return
+      const isAuth = error instanceof ApiClientError && error.status === 401
+      setAcpStatus(isAuth ? 'auth_required' : 'error')
+    }
+  }
+
+  const acpModels = acpData?.available_models ?? []
+  const acpModes = acpData?.available_modes ?? []
+  const acpThoughtOption = acpData?.config_options.find(
+    (opt) => opt.id === 'thought_level' || opt.category === 'thought_level',
+  )
+  const combinedModelOptions = Array.from(
+    new Set([...acpModels.map((entry) => entry.model_id), ...getModelOptions('llm_api')]),
+  )
 
   return (
     <div className="space-y-3 rounded-lg border border-muted p-4">
@@ -112,15 +168,121 @@ export default function LlmEndpointConfig({
           </div>
         )}
         {showSubprocessFields && (
-          <div className="rounded-lg border border-muted bg-surface-muted/80 p-3 md:col-span-2">
+          <div className="space-y-3 rounded-lg border border-muted bg-surface-muted/80 p-3 md:col-span-2">
             <p className="text-content-secondary text-sm">{t('settingsAutomation.subprocessSurfaceDescription')}</p>
             {surface?.subprocess_transport?.executable_candidates?.length ? (
-              <p className="mt-2 text-content-muted text-xs">
+              <p className="text-content-muted text-xs">
                 {t('settingsAutomation.subprocessExecutableHint', {
                   executables: surface.subprocess_transport.executable_candidates.join(', '),
                 })}
               </p>
             ) : null}
+            {isAcpSubprocess && (
+              <div className="space-y-3 border-muted border-t pt-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="settings-acp-discover"
+                    isLoading={acpStatus === 'discovering'}
+                    onClick={() => void handleDiscoverAcp()}
+                  >
+                    {acpStatus === 'discovering'
+                      ? t('settings.ai.discoveringCliModels', 'Discovering CLI models...')
+                      : t('settings.ai.discoverCliModels', 'Discover CLI Models')}
+                  </Button>
+                  {acpStatus === 'success' && (acpData?.agent_name || acpData?.agent_version) && (
+                    <Badge size="xs" color="info" data-testid="settings-acp-agent-meta">
+                      {t('settings.ai.acpAgentMeta', '{{name}} {{version}}', {
+                        name: acpData.agent_name ?? 'ACP',
+                        version: acpData.agent_version ? `v${acpData.agent_version}` : '',
+                      }).trim()}
+                    </Badge>
+                  )}
+                </div>
+                {acpStatus === 'auth_required' && (
+                  <p className="text-semantic-error text-xs" data-testid="settings-acp-error">
+                    {t(
+                      'settings.ai.acpAuthRequired',
+                      'CLI sign-in required. Run `agy acp --login` in your terminal, then try discovery again.',
+                    )}
+                  </p>
+                )}
+                {acpStatus === 'error' && (
+                  <p className="text-semantic-error text-xs" data-testid="settings-acp-error">
+                    {t(
+                      'settings.ai.acpDiscoveryFailed',
+                      'Could not discover ACP CLI options. Verify `agy` is installed and accessible.',
+                    )}
+                  </p>
+                )}
+                {acpStatus === 'success' && (
+                  <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                    {acpModels.length > 0 && (
+                      <div>
+                        <label htmlFor="settings-acp-model" className="mb-1 block text-content-secondary text-xs">
+                          {t('settingsAutomation.model')}
+                        </label>
+                        <Select
+                          id="settings-acp-model"
+                          data-testid="settings-acp-model"
+                          value={formData.ai_provider.llm_api?.model ?? ''}
+                          onChange={(e) => onExternalApiChange('llm_api', 'model', e.target.value || null)}
+                        >
+                          {acpModels.map((entry) => (
+                            <option key={entry.model_id} value={entry.model_id}>
+                              {entry.name} ({entry.model_id})
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
+                    {acpModes.length > 0 && (
+                      <div>
+                        <label htmlFor="settings-acp-mode" className="mb-1 block text-content-secondary text-xs">
+                          {t('settings.ai.acpMode', 'Execution Mode')}
+                        </label>
+                        <Select
+                          id="settings-acp-mode"
+                          data-testid="settings-acp-mode"
+                          value={acpMode}
+                          onChange={(e) => setAcpMode(e.target.value)}
+                        >
+                          {acpModes.map((mode) => (
+                            <option key={mode.id} value={mode.id}>
+                              {mode.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
+                    {acpThoughtOption && acpThoughtOption.options.length > 0 && (
+                      <div>
+                        <label
+                          htmlFor="settings-acp-thought-level"
+                          className="mb-1 block text-content-secondary text-xs"
+                        >
+                          {t('settings.ai.acpThoughtLevel', 'Thinking Level')}
+                        </label>
+                        <Select
+                          id="settings-acp-thought-level"
+                          data-testid="settings-acp-thought-level"
+                          value={acpThoughtLevel}
+                          onChange={(e) => setAcpThoughtLevel(e.target.value)}
+                        >
+                          {acpThoughtOption.options.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
         {supportsModelSelection ? (
@@ -136,9 +298,9 @@ export default function LlmEndpointConfig({
               onChange={(e) => onExternalApiChange('llm_api', 'model', e.target.value || null)}
             />
             <FieldHint>{t('settingsAutomation.llmModelHint')}</FieldHint>
-            {getModelOptions('llm_api').length > 0 && (
+            {combinedModelOptions.length > 0 && (
               <datalist id="llm-model-catalog">
-                {getModelOptions('llm_api').map((modelName) => (
+                {combinedModelOptions.map((modelName) => (
                   <option key={modelName} value={modelName} />
                 ))}
               </datalist>

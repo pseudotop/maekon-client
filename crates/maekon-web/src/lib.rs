@@ -298,6 +298,9 @@ impl WebServer {
         if let Some(model_catalog_client) = analysis.model_catalog_client {
             self.state.analysis.model_catalog_client = Some(model_catalog_client);
         }
+        if let Some(acp_discovery) = analysis.acp_discovery {
+            self.state.analysis.acp_discovery = Some(acp_discovery);
+        }
         // #8059: semantic-search query-side components. Applied only when the
         // composition root built them (analysis.embedding.enabled + a real
         // provider) — leaving `None` preserves the honest "semantic unavailable"
@@ -1871,5 +1874,47 @@ mod tests {
         .await
         .expect("hybrid mode must execute against the wired adaptive search");
         assert!(hybrid.is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_runtime_bindings_wires_acp_discovery_port() {
+        use maekon_core::ports::acp_discovery::{AcpSurfaceDiscovery, AcpSurfaceDiscoveryPort};
+
+        struct StubAcpDiscovery;
+        #[async_trait::async_trait]
+        impl AcpSurfaceDiscoveryPort for StubAcpDiscovery {
+            async fn discover_surface(
+                &self,
+                surface_id: &str,
+            ) -> Result<AcpSurfaceDiscovery, maekon_core::error::CoreError> {
+                Err(maekon_core::error::CoreError::NotFound {
+                    code: maekon_core::error_codes::NotFoundCode::ResourceMissing,
+                    resource_type: "acp_cli".to_string(),
+                    id: surface_id.to_string(),
+                })
+            }
+        }
+
+        let storage = Arc::new(SqliteStorage::open_in_memory(30).expect("in-memory sqlite"));
+        let (event_tx, _) = broadcast::channel(8);
+        let acp_discovery: Arc<dyn AcpSurfaceDiscoveryPort> = Arc::new(StubAcpDiscovery);
+
+        let server = WebServer::new(storage, event_tx, WebConfig::default()).with_runtime_bindings(
+            WebServerRuntimeBindings {
+                analysis: AnalysisRuntimeBindings {
+                    acp_discovery: Some(acp_discovery.clone()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+
+        let applied = server
+            .state
+            .analysis
+            .acp_discovery
+            .clone()
+            .expect("acp_discovery must be wired by with_runtime_bindings");
+        assert!(Arc::ptr_eq(&applied, &acp_discovery));
     }
 }

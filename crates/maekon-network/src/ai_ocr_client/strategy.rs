@@ -38,7 +38,13 @@ impl TryFrom<ProviderRequestShape> for OcrProviderStrategy {
 }
 
 impl OcrProviderStrategy {
-    pub(crate) fn build_request_body(self, encoded: &str, media_type: &str, model: &str) -> Value {
+    pub(crate) fn build_request_body(
+        self,
+        encoded: &str,
+        media_type: &str,
+        model: &str,
+        openai_token_limit: &str,
+    ) -> Value {
         match self {
             Self::Google => serde_json::json!({
                 "requests": [{
@@ -53,7 +59,7 @@ impl OcrProviderStrategy {
                 let data_uri = format!("data:{media_type};base64,{encoded}");
                 serde_json::json!({
                     "model": model,
-                    "max_tokens": 2048,
+                    (openai_token_limit): 2048,
                     "response_format": { "type": "json_object" },
                     "messages": [{
                         "role": "user",

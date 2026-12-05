@@ -96,6 +96,7 @@ const LoginPage = lazy(() => import('../pages/auth/LoginPage'))
 const ContextHomePage = lazy(() => import('../pages/home/ContextHomePage'))
 const AssignmentEmailDraftPage = lazy(() => import('../pages/assignment-email-draft/AssignmentEmailDraftPage'))
 const WbsXlsxDraftPage = lazy(() => import('../pages/wbs-xlsx-draft/WbsXlsxDraftPage'))
+const PurchaseQuoteReviewPage = lazy(() => import('../pages/purchase-quote-review/PurchaseQuoteReviewPage'))
 
 // --- Lazy imports: Settings sub-routes ---
 const GeneralTab = lazy(() => import('../pages/setting-tabs/GeneralTab'))
@@ -500,6 +501,12 @@ export const routeTree: RouteNode[] = [
     labelKey: 'nav.wbsXlsxDraft',
     icon: FileSpreadsheet,
     component: WbsXlsxDraftPage,
+  },
+  {
+    path: '/purchase-quote-review',
+    labelKey: 'nav.purchaseQuoteReview',
+    icon: FileSpreadsheet,
+    component: PurchaseQuoteReviewPage,
   },
 ]
 
