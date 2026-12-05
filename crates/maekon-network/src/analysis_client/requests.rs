@@ -1,17 +1,18 @@
 use maekon_api_contracts::provider_specs::ProviderAuthScheme;
-use maekon_core::config::AiProviderType;
 use reqwest::RequestBuilder;
 use serde_json::Value;
 
+use super::AnalysisFormat;
+
 /// Build provider-specific request body for analysis/summarize calls.
-pub(crate) fn build_request_body(
-    provider_type: AiProviderType,
+pub(super) fn build_request_body(
+    format: AnalysisFormat,
     model: &str,
     context_json: &str,
     system_prompt: &str,
 ) -> Value {
-    match provider_type {
-        AiProviderType::Anthropic => {
+    match format {
+        AnalysisFormat::AnthropicMessages => {
             serde_json::json!({
                 "model": model,
                 "max_tokens": 1024,
@@ -19,12 +20,13 @@ pub(crate) fn build_request_body(
                 "messages": [{"role": "user", "content": context_json}]
             })
         }
-        AiProviderType::OpenAi
-        | AiProviderType::Google
-        | AiProviderType::Ollama
-        | AiProviderType::Bedrock
-        | AiProviderType::Copilot
-        | AiProviderType::Generic => {
+        AnalysisFormat::Responses => serde_json::json!({
+            "model": model,
+            "instructions": system_prompt,
+            "input": context_json,
+            "max_output_tokens": 1024
+        }),
+        AnalysisFormat::ChatCompletions => {
             serde_json::json!({
                 "model": model,
                 "messages": [

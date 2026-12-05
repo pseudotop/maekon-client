@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use maekon_api_contracts::integration::IntegrationOutboundRuntimeStatus;
 use maekon_core::config::CredentialBackendKind;
+use maekon_core::ports::acp_discovery::AcpSurfaceDiscoveryPort;
 use maekon_core::ports::automation::AutomationPort;
 use maekon_core::ports::coaching::CoachingPort;
 use maekon_core::ports::conversation_session::SessionManager;
@@ -104,6 +105,8 @@ pub struct AnalysisRuntimeBindings {
     pub recluster_requested: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub coaching_engine: Option<Arc<dyn CoachingPort>>,
     pub model_catalog_client: Option<Arc<dyn ProviderModelCatalogPort>>,
+    /// ADR-036 (#14130): local ACP stdio metadata discovery (`initialize` + `session/new`).
+    pub acp_discovery: Option<Arc<dyn AcpSurfaceDiscoveryPort>>,
     /// Backing vector store for semantic/hybrid search (same SQLite-backed store
     /// the scheduler embedding pipeline writes into).
     pub vector_store: Option<Arc<dyn maekon_core::ports::vector_store::VectorStore>>,

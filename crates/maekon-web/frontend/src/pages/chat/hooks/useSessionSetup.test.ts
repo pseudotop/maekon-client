@@ -7,7 +7,7 @@ import { DEFAULT_PROVIDER_SURFACE_CATALOG } from '../../../api/defaultProviderSu
 // The app's i18n instance keeps `t` stable; without it the sessions effect re-runs every render.
 import '../../../i18n'
 import { filterHttpApiSurfaces } from '../utils'
-import { useSessionSetup } from './useSessionSetup'
+import { resolveSessionModel, useSessionSetup } from './useSessionSetup'
 
 const api = vi.hoisted(() => ({
   fetchProviderSurfaces: vi.fn(),
@@ -29,7 +29,7 @@ const HTTP_SURFACE_IDS = filterHttpApiSurfaces(DEFAULT_PROVIDER_SURFACE_CATALOG)
 const FIRST = HTTP_SURFACE_IDS[0]
 const CONFIGURED = 'provider_surface.openai.direct_api'
 
-function settingsWith(llmApi: { surface_id?: string | null } | null): AppSettings {
+function settingsWith(llmApi: { surface_id?: string | null; model?: string | null } | null): AppSettings {
   return { ai_provider: { llm_api: llmApi } } as unknown as AppSettings
 }
 
@@ -61,6 +61,16 @@ describe('useSessionSetup initial HTTP surface', () => {
     expect(CONFIGURED).not.toBe(FIRST)
 
     expect(await startedSurface(Promise.resolve(settingsWith({ surface_id: CONFIGURED })))).toBe(CONFIGURED)
+  })
+
+  it('uses the saved model only on its configured HTTP surface', async () => {
+    api.fetchSettings.mockResolvedValue(settingsWith({ surface_id: CONFIGURED, model: '  my-pinned-model  ' }))
+    const { result } = renderHook(() => useSessionSetup())
+    await waitFor(() => expect(result.current.configuredHttpModel).toBe('my-pinned-model'))
+    act(() => result.current.setHttpSurfaceId(FIRST))
+    expect(result.current.configuredHttpModel).toBeUndefined()
+    act(() => result.current.setHttpSurfaceId(CONFIGURED))
+    expect(result.current.configuredHttpModel).toBe('my-pinned-model')
   })
 
   it('starts on the first surface when Settings saved none', async () => {
@@ -124,5 +134,25 @@ describe('useSessionSetup initial HTTP surface', () => {
     await act(async () => {})
 
     expect(result.current.httpSurfaceId).toBe(picked)
+  })
+})
+
+describe('Chat session model', () => {
+  const surface = filterHttpApiSurfaces(DEFAULT_PROVIDER_SURFACE_CATALOG).find(
+    (entry) => entry.surface_id === CONFIGURED,
+  )!
+
+  it('honors the session override, then its saved HTTP model, then the bundled surface default', () => {
+    expect(resolveSessionModel('  my-session  ', 'http_api', surface, 'gpt-5.4')).toBe('my-session')
+    expect(resolveSessionModel(' ', 'http_api', surface, 'gpt-5.4')).toBe('gpt-5.4')
+    expect(resolveSessionModel('', 'http_api', surface, ' ')).toBe('gpt-6.2-sol')
+    expect(resolveSessionModel('', 'http_api', null, 'gpt-5.4')).toBeUndefined()
+  })
+
+  it('keeps the saved HTTP model out of local and subscription sessions', () => {
+    for (const transport of ['local_llm', 'subprocess'] as const) {
+      expect(resolveSessionModel('', transport, surface, 'gpt-5.4')).toBeUndefined()
+      expect(resolveSessionModel('user-choice', transport, surface, 'gpt-5.4')).toBe('user-choice')
+    }
   })
 })

@@ -164,22 +164,28 @@ export interface PendingConfirmationDto {
 }
 
 /**
- * A pending Codex `app-server` approval request (E21 #5044). Emitted by the Rust
- * `CodexUiApprovalHook` as the `codex:approval-request` event payload. camelCase
- * mirrors the Rust `UiApprovalContext` `#[serde(rename_all = "camelCase")]`.
+ * A pending agent action approval request (Codex app-server E21 #5044 and
+ * ADR-036 ACP stdio sessions #14124/#14135). Emitted by the Rust
+ * `CodexUiApprovalHook` as the `codex:approval-request` event payload.
+ * camelCase mirrors the Rust `UiApprovalContext` `#[serde(rename_all = "camelCase")]`.
  * Carries only render-safe summary fields (no file contents / secrets). The
  * eventual answer is sent back via the `respond_codex_approval` command.
  */
-export interface CodexApprovalDto {
+export interface AgentApprovalDto {
   requestId: number
   summary: string
-  /** 'command' | 'file_change' */
+  /** 'command' | 'file_change' | ACP tool kind */
   kind: string
   processName: string | null
   args: string[]
   diffLineCount: number | null
   networkHost: string | null
+  /** Optional provider label (e.g. 'Antigravity ACP', 'Codex'); falls back to generic Agent title when absent. */
+  provider?: string | null
 }
+
+/** Backwards-compatible alias for Codex approval payloads (E21 #5044). */
+export type CodexApprovalDto = AgentApprovalDto
 
 export interface SuggestionHistoryDto extends SuggestionViewDto {
   feedback: string | null

@@ -44,7 +44,7 @@ is not a stable release or evidence of production readiness.
 ## Source Build Quick Start
 
 The public repository is live, and this source snapshot is prepared for the
-`v0.0.1-rc.12` release candidate. Treat it as published only when the matching
+`v0.0.1-rc.13` release candidate. Treat it as published only when the matching
 GitHub Release and artifacts exist. Because GitHub's `latest` release endpoint
 excludes prereleases, use the version-pinned installer commands in the install
 guide for release-binary testing. For monorepo development and debug builds,
@@ -392,31 +392,31 @@ Full install guide:
 
 ### Quick Install (Terminal)
 
-> This source snapshot targets prerelease `v0.0.1-rc.12`. Run the commands below
+> This source snapshot targets prerelease `v0.0.1-rc.13`. Run the commands below
 > only after the matching GitHub Release publishes its assets. GitHub's `latest`
 > stable URL is not available until the first stable release.
 
 macOS / Linux:
 ```bash
 curl -fsSL -o /tmp/maekon-install.sh \
-  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.12/scripts/install.sh
-MAEKON_VERSION=v0.0.1-rc.12 bash /tmp/maekon-install.sh --require-signature
+  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.sh
+MAEKON_VERSION=v0.0.1-rc.13 bash /tmp/maekon-install.sh --require-signature
 ```
 
 Windows (PowerShell):
 ```powershell
 $tmp = Join-Path $env:TEMP "maekon-install.ps1"
 Invoke-WebRequest -UseBasicParsing `
-  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.12/scripts/install.ps1" `
+  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.ps1" `
   -OutFile $tmp
-powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.12 -RequireSignature
+powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.13 -RequireSignature
 ```
 
 ### Release Assets
 
 Download from [Releases](https://github.com/pseudotop/maekon-client/releases):
 
-The release-candidate source version is `v0.0.1-rc.12`. This table documents
+The release-candidate source version is `v0.0.1-rc.13`. This table documents
 the expected asset names used by the installer, updater, checksum, and signature
 flows; the matching GitHub Release is the publication authority.
 

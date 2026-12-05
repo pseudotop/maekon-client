@@ -1,5 +1,6 @@
 //! Session manager implementation — creates, manages, and reaps AI conversation sessions.
 
+mod acp;
 mod error_recovery;
 pub(crate) mod factory;
 #[cfg(feature = "analysis")]

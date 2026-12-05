@@ -42,6 +42,7 @@ pub mod ocr_context;
 pub mod pomodoro;
 pub mod prompt_assembly;
 pub mod provider_cli_diagnostics;
+pub mod purchase_quote_review;
 pub mod recalibration;
 pub mod screen_activity;
 pub mod session;

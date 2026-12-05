@@ -1,7 +1,7 @@
 {
   "schema_version": "http.interface.manifest.v1",
-  "document_version": 10,
-  "updated_at": "2026-07-23",
+  "document_version": 11,
+  "updated_at": "2026-12-04",
   "source": {
     "routes_file": "crates/maekon-web/src/routes.rs",
     "contracts_crate": "crates/maekon-api-contracts"
@@ -173,6 +173,12 @@
           "path": "/api/ai/providers/models",
           "request_type": "ProviderModelsRequest",
           "response_type": "ProviderModelsResponse"
+        },
+        {
+          "method": "POST",
+          "path": "/api/ai/providers/acp-discovery",
+          "request_type": "AcpSurfaceDiscoveryRequest",
+          "response_type": "AcpSurfaceDiscovery"
         }
       ]
     },

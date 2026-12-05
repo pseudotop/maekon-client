@@ -7,6 +7,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.1-rc.13] - 2026-12-05
+
+### Upgrading from rc.12
+
+- Existing rc.12 installations on the Pre-release (RC) update channel will
+  detect rc.13 once published. Before launching rc.13 with an existing profile,
+  quit Maekon and keep a separate backup of your profile directory (including
+  the hidden `.db_key` file on Linux).
+- macOS: as with rc.12, install this release from the DMG or PKG. The in-app
+  updater replaces only the executable inside the app, which has not been
+  verified to keep the app's code signature intact.
+- Antigravity CLI (`agy acp --stdio`) is added as an experimental installed
+  provider CLI surface. Sign in through `agy acp --login` in your terminal
+  before running discovery in Settings → AI & Automation; Maekon does not read
+  or store Google OAuth tokens.
+
+### Added
+
+- Antigravity CLI (ACP) experimental provider surface: connect an installed
+  Antigravity CLI over JSON-RPC 2.0 stdio with cross-platform process-tree
+  cleanup (Unix process groups and Windows Job Objects), protected by Maekon's
+  provider policy, privacy, audit, and fail-closed approval gates.
+- Live ACP metadata discovery and authentication probing: discover available
+  models, modes, and reasoning effort levels from the installed Antigravity CLI
+  in Settings → AI & Automation and first-run setup via a loopback-only local
+  endpoint, and classify unauthenticated sessions without spawning a browser.
+- Generalized fail-closed agent approval dialog for command and tool requests,
+  with synchronized translations across all five supported languages (English,
+  Korean, Spanish, Japanese, and Simplified Chinese).
+- Purchase quote workbook review: inspect selected purchase quote workbooks
+  with source cell provenance in the desktop interface across all five
+  languages.
+
+### Changed
+
+- OpenAI provider defaults and model discovery: use the default OpenAI
+  Responses API path for segment and daily analysis summaries, enforce
+  catalogued token limits for OpenAI OCR requests, discover OpenAI Sol models,
+  and preserve saved Chat model selections.
+
+### Fixed
+
+- Retained application, window, and target scope when storing and loading
+  suggestions in the local SQLite database.
+- Completed local semantic-index bookkeeping inside blocking tasks before
+  returning to callers.
+- Aligned workbook template binding validation and approved-document recovery.
+- Stabilized EventLog pagination accessibility behavior.
+
+### Security
+
+- Updated `react-router-dom` to 7.18.4 (`react-router` 7.18.4), fixing
+  GHSA-mjj8-rxh9-q8f5 and GHSA-8wpx-2pj4-ggvx in the desktop web interface.
+- Updated frontend build and test dependency overrides to patched floors:
+  `minimatch` 11.0.7 (GHSA-cf2h-pxjq-68xw) and `glob` 14.0.6
+  (GHSA-qxr8-q827-836c). These tools build and test the interface and do not
+  run in the installed app.
+- Updated Rust dependencies in the lockfile to `curve25519-dalek` 5.1.0 and
+  `pin-project-lite` 0.2.19 (replacing the yanked 0.2.18 release).
+
+### Known issues
+
+- Antigravity CLI (`agy acp --stdio`) is experimental. Authentication probing,
+  live model/mode discovery, and fail-closed approval enforcement have been
+  verified on Windows with `agy` 1.5.23, and have not yet been verified end to
+  end in signed macOS or Linux installed builds.
+
 ## [0.0.1-rc.12] - 2026-11-24
 
 ### Upgrading from rc.11

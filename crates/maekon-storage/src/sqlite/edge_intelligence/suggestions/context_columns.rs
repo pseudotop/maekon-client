@@ -2,7 +2,7 @@
 
 /// Extract the three context-scope column values from a `Suggestion`,
 /// filtering out empty/whitespace-only values.
-pub(super) fn suggestion_context_columns(
+pub(crate) fn suggestion_context_columns(
     suggestion: &maekon_core::models::suggestion::Suggestion,
 ) -> (Option<&str>, Option<&str>, Option<&str>) {
     let scope = suggestion.context_scope.as_ref();

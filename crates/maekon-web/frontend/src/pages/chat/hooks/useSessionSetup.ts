@@ -1,13 +1,24 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchProviderSurfaces, fetchSettings } from '../../../api/client'
-import type { ProviderSurfaceCatalog, ProviderSurfaceSpec } from '../../../api/contracts'
+import type { ExternalApiSettings, ProviderSurfaceCatalog, ProviderSurfaceSpec } from '../../../api/contracts'
 import { DEFAULT_PROVIDER_SURFACE_CATALOG } from '../../../api/defaultProviderSurfaceCatalog'
-import { providerSurfaceByIdFromList } from '../../../features/providerSurfaces'
+import { defaultSurfaceModel, providerSurfaceByIdFromList } from '../../../features/providerSurfaces'
 import { addErrorToast } from '../../../hooks/useToast'
 import { type ErrorDisplay, useErrorDisplay } from '../../../i18n/errorDisplay'
-import type { SessionInfo } from '../types'
+import type { SessionInfo, Transport } from '../types'
 import { filterHttpApiSurfaces, ipc } from '../utils'
+
+export function resolveSessionModel(
+  override: string,
+  transport: Transport | null,
+  surface: ProviderSurfaceSpec | null,
+  saved?: string | null,
+) {
+  if (override.trim()) return override.trim()
+  if (transport === 'http_api' && surface) return saved?.trim() || defaultSurfaceModel(surface, 'llm_api') || undefined
+  return undefined
+}
 
 export function useSessionSetup() {
   const { t } = useTranslation()
@@ -17,7 +28,11 @@ export function useSessionSetup() {
   // #12559: the HTTP surface saved in Settings (`llm_api.surface_id`). #12541 sends the saved key
   // only to that surface, so starting on another one reads as "not configured".
   // undefined while Settings load, null when nothing is saved.
-  const [configuredSurfaceId, setConfiguredSurfaceId] = useState<string | null | undefined>(undefined)
+  const [configuredEndpoint, setConfiguredEndpoint] = useState<Pick<
+    ExternalApiSettings,
+    'surface_id' | 'model'
+  > | null>()
+  const configuredSurfaceId = configuredEndpoint === undefined ? undefined : (configuredEndpoint?.surface_id ?? null)
   const [httpSurfaceId, setHttpSurfaceId] = useState<string>('')
   const [sessions, setSessions] = useState<SessionInfo[]>([])
   const [tokenUsage, setTokenUsage] = useState<{ total: number; budget: number | null }>({ total: 0, budget: null })
@@ -33,8 +48,11 @@ export function useSessionSetup() {
 
   useEffect(() => {
     fetchSettings()
-      .then((settings) => setConfiguredSurfaceId(settings.ai_provider.llm_api?.surface_id ?? null))
-      .catch(() => setConfiguredSurfaceId(null)) // fall back to the first surface
+      .then((settings) => {
+        const endpoint = settings.ai_provider.llm_api
+        setConfiguredEndpoint(endpoint ? { surface_id: endpoint.surface_id, model: endpoint.model } : null)
+      })
+      .catch(() => setConfiguredEndpoint(null)) // fall back to the first surface
   }, [])
 
   const httpApiSurfaces: ProviderSurfaceSpec[] = useMemo(
@@ -82,6 +100,8 @@ export function useSessionSetup() {
     providerCatalog,
     httpApiSurfaces,
     httpSurfaceId,
+    configuredHttpModel:
+      httpSurfaceId && configuredSurfaceId === httpSurfaceId ? configuredEndpoint?.model?.trim() : undefined,
     setHttpSurfaceId,
     sessions,
     setSessions,

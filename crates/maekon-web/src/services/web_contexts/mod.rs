@@ -6,6 +6,7 @@ use maekon_api_contracts::bug_report::BugReportBundleDto;
 use maekon_api_contracts::stream::RealtimeEvent;
 use maekon_core::config::CredentialBackendKind;
 use maekon_core::config_manager::ConfigManager;
+use maekon_core::ports::acp_discovery::AcpSurfaceDiscoveryPort;
 use maekon_core::ports::audit_log::AuditLogPort;
 use maekon_core::ports::automation::AutomationPort;
 use maekon_core::ports::coaching::CoachingPort;
@@ -190,6 +191,25 @@ impl AiModelCatalogWebContext {
 }
 
 impl FromRef<AppState> for AiModelCatalogWebContext {
+    fn from_ref(state: &AppState) -> Self {
+        Self::from_state(state)
+    }
+}
+
+#[derive(Clone)]
+pub struct AcpDiscoveryWebContext {
+    pub acp_discovery: Option<Arc<dyn AcpSurfaceDiscoveryPort>>,
+}
+
+impl AcpDiscoveryWebContext {
+    pub fn from_state(state: &AppState) -> Self {
+        Self {
+            acp_discovery: state.analysis.acp_discovery.clone(),
+        }
+    }
+}
+
+impl FromRef<AppState> for AcpDiscoveryWebContext {
     fn from_ref(state: &AppState) -> Self {
         Self::from_state(state)
     }

@@ -63,8 +63,9 @@ ADR 번호는 이 레지스트리 안에서만 의미가 있으며 전역 ONESHI
 
 | [034](./ADR-034-http-core-extraction.ko.md) | `maekon-http-core` — 어댑터 아래의 공용 아웃바운드 HTTP 기반 | Proposed | 신규 crate `maekon-http-core`, 소비자가 되는 `maekon-network`, 향후 `maekon-integration` |
 | [035](./ADR-035-release-pipeline-determinism.ko.md) | 릴리스 파이프라인 결정성 — 비싼 단계 이전에 판정한다 | Accepted | 릴리스 체크리스트와 게이트, release-decision 증거, 툴체인 결정성, 공개 export, 태그에서 자산까지의 경로 |
+| [036](./ADR-036-antigravity-acp-transport-and-tos-gate.ko.md) | Antigravity ACP 전송 및 구독 ToS 게이트 | Proposed | `provider_surface_catalog`, 향후 `maekon-network::acp`, `subprocess_provider`, `session_manager`, `provider-surface-catalog.json` |
 
-**다음 가용 ID**: `ADR-036`.
+**다음 가용 ID**: `ADR-037`.
 
 ## 컨벤션 요약
 

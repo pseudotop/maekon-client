@@ -7,10 +7,12 @@ overrides:
   # Update only vulnerable 5.x releases and leave newer fixes eligible.
   'fast-xml-parser@>=5.0.0 <5.12.0': 5.12.0
   # #13659: fix glob abort work leakage (GHSA-3g3m-2fjr-6pw4) and
-  # minimatch expansion-limit bypass (GHSA-g3hv-75wg-m249). Preserve
-  # unaffected older majors and permit later patched releases.
-  'glob@>=9.0.0 <14.0.2': 14.0.2
-  'minimatch@>=7.0.0 <11.0.1': 11.0.1
+  # minimatch expansion-limit bypass (GHSA-g3hv-75wg-m249).
+  # #14139: lift vulnerable ranges for glob (GHSA-qxr8-q827-836c, <= 14.0.5)
+  # and minimatch (GHSA-cf2h-pxjq-68xw, <= 11.0.6). Preserve unaffected older
+  # majors and permit later patched releases.
+  'glob@>=9.0.0 <14.0.6': 14.0.6
+  'minimatch@>=7.0.0 <11.0.7': 11.0.7
   # #12049: patch GHSA-w9m9-85wc-3x92 without changing the CSS parser major
   # or holding future patched releases at this version.
   # #13584: 6.1.3 is vulnerable to GHSA-rj75-hqrm-r3gf; keep the 6.x line.

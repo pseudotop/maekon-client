@@ -1628,9 +1628,9 @@ dependencies = [
 
 [[package]]
 name = "curve25519-dalek"
-version = "5.0.0"
+version = "5.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b5eed333089e2e1c1ac8c6c0398e5e2497b4c9926ca6d0365ed1e099afa5bc23"
+checksum = "94c1aa5a9b7626ed65ac0cf5ea9d4f1547af89017fbac20bd4de40022fff516f"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.0",
@@ -4287,7 +4287,7 @@ checksum = "670fdfda89751bc4a84ac13eaa63e205cf0fd22b4c9a5fbfa085b63c1f1d3a30"
 
 [[package]]
 name = "maekon-analysis"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "criterion",
@@ -4309,7 +4309,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-api-contracts"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "maekon-core",
  "sad-chrono",
@@ -4320,7 +4320,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-app"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "anyhow",
  "argon2",
@@ -4408,7 +4408,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-audio"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "cpal",
@@ -4430,7 +4430,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-automation"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "criterion",
@@ -4456,7 +4456,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-core"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4484,7 +4484,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-embedding"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "criterion",
@@ -4500,7 +4500,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-http-core"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "maekon-core",
  "mockito",
@@ -4514,7 +4514,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-integration"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "axum",
@@ -4545,7 +4545,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-lint"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "serde_json",
  "tempfile",
@@ -4553,7 +4553,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-monitor"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "core-foundation 0.10.1",
@@ -4575,7 +4575,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-network"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -4624,12 +4624,13 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "windows-sys 0.61.2",
  "zstd",
 ]
 
 [[package]]
 name = "maekon-sandbox-worker"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "enigo",
  "maekon-core",
@@ -4639,7 +4640,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-storage"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "aes-gcm",
  "arc-swap",
@@ -4673,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-suggestion"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "criterion",
@@ -4688,7 +4689,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-vision"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "async-trait",
  "atspi",
@@ -4732,7 +4733,7 @@ dependencies = [
 
 [[package]]
 name = "maekon-web"
-version = "0.0.1-rc.12"
+version = "0.0.1-rc.13"
 dependencies = [
  "arc-swap",
  "async-stream",
@@ -6104,9 +6105,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"

@@ -605,6 +605,54 @@ export interface ProviderModelsResponse {
   notice?: string | null
 }
 
+/** A selectable model entry returned by ACP `session/new` (`models.availableModels`). */
+export interface AcpModelOption {
+  model_id: string
+  name: string
+}
+
+/** A selectable execution mode entry returned by ACP `session/new` (`modes.availableModes`). */
+export interface AcpModeOption {
+  id: string
+  name: string
+  description?: string | null
+}
+
+/** One selectable value inside an ACP `configOptions` group. */
+export interface AcpConfigOptionValue {
+  value: string
+  name: string
+  description?: string | null
+}
+
+/** Structured configuration option returned by ACP `session/new` (`model`, `thought_level`, `mode`). */
+export interface AcpConfigOption {
+  id: string
+  name: string
+  category?: string | null
+  current_value?: string | null
+  options: AcpConfigOptionValue[]
+}
+
+/** Request body for `POST /api/ai/providers/acp-discovery` (ADR-036, #14130). */
+export interface AcpSurfaceDiscoveryRequest {
+  surface_id?: string | null
+}
+
+/** Live metadata discovered from a local ACP stdio provider (`initialize` -> `session/new` -> `session/close`). */
+export interface AcpSurfaceDiscoveryResponse {
+  surface_id: string
+  protocol_version?: number | null
+  agent_name?: string | null
+  agent_version?: string | null
+  supports_image_prompts: boolean
+  current_model_id?: string | null
+  available_models: AcpModelOption[]
+  current_mode_id?: string | null
+  available_modes: AcpModeOption[]
+  config_options: AcpConfigOption[]
+}
+
 export interface ProviderSurfaceSupports {
   llm: boolean
   ocr: boolean

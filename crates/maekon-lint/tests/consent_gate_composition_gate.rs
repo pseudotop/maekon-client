@@ -32,18 +32,14 @@
 //! `lint:allow-effective-permissions-composition` marker comment on the call
 //! line or the line directly above.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const MARKER: &str = "lint:allow-effective-permissions-composition";
 const TARGET: &str = "effective_permissions(";
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("maekon-lint sits two levels under the workspace root")
-        .to_path_buf()
-}
+mod common;
+
+use common::workspace_root;
 
 #[test]
 fn no_raw_effective_permissions_composition_in_src_tauri() {

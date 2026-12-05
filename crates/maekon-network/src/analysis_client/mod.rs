@@ -30,6 +30,13 @@ mod tests;
 #[cfg(test)]
 mod tests_surface_id;
 
+#[derive(Clone, Copy)]
+enum AnalysisFormat {
+    AnthropicMessages,
+    ChatCompletions,
+    Responses,
+}
+
 /// MG-PII-02 DNS-rebind hardening: resolve the endpoint host once, assert EVERY
 /// resolved address is loopback, and pin reqwest to those addresses so a
 /// subsequent re-resolution cannot drift to a remote IP. Fail-closed: returns
@@ -66,28 +73,8 @@ fn build_loopback_pinned_client(config: &ExternalApiEndpoint) -> Option<reqwest:
 
 /// Normalize an Ollama endpoint URL to use `/v1/chat/completions`.
 ///
-/// `AnalysisClient` sends a chat-completions shaped body (`requests.rs:22-37`)
-/// and parses `choices[0].message.content` (`responses.rs:73`). The provider-
-/// surface catalog declares Ollama's `llm_transport` URL as `/v1/responses` with
-/// `request_shape: openai_responses` — that is the catalog-canonical pairing used
-/// by `RemoteLlmProvider` (which consults `resolved_request_shape`). This file
-/// uses a FIXED chat-completions body/parser and must therefore also use the
-/// chat-completions URL. The rewrite is:
-///
-/// - `…/v1/responses`       → `…/v1/chat/completions`  (catalog default)
-/// - `…/v1/chat/completions` → unchanged (idempotent)
-/// - any other path          → pass-through (unknown suffix)
-/// - custom path prefix preserved: `…/edge/ollama/v1/responses` →
-///   `…/edge/ollama/v1/chat/completions`
-///
-/// Only applied when `provider_type == Ollama` in `AnalysisClient::new`.
-/// This intentional drift from the catalog request_shape is documented here
-/// so future maintainers understand the two separate pairing contexts:
-/// (1) RemoteLlmProvider: catalog-shape-aware (openai_responses@/v1/responses)
-/// (2) AnalysisClient:    always chat-completions body + choices[] parser
-///
-/// `new_local_enrichment` delegates to `Self::new`, so the enrichment path also
-/// benefits from this rewrite (latent bug fix for wizard-configured Ollama users).
+/// Ollama analysis, including local enrichment, uses Chat Completions. Preserve
+/// custom prefixes when rewriting the catalog URL and leave other paths intact.
 pub(crate) fn ollama_chat_completions_url(endpoint: &str) -> String {
     const FROM: &str = "/v1/responses";
     const TO: &str = "/v1/chat/completions";
@@ -183,14 +170,6 @@ impl AnalysisClient {
         credential: CredentialSource,
         breaker_registry: Arc<CircuitBreakerRegistry>,
     ) -> Self {
-        // Normalize the Ollama endpoint to /v1/chat/completions. AnalysisClient
-        // always sends a chat-completions shaped body (requests.rs:22-37) and
-        // parses choices[0].message.content (responses.rs:73). The catalog default
-        // is /v1/responses (openai_responses shape used by RemoteLlmProvider), but
-        // Ollama serves chat-completions on /v1/chat/completions — see
-        // `ollama_chat_completions_url` doc comment for the intentional drift
-        // rationale. new_local_enrichment delegates here, so the enrichment path
-        // also benefits (latent bug fix, step 4 / Decision 7).
         let resolved_endpoint = if matches!(config.provider_type, AiProviderType::Ollama) {
             ollama_chat_completions_url(&config.endpoint)
         } else {
@@ -286,21 +265,9 @@ impl AnalysisClient {
         .map_err(NetworkError::Internal)
     }
 
-    /// #10055 AC2: reject surfaces this client's FIXED body cannot serve.
-    ///
-    /// Servable shapes, and why:
-    /// - `AnthropicMessages` — `build_request_body`'s Anthropic arm + the
-    ///   `content[0].text` parser.
-    /// - `OpenAiChatCompletions` — the chat-completions arm + `choices[]` parser.
-    /// - `OpenAiResponses` — Ollama's catalog shape. `ollama_chat_completions_url`
-    ///   deliberately rewrites the URL back to `/v1/chat/completions`, so the
-    ///   fixed body IS correct for it. Rejecting it would regress every
-    ///   wizard-configured Ollama user (AC4).
-    ///
-    /// Everything else (Google's `generate_content`, the vision shapes, Bedrock)
-    /// would be a malformed request, so it fails closed here instead of on the
-    /// wire.
-    fn ensure_servable_request_shape(&self) -> Result<(), NetworkError> {
+    /// Select one format for both halves of the exchange. Existing OpenAI
+    /// profiles may point to Chat Completions or a custom chat-compatible path.
+    fn analysis_format(&self) -> Result<AnalysisFormat, NetworkError> {
         let shape = provider_specs::resolved_request_shape(
             self.provider_type,
             self.surface_id.as_deref(),
@@ -308,24 +275,27 @@ impl AnalysisClient {
         )
         .map_err(NetworkError::Internal)?;
 
-        if matches!(
-            shape,
-            ProviderRequestShape::AnthropicMessages
-                | ProviderRequestShape::OpenAiChatCompletions
-                | ProviderRequestShape::OpenAiResponses
-        ) {
-            return Ok(());
+        match shape {
+            ProviderRequestShape::AnthropicMessages => Ok(AnalysisFormat::AnthropicMessages),
+            ProviderRequestShape::OpenAiResponses
+                if self.provider_type == AiProviderType::OpenAi
+                    && reqwest::Url::parse(&self.endpoint).is_ok_and(|url| {
+                        url.path().trim_end_matches('/').ends_with("/responses")
+                    }) =>
+            {
+                Ok(AnalysisFormat::Responses)
+            }
+            ProviderRequestShape::OpenAiChatCompletions | ProviderRequestShape::OpenAiResponses => {
+                Ok(AnalysisFormat::ChatCompletions)
+            }
+            _ => Err(NetworkError::Core(CoreError::Config {
+                code: maekon_core::error_codes::ConfigCode::Invalid,
+                message: format!(
+                    "The suggestion analysis path cannot use provider surface {surface} (request shape {shape:?}).",
+                    surface = self.surface_id.as_deref().unwrap_or("<default>"),
+                ),
+            })),
         }
-
-        Err(NetworkError::Core(CoreError::Config {
-            code: maekon_core::error_codes::ConfigCode::Invalid,
-            message: format!(
-                "The suggestion analysis path cannot use provider surface {surface} \
-                 (request shape {shape:?}). It sends a fixed chat-completions body; \
-                 choose a chat-completions-compatible surface for analysis.",
-                surface = self.surface_id.as_deref().unwrap_or("<default>"),
-            ),
-        }))
     }
 
     /// D5 iter-5: helper to sanitize a text fragment via the injected port.
@@ -334,16 +304,6 @@ impl AnalysisClient {
             .as_ref()
             .map(|s| s.sanitize_text(text, self.pii_level))
             .unwrap_or_else(|| text.to_string())
-    }
-
-    /// Unwrap the provider's HTTP response envelope to the inner LLM text content
-    /// (ADR-023 Phase-2). Returns `""` on any parse/extract failure, so the
-    /// caller's tolerant parsers then yield an empty result (degrade, never error).
-    fn unwrap_llm_text(&self, response_text: &str) -> String {
-        serde_json::from_str::<serde_json::Value>(response_text)
-            .ok()
-            .and_then(|json| extract_text(self.provider_type, &json).ok())
-            .unwrap_or_default()
     }
 
     /// D7 helper: returns Err if breaker is Open, allowing the caller to
@@ -394,14 +354,18 @@ impl AnalysisClient {
         context_json: &str,
         system_prompt: &str,
     ) -> serde_json::Value {
-        build_request_body(self.provider_type, &self.model, context_json, system_prompt)
+        build_request_body(
+            self.analysis_format().unwrap(),
+            &self.model,
+            context_json,
+            system_prompt,
+        )
     }
 
     /// Shared HTTP dispatch used by both `analyze` and `summarize_text`.
     ///
     /// Sends the pre-built JSON body, records the D7 breaker outcome, applies
-    /// semantic HTTP status mapping (iter-54..59 pattern), and returns the raw
-    /// response text on success.
+    /// semantic HTTP status mapping, and returns the provider's model text.
     ///
     /// Credential resolution (`StoredSecret` / `ManagedOAuth`) happens here at
     /// request time so that OS-keychain lookups are never held across an await
@@ -432,14 +396,7 @@ impl AnalysisClient {
             }));
         }
 
-        // #10055 AC2: generalize the guard the Bedrock check above established.
-        // This client sends a FIXED chat-completions/Anthropic-messages body and
-        // parses a fixed envelope (the deliberate drift documented on
-        // `ollama_chat_completions_url`). Sending that body to a surface whose
-        // catalog `request_shape` is something else — e.g. Google's
-        // `google_generate_content` — produced a malformed request and a
-        // confusing downstream 4xx. Fail closed instead, with the surface named.
-        self.ensure_servable_request_shape()?;
+        let format = self.analysis_format()?;
 
         // Resolve the bearer token at request time.  NoAuth yields an empty
         // string, ApiKey yields the inline key, StoredSecret/ManagedOAuth
@@ -454,7 +411,7 @@ impl AnalysisClient {
             }
         };
 
-        let body = build_request_body(self.provider_type, &self.model, context_json, system_prompt);
+        let body = build_request_body(format, &self.model, context_json, system_prompt);
         let builder = self
             .http_client
             .post(&self.endpoint)
@@ -520,7 +477,9 @@ impl AnalysisClient {
             return Err(net_err);
         }
 
-        Ok(response_text)
+        let response_json = serde_json::from_str(&response_text)
+            .map_err(|e| NetworkError::Analysis(format!("Invalid JSON response: {e}")))?;
+        extract_text(format, &response_json)
     }
 }
 
@@ -544,13 +503,9 @@ impl AnalysisProvider for AnalysisClient {
 
         // ADR-019 §3 Bedrock rejection now lives in `dispatch` (shared by every
         // funnel), so analyze() inherits the guard without a local copy.
-        let response_text = self
+        let text = self
             .dispatch(context_json, system_prompt, "Analysis API")
             .await?;
-        let response_json: serde_json::Value = serde_json::from_str(&response_text)
-            .map_err(|e| NetworkError::Analysis(format!("Invalid JSON response: {e}")))?;
-
-        let text = extract_text(self.provider_type, &response_json)?;
         let candidates = parse_candidates(&text)?;
 
         debug!(
@@ -582,13 +537,9 @@ impl AnalysisProvider for AnalysisClient {
             "Calling summarize_text LLM API"
         );
 
-        let response_text = self
+        let text = self
             .dispatch(context_json, system_prompt, "Summarize API")
             .await?;
-        let response_json: serde_json::Value = serde_json::from_str(&response_text)
-            .map_err(|e| NetworkError::Analysis(format!("Invalid JSON response: {e}")))?;
-
-        let text = extract_text(self.provider_type, &response_json)?;
 
         if text.trim().is_empty() {
             return Err(NetworkError::Analysis("Empty summary response".into()).into());
@@ -615,9 +566,7 @@ impl AnalysisProvider for AnalysisClient {
             .dispatch(claims_json, system_prompt, "Relation API")
             .await
         {
-            Ok(response_text) => Ok(parse_relation_proposals(
-                &self.unwrap_llm_text(&response_text),
-            )),
+            Ok(text) => Ok(parse_relation_proposals(&text)),
             Err(e) => {
                 warn!("extract_relations dispatch failed (degrading to empty): {e}");
                 Ok(Vec::new())
@@ -641,7 +590,7 @@ impl AnalysisProvider for AnalysisClient {
             .dispatch(claims_json, system_prompt, "Contradiction API")
             .await
         {
-            Ok(response_text) => Ok(parse_status_changes(&self.unwrap_llm_text(&response_text))),
+            Ok(text) => Ok(parse_status_changes(&text)),
             Err(e) => {
                 warn!("detect_contradictions dispatch failed (degrading to empty): {e}");
                 Ok(Vec::new())

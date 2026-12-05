@@ -110,7 +110,8 @@
     "tasks": "Tasks",
     "contextHome": "Context home",
     "assignmentEmailDraft": "Assignment email draft",
-    "wbsXlsxDraft": "WBS XLSX draft"
+    "wbsXlsxDraft": "WBS XLSX draft",
+    "purchaseQuoteReview": "Review purchase quote"
   },
   "dashboard": {
     "metricsError": "Failed to load system metrics",
@@ -945,7 +946,17 @@
       "tierCloud": "Cloud",
       "tierOauth": "OAuth",
       "tierAws": "AWS",
-      "tierAggregator": "Aggregator"
+      "tierAggregator": "Aggregator",
+      "tierCli": "Local CLI",
+      "antigravityCliNotice": "Uses your locally installed Antigravity CLI (`agy acp --login`). Maekon never reads or stores Google OAuth tokens.",
+      "discoverCliModels": "Discover CLI Models",
+      "discoveringCliModels": "Discovering CLI models...",
+      "acpAgentMeta": "Agent: {{name}} {{version}}",
+      "acpAuthRequired": "CLI sign-in required. Run `agy acp --login` in your terminal, then try discovery again.",
+      "acpDiscoveryFailed": "Could not discover ACP CLI options. Verify `agy` is installed and accessible.",
+      "acpNoModels": "No models were advertised by the CLI.",
+      "acpMode": "Execution Mode",
+      "acpThoughtLevel": "Thinking Level"
     },
     "audio": {
       "title": "Audio & Speech-to-Text",
@@ -2170,6 +2181,12 @@
             "auth_required": "Antigravity CLI is installed but not authenticated yet. Run the provider-owned CLI sign-in flow first, then return to this panel.",
             "partially_available": "Antigravity CLI was detected, but this surface is manual GUI-only. Maekon cannot invoke it through the headless subprocess adapter yet.",
             "unavailable": "Antigravity CLI is not installed or not available on PATH."
+          },
+          "antigravity_acp": {
+            "available": "Antigravity CLI (ACP) is installed and authenticated. Maekon can run interactive supervised sessions through this provider-owned CLI surface.",
+            "auth_required": "Antigravity CLI (ACP) is installed but not signed in yet. Run `agy acp --login` in your terminal, then return to this panel.",
+            "partially_available": "Antigravity CLI (ACP) was detected. Sign in with `agy acp --login` to enable interactive sessions through this experimental surface.",
+            "unavailable": "Antigravity CLI (`agy`) is not installed or not available on PATH."
           }
         },
         "ollama": {
@@ -3896,5 +3913,68 @@
       "completion_accepted": "Completion record request accepted",
       "completion_rejected": "Completion record request failed"
     }
+  },
+  "purchaseQuoteReview": {
+    "description": "Choose the purchase request first, then the supplier quote. Maekon checks the amounts on this device. The files and results are not sent to a reviewer.",
+    "supported": "Use the supported Korean XLSX sheets, KRW and units EA or BOX. The check applies 10% VAT rounded to the nearest won.",
+    "consent": "I agree to review the two selected documents on this device",
+    "select": "Select purchase request and quote",
+    "cancel": "Cancel review",
+    "clear": "Clear review",
+    "desktop": "Open this screen in the Maekon desktop app to choose files.",
+    "selecting": "Choose a purchase request, then a quote in the file picker.",
+    "cancelling": "Cancelling the file selection…",
+    "cancelled": "No files were selected. If the file picker did not open, check your system file picker and try again.",
+    "superseded": "This selection is no longer active.",
+    "failed": "Could not verify the documents",
+    "retry": "Check the files and select them again.",
+    "match": "Claimed total matches",
+    "mismatch": "Claimed total differs",
+    "case": "Case",
+    "requestRevision": "Purchase request revision",
+    "requestHash": "Purchase request SHA-256",
+    "quoteRevision": "Quote revision",
+    "quoteHash": "Quote SHA-256",
+    "requestTotal": "Purchase request total",
+    "requestTotalSource": "Purchase request total cell",
+    "subtotal": "Quote subtotal",
+    "tax": "VAT",
+    "total": "Calculated quote total",
+    "claimed": "Supplier claimed total",
+    "claimedSource": "Supplier claimed total cell",
+    "difference": "Difference (claimed minus calculated)",
+    "evidence": "Line items and source cells",
+    "item": "Line item",
+    "field": "Field",
+    "value": "Value",
+    "requestCell": "Purchase request cell",
+    "quoteCell": "Quote cell",
+    "code": "Item code",
+    "quantity": "Quantity",
+    "unit": "Unit",
+    "unit_price": "Unit price (KRW)",
+    "amount": "Line amount (KRW)",
+    "errors": {
+      "unreadable": "A selected file could not be read.",
+      "too_large": "A workbook exceeds the supported size.",
+      "unsupported_format": "The file is not a supported purchase XLSX workbook.",
+      "unsupported_currency": "Use a quote denominated in KRW.",
+      "unsupported_unit": "Use EA or BOX for quantities.",
+      "missing_evidence": "A required sheet, field or source cell is missing.",
+      "ambiguous_evidence": "More than one source matches a required field.",
+      "untrusted_formula": "A formula cannot be verified from its source cells.",
+      "invalid_number": "A numeric cell does not contain a supported number.",
+      "overflow": "An amount exceeds the supported numeric range.",
+      "case_mismatch": "The documents refer to different cases.",
+      "item_mismatch": "The item codes or line details do not match between the documents.",
+      "invalid_request": "The native app could not accept this selection.",
+      "arithmetic_mismatch": "An item amount or calculated total does not agree with its source cells.",
+      "invalid_response": "The native app returned an incomplete or inconsistent result.",
+      "bridge_unavailable": "The desktop file picker could not confirm the operation."
+    }
+  },
+  "agent": {
+    "approvalTitle": "Agent Action Approval",
+    "approvalTitleWithProvider": "{{provider}} Approval"
   }
 }

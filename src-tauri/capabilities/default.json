@@ -166,6 +166,7 @@
     "allow-generate-assignment-email-draft",
     "allow-load-assignment-email-draft",
     "allow-regenerate-assignment-email-draft",
+    "allow-review-purchase-quote",
     "allow-generate-tmd-xlsx"
   ]
 }

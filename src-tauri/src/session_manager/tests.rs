@@ -1428,8 +1428,8 @@ done"#
         );
         assert_eq!(
             session.info().model,
-            "gpt-5.6-sol",
-            "an app-server session with no override must use the GPT-5.6 Sol default"
+            crate::subprocess_provider::DEFAULT_CODEX_SUBPROCESS_MODEL,
+            "an app-server session with no override must use the default Codex subprocess model"
         );
     }
 

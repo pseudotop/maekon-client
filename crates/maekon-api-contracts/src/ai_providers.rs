@@ -1,10 +1,22 @@
 use serde::{Deserialize, Serialize};
 
+pub use maekon_core::ports::acp_discovery::{
+    AcpConfigOption, AcpConfigOptionValue, AcpModeOption, AcpModelOption, AcpSurfaceDiscovery,
+    DEFAULT_ACP_DISCOVERY_SURFACE_ID,
+};
 pub use maekon_core::provider_surface_catalog::{
     ProviderHealthTransportSpec, ProviderModelCapabilityProfile, ProviderModelCapabilityRules,
     ProviderModelCatalogTransportSpec, ProviderModelSupportStatus, ProviderParameterProfile,
     ProviderParameterSet, ProviderTransportSpec,
 };
+
+/// Request body for `POST /api/ai/providers/acp-discovery` (ADR-036, #14130).
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct AcpSurfaceDiscoveryRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_id: Option<String>,
+}
 
 // NOTE: Debug is hand-written (not derived) to mask `api_key` (#5639). This is
 // a BYOK secret; a derived Debug would emit it verbatim under any `{:?}`, so a
@@ -173,5 +185,24 @@ mod tests {
         assert!(!json.contains("llm_support"));
         let decoded: ProviderDiscoveredModel = serde_json::from_str(&json).unwrap();
         assert_eq!(original, decoded);
+    }
+
+    #[test]
+    fn acp_surface_discovery_request_defaults_and_round_trips() {
+        let empty: AcpSurfaceDiscoveryRequest =
+            serde_json::from_str("{}").expect("empty JSON object must deserialize");
+        assert_eq!(empty.surface_id, None);
+        assert_eq!(
+            serde_json::to_string(&empty).expect("serialize empty request"),
+            "{}"
+        );
+
+        let explicit = AcpSurfaceDiscoveryRequest {
+            surface_id: Some(DEFAULT_ACP_DISCOVERY_SURFACE_ID.to_string()),
+        };
+        let encoded = serde_json::to_string(&explicit).expect("serialize explicit request");
+        let decoded: AcpSurfaceDiscoveryRequest =
+            serde_json::from_str(&encoded).expect("deserialize explicit request");
+        assert_eq!(decoded, explicit);
     }
 }

@@ -1,5 +1,7 @@
 import { resolveApiUrl, resolveLocalAuthToken, withResolvedLocalAuthHeaders } from '../utils/api-base'
 import type {
+  AcpSurfaceDiscoveryRequest,
+  AcpSurfaceDiscoveryResponse,
   AppSettings,
   AppUsage,
   AuditChainReport,
@@ -447,6 +449,25 @@ export async function discoverProviderModels(request: ProviderModelsRequest): Pr
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: 'Model discovery failed' }))
     throw new Error(err.error || 'Model discovery failed')
+  }
+  return res.json()
+}
+
+export async function discoverAcpSurface(
+  request: AcpSurfaceDiscoveryRequest = {},
+): Promise<AcpSurfaceDiscoveryResponse> {
+  const res = await fetchWithRetry(`${BASE_URL}/ai/providers/acp-discovery`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ code: 'acp_discovery_failed', error: 'ACP surface discovery failed' }))
+    throw new ApiClientError(
+      typeof err.code === 'string' && err.code ? err.code : 'acp_discovery_failed',
+      typeof err.error === 'string' && err.error ? err.error : 'ACP surface discovery failed',
+      res.status,
+    )
   }
   return res.json()
 }
