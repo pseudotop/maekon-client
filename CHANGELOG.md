@@ -58,12 +58,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- Updated `react-router-dom` to 7.18.4 (`react-router` 7.18.4), fixing
-  GHSA-mjj8-rxh9-q8f5 and GHSA-8wpx-2pj4-ggvx in the desktop web interface.
+- Updated `react-router-dom` to 7.18.7 (`react-router` 7.18.7), fixing
+  GHSA-mjj8-rxh9-q8f5, GHSA-8wpx-2pj4-ggvx, GHSA-qhgm-jj2j-75wj, and
+  GHSA-2rq8-3rm6-2w8f in the desktop web interface.
 - Updated frontend build and test dependency overrides to patched floors:
-  `minimatch` 11.0.7 (GHSA-cf2h-pxjq-68xw) and `glob` 14.0.6
-  (GHSA-qxr8-q827-836c). These tools build and test the interface and do not
-  run in the installed app.
+  `minimatch` 11.0.10 (GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4,
+  GHSA-3924-r96c-gp9w), `glob` 14.0.6 (GHSA-qxr8-q827-836c,
+  GHSA-c6wh-w8c3-cv3g, removing `glob` 8.1.0 via `mocha` 11.8.0),
+  `cross-spawn` 7.1.2 (GHSA-ghv9-86vm-4v8m, GHSA-m6qr-m48x-3xhh,
+  GHSA-w3gc-668g-rf8f), `ws` 8.23.1 (GHSA-37g9-w4hg-h9qr), `fast-xml-parser`
+  5.12.1 (GHSA-7cfw-w2rf-f3jc), and `diff` 8.0.4 (GHSA-73rr-hh4g-fpgx). These
+  tools build and test the interface and do not run in the installed app.
 - Updated Rust dependencies in the lockfile to `curve25519-dalek` 5.1.0 and
   `pin-project-lite` 0.2.19 (replacing the yanked 0.2.18 release).
 

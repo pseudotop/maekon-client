@@ -2,11 +2,11 @@
   "export": {
     "git_commit_sha": null,
     "manifest_path": ".maekon-public-export-provenance.json",
-    "snapshot_sha256": "945f01f47982d89bdd422958311ce2467c52076ab2301f13db250f11fd727fa3"
+    "snapshot_sha256": "57b46f900230cd50bf48f5a97103944df8afd771d5e3acb22bd0546f11a17062"
   },
-  "generated_at": "2026-12-05T02:18:04Z",
+  "generated_at": "2026-12-05T07:09:00Z",
   "public_target": {
-    "base_sha": "a1432dfcd6af1e8a8ae437974b056c91d57453cf",
+    "base_sha": "7822ac6b775ebc32ff04264ee7cc80d5f5424e68",
     "diff_result": "public_content_changed",
     "repo": "pseudotop/maekon-client"
   },
@@ -55,8 +55,8 @@
     "source_dirty": false,
     "source_mode": "committed_ref",
     "source_path": "clients/maekon-client",
-    "source_ref": "1691a2007aa5e0888ba193933f5d0b1a5a5b169c",
-    "source_sha": "1691a2007aa5e0888ba193933f5d0b1a5a5b169c",
-    "source_tree_sha": "ef2298b5b0da3c86c2bffb0e4efda9536da27243"
+    "source_ref": "27ff03e0e4617297cbafb8a34101dfa8f07fa251",
+    "source_sha": "27ff03e0e4617297cbafb8a34101dfa8f07fa251",
+    "source_tree_sha": "faeac76c5a5ee083bcc67c15de46619fe0b58bdf"
   }
 }

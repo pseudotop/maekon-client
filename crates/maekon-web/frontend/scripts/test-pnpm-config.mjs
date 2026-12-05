@@ -49,10 +49,14 @@ if (Object.keys(overrides).length === 0) {
 // alerts when touching this block; a pin that is never re-measured stops being
 // a guard and becomes the thing holding the vulnerability in place.
 const expectedOverrides = {
-  // #14139: lift glob (GHSA-qxr8-q827-836c) and minimatch (GHSA-cf2h-pxjq-68xw)
-  // vulnerable-range floors without pinning safe releases.
+  // #14139 / #14143: lift cross-spawn, diff, fast-xml-parser, glob, minimatch,
+  // and mocha vulnerable-range floors without pinning safe releases.
+  'cross-spawn@>=7.0.0 <7.1.2': '7.1.2',
+  'diff@>=6.0.0 <8.0.4': '8.0.4',
+  'fast-xml-parser@>=5.0.0 <5.12.1': '5.12.1',
   'glob@>=9.0.0 <14.0.6': '14.0.6',
-  'minimatch@>=7.0.0 <11.0.7': '11.0.7',
+  'minimatch@>=7.0.0 <11.0.10': '11.0.10',
+  'mocha@<11.0.0': '11.8.0',
   // #13264: bound indexed source-map offsets without pinning safe releases.
   'source-map-js@>=1.0.0 <1.2.2': '1.2.2',
   // #13584: preserve parser 6.x and the serializer's vulnerable-range floor.
@@ -62,7 +66,8 @@ const expectedOverrides = {
   'form-data': '4.0.6',
   // #12497: the 4.3.1 pin itself became vulnerable (GHSA-2883-xcg3-v3hh).
   'js-yaml@<4.3.2': '4.3.2',
-  ws: '8.21.0',
+  // #14143: ws 8.21.0 pin became vulnerable (GHSA-37g9-w4hg-h9qr).
+  'ws@>=8.0.0 <8.23.1': '8.23.1',
   // #12763: fix IPv6 link-local and local-use NAT64 classification.
   // #12783: the 10.5.1 pin itself became vulnerable (GHSA-j6r3-76f7-8jcv).
   // #13584: 10.7.1 became vulnerable to GHSA-rxp7-6hxx-x8q5.
@@ -87,8 +92,13 @@ for (const [packageName, expectedVersion] of Object.entries(expectedOverrides)) 
 }
 
 for (const packageName of [
+  'cross-spawn',
+  'diff',
+  'fast-xml-parser',
   'glob',
   'minimatch',
+  'mocha',
+  'ws',
   'source-map-js',
   'postcss-selector-parser',
   'serialize-javascript',

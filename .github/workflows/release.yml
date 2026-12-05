@@ -1110,10 +1110,10 @@ jobs:
     outputs:
       universal_sha256: ${{ steps.universal.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
-        with:
-          ref: ${{ needs.verify-version.outputs.release_sha }}
-
+      # #14143: do not check out release_sha here; both architecture archives
+      # already bundle src-tauri/icons/icon.icns from release_sha, and keeping
+      # this job on trusted workflow tools avoids CodeQL's poisonable-step alert
+      # after #14010 removed the release-signing environment from this job.
       - name: Checkout workflow tools
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0  # v7.0.0
         with:
@@ -1146,11 +1146,17 @@ jobs:
           tar -xzf artifacts/arm64/maekon-macos-arm64.tar.gz -C binaries
           mv binaries/maekon binaries/maekon-arm64
           mv binaries/maekon-sandbox-worker binaries/maekon-sandbox-worker-arm64
-          rm -f binaries/icon.icns
+          mv binaries/icon.icns binaries/icon-arm64.icns
           tar -xzf artifacts/x64/maekon-macos-x64.tar.gz -C binaries
           mv binaries/maekon binaries/maekon-x64
           mv binaries/maekon-sandbox-worker binaries/maekon-sandbox-worker-x64
-          rm -f binaries/icon.icns
+          mv binaries/icon.icns binaries/icon-x64.icns
+          cmp -s binaries/icon-arm64.icns binaries/icon-x64.icns || {
+            echo "::error::arm64 and x64 archives carry different icon.icns files"
+            exit 1
+          }
+          mv binaries/icon-arm64.icns binaries/icon.icns
+          rm -f binaries/icon-x64.icns
 
       - name: Create universal binary
         id: universal
@@ -1159,8 +1165,8 @@ jobs:
           lipo -create binaries/maekon-sandbox-worker-arm64 binaries/maekon-sandbox-worker-x64 -output binaries/maekon-sandbox-worker
           file binaries/maekon
           file binaries/maekon-sandbox-worker
+          test -f binaries/icon.icns
           mkdir -p dist
-          cp src-tauri/icons/icon.icns binaries/
           tar -czvf dist/maekon-macos-universal.tar.gz -C binaries maekon maekon-sandbox-worker icon.icns
           shasum -a 256 dist/maekon-macos-universal.tar.gz > dist/maekon-macos-universal.tar.gz.sha256
           echo "sha256=$(shasum -a 256 dist/maekon-macos-universal.tar.gz | awk '{print $1}')" >> "$GITHUB_OUTPUT"
