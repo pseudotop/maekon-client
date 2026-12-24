@@ -2,12 +2,12 @@ use chrono::Utc;
 use maekon_core::capture_gate;
 use maekon_core::models::event::{Event, InputActivityEvent, KeyboardActivity, MouseActivity};
 use maekon_core::models::frame::OcrRegion;
-use maekon_core::ports::batch_sink::{UploadDecision, UploadPolicy};
 use maekon_core::ports::consent_manager::ConsentGate;
+use maekon_core::ports::vision::{CaptureAccess, CapturePermit};
 use maekon_monitor::idle::IdleTracker;
 use maekon_monitor::input_activity::InputActivityCollector;
 use maekon_monitor::window_layout::WindowLayoutTracker;
-use maekon_vision::ring_buffer::{CaptureRingBuffer, RingFrame};
+use maekon_vision::ring_buffer::CaptureRingBuffer;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tauri::Manager;
@@ -20,11 +20,13 @@ use super::super::Scheduler;
 use super::coaching_helper::{CoachingEvalContext, CoachingTickState};
 use super::helpers::{
     audit_consent_and_pii_changes, build_segment_stats_snapshot, emit_heatmap_and_goals,
-    emit_pointer_context_highlight, handle_event_analysis, handle_frame_capture, handle_idle_tick,
-    redact_window_title, FrameCapturePolicy, IdleTickServices, PointerContextEmitterState,
+    emit_pointer_context_highlight, handle_event_analysis_with_capture_origin,
+    handle_frame_capture, handle_idle_tick, redact_window_title, EventAnalysisWorker,
+    FrameCapturePolicy, IdleTickServices, PointerContextEmitterState,
 };
 use super::monitor_phases::{
-    capture_ring_thumbnail_if_due, ActiveWindowSnapshot, CaptureGrabGuard, RingThumbnailCadence,
+    capture_ring_thumbnail_if_due, ActiveWindowSnapshot, CaptureGrabGuard, ContextOcr,
+    MonitorChangeSource, MonitorTickPermission, PreviewOutcome, RingThumbnailCadence,
     RingThumbnailContext,
 };
 use crate::focus_mode::FocusModeState;
@@ -90,6 +92,7 @@ impl Scheduler {
         let detection_active = self.detection_active.clone();
         let scene_finder_slot = self.scene_finder_slot.clone();
         let event_tx_mon = self.event_tx.clone();
+        let screen_change_runtime = self.resolve_screen_change_runtime();
 
         tokio::spawn(async move {
             let mut prev_app: Option<String> = None;
@@ -106,8 +109,12 @@ impl Scheduler {
             let window_tracker = WindowLayoutTracker::new();
             let input_collector = input_collector1;
             let ring_buffer = CaptureRingBuffer::new(6, 2, 0.5); // dashcam: 6 slots, 2 post-event, 0.5 threshold
+            let mut event_worker = EventAnalysisWorker::new();
+            let mut context_ocr = ContextOcr::new();
+            let mut pixel_origin: Option<CapturePermit> = None;
             let mut thumbnail_cadence = RingThumbnailCadence::default();
             let mut capture_cache_epoch = super::monitor_phases::CaptureCacheEpoch::default();
+            let mut change_source = MonitorChangeSource::new(screen_change_runtime);
 
             // GUI Activity Intelligence state (carried across ticks)
             use maekon_core::models::focused_element::FocusedElementInfo;
@@ -285,15 +292,14 @@ impl Scheduler {
                         // PR-B1 §5.5: productive-session detection (Idle↔Active transitions, idempotent counter)
                         focus_block.tick(&mut prev_idle_secs, new_idle_secs, idle_threshold, app_handle.as_ref(), config_manager1.as_ref());
                         let paused = capture_paused.load(std::sync::atomic::Ordering::Relaxed);
-                        let capture_permitted_for_tick = config_manager1.as_ref()
-                            .map(|cm| crate::scheduler::capture_permitted_now(&cm.snapshot(), &consent, paused))
-                            .unwrap_or(false);
-                        // #8686 AC4: OS permission axis — probed only while the
-                        // config/consent gate is open (a closed gate already
-                        // stops capture; probing then would emit banner noise).
-                        // Revocation stops capture fail-closed within one tick
-                        // and surfaces a one-shot event + desktop notification.
-                        let os_capture_ok = if capture_permitted_for_tick {
+                        let initial_perm = MonitorTickPermission::evaluate(
+                            config_snapshot.as_deref(),
+                            &consent,
+                            paused,
+                        );
+                        // #8686 AC4: probe OS screen-recording permission only when screen
+                        // content capture is permitted so event-only fleets emit no banner noise.
+                        let os_capture_ok = if initial_perm.screen_content_permitted {
                             super::os_permission_helper::observe_os_capture_permission(
                                 &mut os_permission_watch,
                                 app_handle.as_ref(),
@@ -305,24 +311,28 @@ impl Scheduler {
                         } else {
                             true
                         };
-                        let capture_cache_decision = capture_cache_epoch.observe(capture_permitted_for_tick && os_capture_ok, &capture_pause_state);
-                        if super::monitor_phases::discard_closed_capture_cache(
+                        let tick_perm = initial_perm.with_os_capture_permission(os_capture_ok);
+                        let capture_cache_decision = capture_cache_epoch.observe(
+                            tick_perm.allows_capture_cache(),
+                            &capture_pause_state,
+                        );
+                        if !capture_cache_decision.preserve {
+                            context_ocr.discard();
+                            event_worker.invalidate();
+                            pixel_origin = None;
+                            change_source.reset();
+                        }
+                        // #8045 B3 + ADR-037 (#14100): zeroize buffered RAM thumbnails/pixels/AX
+                        // whenever screen content capture is closed; only skip the tick when
+                        // foreground activity metadata collection is also closed.
+                        let _ = super::monitor_phases::discard_closed_capture_cache(
                             capture_cache_decision,
                             &ring_buffer, &mut last_frame_rgba, &mut last_ocr_regions,
                             &mut last_focused_element, &mut last_gui_summary,
                             adaptive_trigger_state.as_mut().and_then(|state| state.gui_pipeline_state.as_mut()),
-                        ) {
-                            // #8045 B3: a closed capture gate (consent withdrawn/
-                            // revoked, capture paused, or capture disabled by
-                            // config) must not retain pre-consent dashcam frames
-                            // in RAM. Drop + zeroize any buffered thumbnails/
-                            // titles/accessibility trees now. On a consent
-                            // withdrawal the fail-closed ConsentGate above closes
-                            // this gate within one tick (<=1s), wiping the in-
-                            // memory buffer that `withdraw_consent`'s on-disk
-                            // erase cannot reach. Cheap no-op once the buffer is
-                            // already empty.
-                            debug!("monitor loop: capture gate closed - skipping context, accessibility, capture, and analysis tick");
+                        );
+                        if !tick_perm.foreground_events_permitted {
+                            debug!("monitor loop: foreground activity gate closed - skipping tick");
                             continue;
                         }
 
@@ -334,13 +344,16 @@ impl Scheduler {
                         // drops below the threshold and the 1s cadence is restored immediately.
                         let battery_saver = crate::scheduler::schedule::BATTERY_SAVER_ACTIVE
                             .load(std::sync::atomic::Ordering::Relaxed);
-                        let tick_decision = capture_gate::decide_monitor_tick(
+                        let tick_decision = crate::scheduler::schedule::decide_monitor_tick_now(
                             power_tick_counter,
                             new_idle_secs,
-                            battery_saver,
                         );
                         power_tick_counter = power_tick_counter.wrapping_add(1);
                         if !tick_decision.process {
+                            if battery_saver || new_idle_secs >= idle_threshold {
+                                event_worker.invalidate();
+                                context_ocr.discard();
+                            }
                             debug!(
                                 idle_secs = new_idle_secs,
                                 battery_saver,
@@ -350,6 +363,7 @@ impl Scheduler {
                         }
                         // In battery-saver mode, skip the most expensive optional blocks (AX extraction / GUI-LLM feedback).
                         let skip_expensive = tick_decision.skip_expensive;
+                        let _ = change_source.observe_tick(capture_cache_decision).await;
 
                         // #6441 (F13): the monitor loop only uses the active window (+
                         // mouse), never ctx.processes — use the lightweight collector that
@@ -411,7 +425,9 @@ impl Scheduler {
                                 // post-event forced capture, detection re-analysis)
                                 // on the exclusion policy. Metadata events still
                                 // flow; see tick_capture_excluded docs.
-                                let capture_excluded = super::monitor_phases::tick_capture_excluded(
+                                let app_changed = prev_app.as_ref() != Some(&app_name);
+                                let title_changed = prev_window_title.as_ref() != Some(&focus_window_title);
+                                let capture_excluded = ctx.active_window.is_none() || super::monitor_phases::tick_capture_excluded(
                                     config_snapshot.as_deref(),
                                     &app_name,
                                     &window_title,
@@ -437,7 +453,7 @@ impl Scheduler {
                                 // and clear the highlight (same handling as the collect_context failure branch).
                                 // #7909: same skip when the active app is capture-excluded — the focused
                                 // element's extracted text IS captured content of the excluded app.
-                                if skip_expensive || capture_excluded {
+                                if !tick_perm.allows_accessibility_extraction(skip_expensive, capture_excluded) {
                                     super::detection_helper::clear_focus_highlight(
                                         &mut focus_hl, &overlay_driver_ref,
                                     ).await;
@@ -500,31 +516,18 @@ impl Scheduler {
                                     match storage1.save_event_with_upload_provenance(&win_event, upload_provenance.as_ref()).await {
                                         Ok(true) => {
                                             if let Some(ref sink) = uploader1 {
-                                                // #4803: egress audit — compute the type/size before consumption and
-                                                // record the uploaded/blocked disposition in the ledger.
-                                                let etype = super::super::egress_policy::egress_event_type(&win_event);
-                                                let bytes = super::super::egress_policy::egress_byte_count(&win_event);
-                                                let consent_state = egress1.consent_state_snapshot();
-                                                // #7946: pair the upload payload with the PERSISTED id
-                                                // (derived from the original event — egress filtering can
-                                                // change id-relevant fields) so flush marks the right row.
-                                                let mut upload_event = win_event.clone();
-                                                let decision = egress1.evaluate(
-                                                    &upload_storage_id, &mut upload_event, upload_provenance.as_ref(),
-                                                );
-                                                if decision == UploadDecision::Allow {
-                                                    sink.enqueue(maekon_core::ports::batch_sink::QueuedUpload {
-                                                        storage_id: upload_storage_id,
-                                                        event: upload_event,
-                                                    });
-                                                    super::super::egress_policy::record_event_egress(
-                                                        &sqlite1, etype, bytes, "uploaded", &consent_state,
-                                                    ).await;
-                                                } else if decision == UploadDecision::Block {
-                                                    super::super::egress_policy::record_event_egress(
-                                                        &sqlite1, etype, bytes, "blocked", &consent_state,
-                                                    ).await;
-                                                }
+                                                // #4803, #7946, #13404: evaluate live policy, enqueue Allow
+                                                // with original persisted id, retire Block once, keep Defer pending.
+                                                super::network::recovery::publish_persisted_upload(
+                                                    &storage1,
+                                                    &sqlite1,
+                                                    sink,
+                                                    &egress1,
+                                                    upload_storage_id,
+                                                    win_event,
+                                                    upload_provenance.as_ref(),
+                                                )
+                                                .await;
                                             }
                                         }
                                         Ok(false) => {}
@@ -545,142 +548,124 @@ impl Scheduler {
                                     .map(|cfg| Duration::from_millis(cfg.vision.capture_throttle_ms))
                                     .unwrap_or(Duration::from_secs(5));
 
+                                let analysis_enabled = tick_perm.screen_content_permitted && !capture_excluded && !skip_expensive
+                                    && (idle_threshold == 0 || new_idle_secs < idle_threshold) && consent.ocr_processing
+                                    && consent.activity_pattern_learning && context_analyzer_now.is_some()
+                                    && config_snapshot.as_ref().is_some_and(|cfg| cfg.analysis.enabled);
+                                let context_enabled = analysis_enabled && config_snapshot.as_ref().is_some_and(|cfg| cfg.vision.ocr_enabled);
+                                let window_changed = app_changed || title_changed;
+                                if window_changed || !analysis_enabled { event_worker.invalidate(); }
+                                if window_changed || !context_enabled { context_ocr.discard(); }
+                                if capture_excluded { ring_buffer.clear(); } else { ring_buffer.purge_denied(); }
+                                if capture_excluded || pixel_origin.as_ref().is_some_and(|p|
+                                    p.check(CaptureAccess::CurrentScene).is_err() || p.check(CaptureAccess::Ocr).is_err()
+                                ) {
+                                    super::monitor_phases::clear_capture_pixels(&mut last_frame_rgba, &mut last_ocr_regions);
+                                    pixel_origin = None;
+                                    last_gui_summary = None;
+                                }
                                 let ring_context = RingThumbnailContext {
+                                    expected: ctx.active_window.as_ref(),
+                                    context_enabled,
                                     pause: &capture_pause_state, accepted_epoch: capture_cache_decision.pause_epoch,
                                     guard: CaptureGrabGuard {
                                         activity_monitor: act_mon.as_ref(), snapshot_app: &app_name,
                                         config: config_snapshot.as_deref(),
-                                        visible_apps: &maekon_monitor::visible_window_app_names,
+                                        // The native permit checks only windows on the selected display.
+                                        visible_apps: None,
                                     },
                                     window_title: &event.window_title,
                                     focused_element: last_focused_element.as_ref(),
                                     window_bounds: window_bounds.as_ref(),
                                 };
-                                if !capture_excluded {
-                                    capture_ring_thumbnail_if_due(
-                                        &mut thumbnail_cadence, processor.as_ref(), &ring_buffer,
-                                        &ring_context, thumbnail_throttle,
+                                let bp = crate::scheduler::host_backpressure::global_host_backpressure();
+                                let defer_heavy = !bp.allows_heavy_work();
+                                let mut tick_permit = None;
+                                let mut retry_ocr = false;
+                                let mut sampled_at = Instant::now();
+                                let mut denied = tick_perm.denies_pixel_capture(capture_excluded, defer_heavy, skip_expensive);
+                                if !denied {
+                                    let preview = capture_ring_thumbnail_if_due(
+                                        &mut thumbnail_cadence, processor.as_ref(), &ring_buffer, &ring_context, thumbnail_throttle,
                                     ).await;
-                                }
-                                {
-                                    // #7909: skip the trigger entirely for excluded apps —
-                                    // the frame pipeline (capture → OCR → storage → replay)
-                                    // must not see them. Not calling should_capture also
-                                    // leaves the trigger's throttle state untouched.
-                                    let capture_req = if capture_excluded {
-                                        None
-                                    } else {
-                                        trigger.should_capture(&event)
-                                    };
-
-                                    // Force capture during post-event window (dashcam "after" frames).
-                                    // #7909: while excluded, don't consume the post-event window —
-                                    // freezing it means the "after" frames resume only once a
-                                    // non-excluded app is frontmost again.
-                                    let force_post =
-                                        !capture_excluded && ring_buffer.should_force_post_capture();
-
-                                    // A4: Elevate capture threshold in focus mode —
-                                    // only process captures with importance >= 0.7
-                                    let focus_threshold: f32 = if focus_mode.is_active() { 0.7 } else { 0.0 };
-
-                                    // #8054 P3-1 + P2-4: grab-time safety gate. Evaluated only
-                                    // when a content grab would actually run (throttled — kept
-                                    // off the idle hot path). Skips the capture when the
-                                    // frontmost app switched since the tick-start snapshot
-                                    // (stale-metadata / just-excluded-app TOCTOU) or when a
-                                    // background window of an excluded/sensitive app is visible
-                                    // on the same display. `||` short-circuits so the window
-                                    // enumeration only runs when the app did NOT switch.
-                                    let would_capture = capture_req
-                                        .as_ref()
-                                        .map(|r| r.importance >= focus_threshold)
-                                        .unwrap_or(false)
-                                        || force_post;
-                                    let grab_skip = would_capture && ring_context.denied(&ring_buffer).await;
-                                    if grab_skip {
-                                        debug!(app = %app_name, "capture skipped at grab time (window switch or occluded excluded app)");
+                                    match preview.analyze(
+                                        &mut context_ocr, context_enabled, || super::analysis_invocation_guard::AnalysisGrant::bind(
+                                            config_manager1.clone(), consent_manager1.clone(),
+                                        ), || event_worker.invalidate(),
+                                    ).await {
+                                        PreviewOutcome::Captured(origin, reading) => {
+                                            (sampled_at, focus_ocr_hint) = reading;
+                                            tick_permit = Some(origin);
+                                        }
+                                        PreviewOutcome::Denied => denied = true,
+                                        PreviewOutcome::Skipped => retry_ocr = context_enabled,
                                     }
-
-                                    if let Some(mut capture_req) = capture_req.filter(|r| !grab_skip && r.importance >= focus_threshold) {
-                                        // Inject active window bounds so the frame processor
-                                        // captures the correct monitor in multi-monitor setups.
+                                }
+                                if defer_heavy { bp.record_deferred_heavy_task(); }
+                                let focus_threshold = if focus_mode.is_active() { 0.7 } else { 0.0 };
+                                let capture_req = if denied { None } else {
+                                    trigger.should_capture(&event).filter(|r| r.importance >= focus_threshold)
+                                };
+                                let force_post = !denied && ring_buffer.should_force_post_capture();
+                                let need_permit = capture_req.is_some() || force_post || app_changed
+                                    || (title_changed && detection_active.load(std::sync::atomic::Ordering::Relaxed));
+                                if !denied && need_permit {
+                                    denied = ring_context.denied(&ring_buffer).await;
+                                    if !denied {
+                                        if tick_permit.is_none() {
+                                            tick_permit = processor.begin_capture(ctx.active_window.as_ref()).ok();
+                                        }
+                                        denied = tick_permit.as_ref().is_none_or(|p| p.check(CaptureAccess::CurrentScene).is_err());
+                                    }
+                                }
+                                if denied {
+                                    if !defer_heavy && !skip_expensive { ring_buffer.clear(); }
+                                    tick_permit = None;
+                                    focus_ocr_hint = None;
+                                    context_ocr.discard();
+                                    event_worker.invalidate();
+                                }
+                                if let Some(origin) = tick_permit.as_ref() {
+                                    if let Some(mut capture_req) = capture_req {
                                         capture_req.window_bounds = window_bounds;
                                         capture_req.app_bundle_id = app_bundle_id.clone();
-                                        // #8054 P2-1: inject the HiDPI scale factor of the
-                                        // active window's monitor so OCR regions are scaled
-                                        // back to logical pixels, matching overlay / element
-                                        // finder coordinates (previously always None → 2x
-                                        // mismatch on Retina).
-                                        capture_req.screen_scale_factor =
-                                            crate::capture_scale::active_monitor_scale_factor(
-                                                app_handle.as_ref(),
-                                                window_bounds.as_ref(),
-                                            );
-
-                                        // --- Ring buffer: flush pre-event frames on significant capture ---
+                                        capture_req.screen_scale_factor = crate::capture_scale::active_monitor_scale_factor(
+                                            app_handle.as_ref(), window_bounds.as_ref(),
+                                        );
                                         if let Some(ref fs) = frame_storage1 {
-                                            let flush_frame = RingFrame {
-                                                timestamp: Utc::now(),
-                                                thumbnail_data: vec![],
-                                                app_name: capture_req.app_name.clone(),
-                                                window_title: capture_req.window_title.clone(),
-                                                accessibility_elements: Vec::new(),
-                                            };
-                                            if let Some(flush) = ring_buffer.check_and_flush(capture_req.importance, flush_frame) {
-                                                let batch: Vec<_> = flush.pre_event_frames
-                                                    .into_iter()
-                                                    .filter(|f| !f.thumbnail_data.is_empty())
-                                                    .map(|f| (f.timestamp, f.thumbnail_data))
-                                                    .collect();
-                                                if !batch.is_empty() {
-                                                    debug!("ring buffer: saving {} pre-event frames", batch.len());
-                                                    let results = fs.save_frames_batch(batch).await;
-                                                    for result in &results {
-                                                        if let Err(e) = result {
-                                                            warn!("frame batch write failed (possible disk full): {e}");
-                                                        }
-                                                    }
-                                                }
-                                            }
+                                            super::monitor_phases::flush_pre_event(
+                                                &ring_buffer, capture_req.importance, origin, fs.as_ref(),
+                                            ).await;
                                         }
-
-                                        // D5 iter-3: pii_level for OCR sanitization at storage boundary.
-                                        let capture_pii = config_snapshot.as_ref().map(|cfg| cfg.privacy.pii_filter_level).unwrap_or_default();
-                                        // Own-field gate: extracting OCR text requires ocr_processing consent.
-                                        // Even if only the composite gate (screen_capture) is granted, ocr_processing defaults
-                                        // to false, so the frame is captured but the OCR text/regions are discarded
-                                        // (ConsentPermissions.ocr_processing).
                                         let capture_policy = FrameCapturePolicy {
-                                            pause: &capture_pause_state, pii_filter_level: capture_pii,
+                                            permit: origin,
+                                            pause: &capture_pause_state,
+                                            pii_filter_level: config_snapshot.as_ref().map(|cfg| cfg.privacy.pii_filter_level).unwrap_or_default(),
                                             ocr_permitted: consent.ocr_processing,
                                         };
-                                        let (ocr_hint, regions, frame_rgba) = handle_frame_capture(&capture_req, &processor, &frame_storage1, &sqlite1, &session1, &capture_policy, &event_tx_mon).await;
-                                        focus_ocr_hint = ocr_hint;
-                                        if !regions.is_empty() {
+                                        let (hint, regions, frame_rgba) = handle_frame_capture(
+                                            &capture_req, &processor, &frame_storage1, &sqlite1,
+                                            &session1, &capture_policy, &event_tx_mon,
+                                        ).await;
+                                        if context_enabled && focus_ocr_hint.is_none() && app_changed {
+                                            focus_ocr_hint = hint.filter(|t| !t.trim().is_empty());
+                                        }
+                                        super::monitor_phases::clear_capture_pixels(&mut last_frame_rgba, &mut last_ocr_regions);
+                                        pixel_origin = None;
+                                        if !regions.is_empty() && origin.check(CaptureAccess::Ocr).is_ok() {
                                             last_ocr_regions = regions;
                                             last_frame_rgba = frame_rgba;
-                                        } else {
-                                            // Reset OCR regions and the frame they describe in
-                                            // lockstep: an empty-region frame must not leave stale
-                                            // regions paired with a None frame (geometry/staleness
-                                            // mismatch in the GUI pipeline).
-                                            last_ocr_regions.clear();
-                                            last_frame_rgba = None;
+                                            pixel_origin = Some(origin.clone());
                                         }
-                                    } else if force_post && !grab_skip {
-                                        // Post-event forced capture (dashcam "after" frames).
-                                        // #8054 P2-3: target the active window's monitor.
+                                    } else if force_post {
                                         if let Some(ref fs) = frame_storage1 {
-                                            if let Ok(thumb_data) = processor.capture_thumbnail(window_bounds.as_ref()).await {
-                                                debug!("ring buffer: post-event forced capture");
-                                                if let Err(e) = fs.save_frame(Utc::now(), &thumb_data).await {
-                                                    warn!("frame write failed (possible disk full): {e}");
-                                                }
-                                            }
+                                            super::monitor_phases::capture_post_event(
+                                                processor.as_ref(), window_bounds.as_ref(), origin, fs.as_ref(),
+                                            ).await;
                                         }
                                     }
                                 }
+
                                 let ctx_event = Event::Context(event);
                                 let upload_storage_id = maekon_storage::sqlite::storage_event_id(&ctx_event);
                                 let upload_provenance = egress1.bind_source_title(
@@ -693,34 +678,36 @@ impl Scheduler {
                                 match saved {
                                     Ok(true) => {
                                         if let Some(ref sink) = uploader1 {
-                                            // #4803: egress audit (uploaded/blocked).
-                                            let etype = super::super::egress_policy::egress_event_type(&ctx_event);
-                                            let bytes = super::super::egress_policy::egress_byte_count(&ctx_event);
-                                            let consent_state = egress1.consent_state_snapshot();
-                                            // #7946: persisted id travels with the filtered payload.
-                                            let mut upload_event = ctx_event.clone();
-                                            let decision = egress1.evaluate(
-                                                &upload_storage_id, &mut upload_event, upload_provenance.as_ref(),
-                                            );
-                                            if decision == UploadDecision::Allow {
-                                                sink.enqueue(maekon_core::ports::batch_sink::QueuedUpload {
-                                                    storage_id: upload_storage_id,
-                                                    event: upload_event,
-                                                });
-                                                super::super::egress_policy::record_event_egress(
-                                                    &sqlite1, etype, bytes, "uploaded", &consent_state,
-                                                ).await;
-                                            } else if decision == UploadDecision::Block {
-                                                super::super::egress_policy::record_event_egress(
-                                                    &sqlite1, etype, bytes, "blocked", &consent_state,
-                                                ).await;
-                                            }
+                                            // #4803, #7946, #13404: evaluate live policy, enqueue Allow
+                                            // with persisted id, retire Block once, keep Defer pending.
+                                            super::network::recovery::publish_persisted_upload(
+                                                &storage1,
+                                                &sqlite1,
+                                                sink,
+                                                &egress1,
+                                                upload_storage_id,
+                                                ctx_event,
+                                                upload_provenance.as_ref(),
+                                            )
+                                            .await;
                                         }
                                     }
                                     Ok(false) => {}
                                     Err(e) => warn!(err.code = %e.code(), "event save failure: {e}"),
                                 }
-                                let app_changed = prev_app.as_ref() != Some(&app_name);
+                                // A deferred preview can authorize its own analysis only, never a new capture or write.
+                                if retry_ocr && !denied {
+                                    if let Some((captured_at, origin, text)) = context_ocr.resume().await {
+                                        (sampled_at, tick_permit, focus_ocr_hint) = (captured_at, Some(origin), Some(text));
+                                    }
+                                }
+                                if tick_permit.as_ref().is_none_or(|origin|
+                                    origin.check(CaptureAccess::CurrentScene).is_err()
+                                    || origin.check(CaptureAccess::Ocr).is_err()
+                                ) {
+                                    focus_ocr_hint = None;
+                                    tick_permit = None;
+                                }
                                 if app_changed {
                                     if let Some(ref focus) = focus1 {
                                         // Independent own-field gates: app-usage aggregation follows
@@ -763,13 +750,14 @@ impl Scheduler {
                                                 > = rs_on_changed
                                                     .as_ref()
                                                     .map(|f| f as &(dyn Fn(usize) + Send + Sync));
-                                                super::helpers::enqueue_and_surface(
+                                                let _ = super::helpers::enqueue_and_surface_with_capture_origin(
                                                     q,
                                                     rule_suggestions,
                                                     rs_gates,
                                                     rs_on_changed_ref,
                                                     None,
                                                     false,
+                                                    focus_ocr_hint.as_ref().and(tick_permit.as_ref()).map(|p| p as &dyn super::analysis_invocation_guard::PublicationGuard),
                                                 )
                                                 .await;
                                             }
@@ -783,6 +771,8 @@ impl Scheduler {
                                     // suggestions, so server builds never inject competing local
                                     // suggestions into the SSE-fed queue. In OSS this is always a
                                     // no-op (no server ⇒ has_recent_server_suggestions == false).
+                                }
+                                if let Some(origin) = tick_permit.as_ref().filter(|_| analysis_enabled && (app_changed || focus_ocr_hint.is_some())) {
                                     #[cfg(feature = "local-suggestions")]
                                     let event_queue_for_push = {
                                         // #6083: offload the SYNCHRONOUS SqliteStorage
@@ -821,52 +811,41 @@ impl Scheduler {
                                     // of event-driven suggestions. Read from the shared state
                                     // (written at the end of the previous tick); `None` =>
                                     // pass-through. The owned clone keeps the borrow short.
-                                    let event_regime = shared_regime.snapshot().regime;
-                                    // #7914: uniform gate seam. The event path is where the
-                                    // learned acceptance rate is reachable (RegimeClassifier
-                                    // lives on adaptive_trigger_state, owned by this loop), so
-                                    // it feeds the FULL gate set (regime + acceptance + scorer).
-                                    let event_gates = super::helpers::relevance_gates(
-                                        scorer_for_gates.as_ref(),
-                                        event_regime.as_ref(),
-                                        adaptive_trigger_state.as_ref(),
-                                    );
-                                    // #5694: surface accepted suggestions — overlay
-                                    // auto-refresh + High+ toast (focus-gated inside).
-                                    let event_on_changed = overlay_ref.as_ref().map(|o| {
-                                        let o = o.clone();
-                                        move |c: usize| o.emit_suggestions_changed(c)
-                                    });
-                                    let event_on_changed_ref: Option<&(dyn Fn(usize) + Send + Sync)> =
-                                        event_on_changed
-                                            .as_ref()
-                                            .map(|f| f as &(dyn Fn(usize) + Send + Sync));
-                                    let local_analysis_status = handle_event_analysis(
-                                        &context_analyzer_now,
-                                        &storage1,
-                                        &app_name,
-                                        &focus_window_title,
-                                        focus_ocr_hint.as_deref(),
-                                        // Pass the live authority rather than the tick snapshot:
-                                        // the helper re-reads consent and the feature switch at
-                                        // the final analyzer boundary.
-                                        consent_manager1.as_ref(),
-                                        config_manager1.as_ref(),
-                                        config_snapshot
-                                            .as_ref()
-                                            .is_some_and(|cfg| cfg.analysis.enabled),
-                                        event_queue_for_push,
-                                        event_gates,
-                                        event_on_changed_ref,
-                                        notif1.as_ref(),
-                                        focus_mode.is_active(),
-                                    ).await;
+                                    let regime = shared_regime.snapshot().regime;
+                                    let acceptance = super::helpers::regime_acceptance_rate(regime.as_ref(), adaptive_trigger_state.as_ref());
+                                    let scorer = scorer_for_gates.clone();
+                                    let queue = event_queue_for_push.cloned();
+                                    let provider = context_analyzer_now.clone();
+                                    let storage = storage1.clone();
+                                    let overlay = overlay_ref.clone();
+                                    let notifier = notif1.clone();
+                                    let focus_active = focus_mode.is_active();
+                                    let config = config_manager1.clone();
+                                    let manager = consent_manager1.clone();
+                                    let app = app_name.clone();
+                                    let title = focus_window_title.clone();
                                     #[cfg(feature = "local-suggestions")]
-                                    if let Some(manager) = event_suggestion_manager1.as_ref() {
-                                        manager.record_local_analysis(local_analysis_status).await;
-                                    }
-                                    #[cfg(not(feature = "local-suggestions"))]
-                                    let _ = local_analysis_status;
+                                    let status_manager = event_suggestion_manager1.clone();
+                                    event_worker.submit(origin.clone(), manager.clone(), config.clone(), sampled_at, move |permit| async move {
+                                        let gates = super::helpers::RelevanceGates {
+                                            scorer: scorer.as_ref(), regime: regime.as_ref(), regime_acceptance_rate: acceptance,
+                                        };
+                                        let changed = overlay.map(|o| move |c: usize| o.emit_suggestions_changed(c));
+                                        let status = handle_event_analysis_with_capture_origin(
+                                            &provider, &storage, &app, &title, focus_ocr_hint.as_deref(),
+                                            manager.as_ref(), config.as_ref(), false, queue.as_ref(), gates,
+                                            changed.as_ref().map(|f| f as &(dyn Fn(usize) + Send + Sync)),
+                                            notifier.as_ref(), focus_active, Some(&permit),
+                                        ).await;
+                                        #[cfg(feature = "local-suggestions")]
+                                        if let Some(manager) = status_manager {
+                                            if permit.check(CaptureAccess::Ocr).is_ok() {
+                                                manager.record_local_analysis(status).await;
+                                            }
+                                        }
+                                        #[cfg(not(feature = "local-suggestions"))]
+                                        let _ = status;
+                                    });
                                 }
 
                                 // ── Take input snapshot once for both pipelines ──
@@ -875,6 +854,11 @@ impl Scheduler {
                                     consent.input_activity,
                                 );
 
+                                if pixel_origin.as_ref().is_some_and(|p| p.check(CaptureAccess::Ocr).is_err()) {
+                                    super::monitor_phases::clear_capture_pixels(&mut last_frame_rgba, &mut last_ocr_regions);
+                                    pixel_origin = None;
+                                    last_gui_summary = None;
+                                }
                                 // ── Adaptive tiered-memory pipeline ──
                                 // Feed GUI summary from the previous cycle (N-1) into
                                 // the current analysis tick (N).
@@ -947,7 +931,8 @@ impl Scheduler {
                                 last_gui_summary = None;
 
                                 // ── GUI Activity Intelligence pipeline ──
-                                if let Some(ref mut ts) = adaptive_trigger_state {
+                                if tick_perm.screen_content_permitted {
+                                    if let Some(ref mut ts) = adaptive_trigger_state {
                                     if let Some(ref mut gui_state) = ts.gui_pipeline_state {
                                         let parsed_content_label = ts
                                             .title_bar_parser
@@ -998,10 +983,11 @@ impl Scheduler {
                                         // LLM feedback: process uncertain GUI elements periodically
                                         // #4798: in battery-saver mode, skip GUI-LLM feedback (a remote LLM call).
                                         gui_state.feedback_tick_counter += 1;
-                                        if !skip_expensive && gui_state.feedback_tick_counter >= 30 && !gui_state.uncertain_queue.is_empty() {
-                                            gui_state.feedback_tick_counter = 0;
-                                            if let Some(ref p) = coaching_analysis_provider {
-                                                super::super::gui_pipeline::process_gui_feedback(gui_state, p.as_ref(), gui_feedback_pii_san.as_ref(), gui_feedback_pii_level(&config_manager1)).await;
+                                            if !skip_expensive && gui_state.feedback_tick_counter >= 30 && !gui_state.uncertain_queue.is_empty() {
+                                                gui_state.feedback_tick_counter = 0;
+                                                if let Some(ref p) = coaching_analysis_provider {
+                                                    super::super::gui_pipeline::process_gui_feedback(gui_state, p.as_ref(), gui_feedback_pii_san.as_ref(), gui_feedback_pii_level(&config_manager1)).await;
+                                                }
                                             }
                                         }
                                     }
@@ -1080,14 +1066,14 @@ impl Scheduler {
                                 // ── Detection overlay: re-analyze on window change ──
                                 // #7909: analyze_scene captures the current screen, so it is
                                 // gated like every other capture surface of this tick.
-                                let title_changed = prev_window_title.as_ref() != Some(&focus_window_title);
-                                if !capture_excluded {
+                                if let Some(origin) = tick_permit.as_ref() {
                                     let scene_finder_ref = scene_finder_slot
                                         .as_ref()
                                         .and_then(|slot| slot.get().cloned());
+                                    let show = overlay_ref.clone().map(|o| move |scene| async move { o.emit_detection_scene(&scene).await });
                                     super::detection_helper::maybe_reanalyze_detection(
                                         &detection_active, app_changed, title_changed,
-                                        &scene_finder_ref, &overlay_ref,
+                                        &scene_finder_ref, show, origin,
                                     );
                                 }
 
@@ -1105,6 +1091,9 @@ impl Scheduler {
                                 prev_app = Some(app_name);
                             }
                             Err(e) => {
+                                event_worker.invalidate();
+                                context_ocr.discard();
+                                ring_buffer.clear();
                                 warn!("context collect failure: {e}");
                             }
                         }

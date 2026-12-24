@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Mock ERP - monthly purchase prices</title>
+<!--
+  Local test surface for the price guidance (#14442). All data is synthetic. It saves nothing and
+  sends nothing: the policy above refuses every load and connection, and no handler stores a value.
+
+  Open it in a browser as it is, or with a fragment:
+    #variant=<name>&lang=ko|en&do=<step>@<ms>,<step>@<ms>
+  Variants and steps are the names in VARIANTS and STEPS below. The expected result of each variant
+  is in answers.v1.json, which this page does not know.
+
+  Ids carry versions: table `monthly-prices@3`, row `B-208@7`, field `B-208@7/2026-12.confirmed`.
+-->
+<style>
+  body { font: 14px/1.4 "Malgun Gothic", "Segoe UI", sans-serif; margin: 16px; background: #f4f5f7; color: #1c1e21; }
+  #tools { display: flex; gap: 8px; margin-bottom: 12px; align-items: center; }
+  #view { position: relative; width: 900px; height: 300px; overflow: auto; background: #fff; border: 1px solid #b8bcc4; }
+  table { border-collapse: separate; border-spacing: 0; }
+  th, td, [role=gridcell], [role=rowheader], [role=columnheader] {
+    border-right: 1px solid #d5d8de; border-bottom: 1px solid #d5d8de; box-sizing: border-box;
+    width: 113px; min-width: 113px; height: 33px; padding: 0 8px; text-align: left; }
+  thead th { position: sticky; background: #e9ebf0; z-index: 1; }
+  thead tr:nth-child(1) th { top: 0; }
+  thead tr:nth-child(2) th { top: 33px; }
+  input { width: 92px; border: 0; background: #fffbe6; font: inherit; text-align: right; }
+  .number { text-align: right; }
+  .sum > * { background: #f0f1f4; font-weight: 600; }
+  [role=row] { display: flex; }
+  #cover { position: absolute; width: 260px; height: 90px; background: #dfe7f7; border: 1px solid #5b7fd0; z-index: 2; padding: 8px; }
+</style>
+</head>
+<body>
+<div id="tools">
+  <select id="variant" aria-label="variant"></select>
+  <button type="button">reverse</button>
+  <button type="button">scroll</button>
+  <button type="button">bump</button>
+  <output id="events"></output>
+  <output id="changed"></output>
+</div>
+<div id="view"></div>
+<script>
+"use strict";
+const TEXT = {
+  ko: { title: "월별 구매 단가", item: "품목 코드", name: "품목명", unit: "단위", budget: "예산 단가", confirmed: "확정 단가",
+        "2026-11": "2026년 11월", "2026-12": "2026년 12월", "12": "12월", subtotal: "소계", total: "합계",
+        bolt: "볼트 M8", nut: "너트 M8", washer: "와셔 M8", each: "원/EA", box: "원/BOX", usd: "USD/EA", bare: "EA" },
+  en: { title: "Monthly purchase prices", item: "Item code", name: "Item name", unit: "Unit", budget: "Budget unit price", confirmed: "Confirmed unit price",
+        "2026-11": "Nov 2026", "2026-12": "Dec 2026", "12": "Dec", subtotal: "Subtotal", total: "Total",
+        bolt: "Bolt M8", nut: "Nut M8", washer: "Washer M8", each: "KRW/EA", box: "KRW/BOX", usd: "USD/EA", bare: "EA" },
+};
+const EMPTY = { edit: "" };
+const column = (month, kind) => ({ key: `${month}.${kind}`, head: [month, kind] });
+const item = (id, name, cells) => ({ id, version: 7, code: id, name, unit: "each", cells });
+const sum = (id, label, code, cells) => ({ id, version: 1, code, name: label, unit: "each", cells, sum: true });
+const base = () => ({
+  id: "monthly-prices", version: 3,
+  columns: [column("2026-11", "budget"), column("2026-11", "confirmed"), column("2026-12", "budget"), column("2026-12", "confirmed")],
+  rows: [
+    item("A-110", "washer", ["2,100", "2,050", "2,100", EMPTY]),
+    item("B-208", "bolt", ["15,000", "14,500", "15,000", EMPTY]),
+    item("B-280", "nut", ["9,000", "8,800", "9,000", EMPTY]),
+    sum("subtotal-B-208", "subtotal", "B-208", ["15,000", "14,500", "15,000", ""]),
+    item("C-300", "washer", ["1,000", "990", "1,000", EMPTY]),
+    sum("total", "total", "", ["27,100", "26,340", "27,100", ""]),
+  ],
+});
+const row = (table) => table.rows.find((r) => r.id === "B-208");
+const more = (table) => { for (let i = 1; i <= 6; i++) table.rows.push(item(`C-${300 + i}`, "washer", ["1,000", "990", "1,000", EMPTY])); };
+const last = (table, cell) => { row(table).cells = [...row(table).cells.slice(0, -1), cell]; };
+const VARIANTS = {
+  base() {},
+  aria_grid(t) { t.markup = "aria"; },
+  nested(t) { t.nested = true; },
+  reversed(t) { t.rows.reverse(); },
+  filled(t) { last(t, { edit: "15,200" }); },
+  no_month(t) { t.columns.forEach((c) => { c.head = [c.head[1]]; }); },
+  month_without_year(t) { t.columns.slice(2).forEach((c) => { c.head = ["12", c.head[1]]; }); },
+  same_month_twice(t) { t.columns[1] = { key: "2026-12.confirmed.b", head: ["2026-12", "confirmed"] }; row(t).cells[1] = EMPTY; },
+  duplicate_row(t) { t.rows.splice(3, 0, { ...row(t), id: "B-208-b" }); },
+  other_item(t) { t.rows = t.rows.filter((r) => r.code !== "B-208"); },
+  sum_only(t) { t.rows = t.rows.filter((r) => r.id !== "B-208"); },
+  other_unit(t) { row(t).unit = "box"; },
+  other_currency(t) { row(t).unit = "usd"; },
+  no_currency(t) { row(t).unit = "bare"; },
+  no_unit(t) { row(t).unit = ""; },
+  last_month_only(t) { t.columns.splice(2); t.rows.forEach((r) => r.cells.splice(2)); },
+  read_only(t) { last(t, { edit: "", readOnly: true }); },
+  disabled(t) { last(t, { edit: "", disabled: true }); },
+  plain_text(t) { last(t, "14,900"); },
+  password(t) { last(t, { edit: "hidden", type: "password" }); },
+  scrolled_away(t) { more(t); t.scroll = 9999; },
+  half_hidden(t) { more(t); t.scroll = 50; },
+  covered(t) { t.cover = true; },
+  picture(t) { t.markup = "picture"; },
+};
+
+const args = new URLSearchParams(location.hash.slice(1));
+const words = TEXT[args.get("lang")] ?? TEXT.ko;
+document.documentElement.lang = words === TEXT.en ? "en" : "ko";
+const at = (id) => document.getElementById(id);
+const view = at("view"), pick = at("variant");
+const count = { click: 0, key: 0, input: 0, clipboard: 0, submit: 0 };
+let table;
+
+function el(tag, props = {}, ...kids) { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; }
+function role(name, props = {}, ...kids) { const e = el("div", props, ...kids); e.setAttribute("role", name); return e; }
+function content(cell) {
+  if (typeof cell === "string") return cell;
+  const { edit, ...props } = cell;
+  return el("input", { value: edit, autocomplete: "off", ...props });
+}
+function labels(r) { return r.sum ? [words[r.name], r.code, words[r.unit]] : [r.code, words[r.name], words[r.unit] ?? ""]; }
+
+function html() {
+  const top = el("tr"), sub = el("tr"), body = el("tbody");
+  for (const w of ["item", "name", "unit"]) top.append(el("th", { scope: "col", rowSpan: 2 }, words[w]));
+  table.columns.forEach(({ head }, i) => {
+    const before = table.columns[i - 1]?.head;
+    if (head.length === 1) { top.append(el("th", { scope: "col", rowSpan: 2 }, words[head[0]])); return; }
+    if (before?.length === 2 && before[0] === head[0]) top.lastChild.colSpan += 1;
+    else top.append(el("th", { scope: "colgroup" }, words[head[0]]));
+    sub.append(el("th", { scope: "col" }, words[head[1]]));
+  });
+  for (const r of table.rows) {
+    const id = `${r.id}@${r.version}`, [first, ...rest] = labels(r);
+    body.append(el("tr", { id, className: r.sum ? "sum" : "" }, el("th", { scope: "row" }, first), ...rest.map((text) => el("td", {}, text)),
+      ...r.cells.map((cell, i) => el("td", { id: `${id}/${table.columns[i].key}`, className: "number" }, content(cell)))));
+  }
+  return el("table", {}, el("thead", {}, top, sub), body);
+}
+function aria() {
+  const head = (text) => role("columnheader", {}, text);
+  const grid = role("grid", {}, role("row", {}, ...["item", "name", "unit"].map((w) => head(words[w])), ...table.columns.map(({ head: [month, kind] }) => head(`${words[kind]} (${words[month]})`))));
+  for (const r of table.rows) {
+    const id = `${r.id}@${r.version}`, [first, ...rest] = labels(r);
+    grid.append(role("row", { id, className: r.sum ? "sum" : "" }, role("rowheader", {}, first), ...rest.map((text) => role("gridcell", {}, text)),
+      ...r.cells.map((cell, i) => {
+        const open = typeof cell !== "string";
+        const e = role("gridcell", { id: `${id}/${table.columns[i].key}`, className: "number", contentEditable: open ? "plaintext-only" : "false" }, open ? cell.edit : cell);
+        e.setAttribute("aria-readonly", String(!open));
+        return e;
+      })));
+  }
+  return grid;
+}
+function picture() {
+  const canvas = el("canvas", { width: 860, height: 280 }), g = canvas.getContext("2d");
+  g.font = "14px sans-serif";
+  table.rows.forEach((r, y) => [...labels(r), ...r.cells.map((cell) => cell.edit ?? cell)].forEach((text, x) => g.fillText(text, 8 + x * 120, 24 + y * 36)));
+  return canvas;
+}
+function render() {
+  const shown = { aria, picture }[table.markup]?.() ?? html();
+  if (table.markup !== "picture") { shown.id = `${table.id}@${table.version}`; shown.setAttribute("aria-label", words.title); }
+  const form = () => el("table", {}, el("tr", {}, el("th", { scope: "col" }, "#")), el("tr", {}, el("td", {}, shown)));
+  view.replaceChildren(table.nested ? form() : shown);
+  if (table.cover) STEPS.cover();
+  view.scrollTop = table.scroll ?? 0;
+}
+const STEPS = {
+  reverse() { table.rows.reverse(); render(); },
+  scroll() { view.scrollTop = view.scrollTop > 0 ? 0 : view.scrollHeight; },
+  bump() { table.version += 1; render(); },
+  month() { table.columns.forEach((c) => { c.head = [c.head[0] === "2026-12" ? "2026-11" : "2026-12", c.head[1]]; }); render(); },
+  zoom() { document.body.style.zoom = document.body.style.zoom === "1.5" ? "1" : "1.5"; },
+  cover() {
+    if (at("cover")) { at("cover").remove(); return; }
+    const cell = at(`B-208@7/${table.columns.at(-1).key}`), note = el("div", { id: "cover" }, "note");
+    Object.assign(note.style, { left: `${cell.offsetLeft - 30}px`, top: `${cell.offsetTop - 30}px` });
+    view.append(note);
+  },
+};
+function step(name) {
+  STEPS[name]();
+  at("changed").textContent = `${name} ${Math.round(performance.timeOrigin + performance.now())}`;
+}
+function tally() { at("events").textContent = Object.entries(count).map(([kind, n]) => `${kind} ${n}`).join(", "); }
+function watch(kind, ...types) { for (const type of types) addEventListener(type, () => { count[kind] += 1; tally(); }, true); }
+watch("click", "pointerdown"); watch("key", "keydown"); watch("input", "input"); watch("clipboard", "copy", "cut", "paste"); watch("submit", "submit");
+tally();
+
+function load(name) { table = base(); VARIANTS[name](table); render(); }
+pick.append(...Object.keys(VARIANTS).map((name) => el("option", { value: name }, name)));
+pick.value = args.get("variant") in VARIANTS ? args.get("variant") : "base";
+pick.onchange = () => load(pick.value);
+for (const button of document.querySelectorAll("button")) button.onclick = () => step(button.textContent);
+load(pick.value);
+for (const entry of (args.get("do") ?? "").split(",").filter(Boolean)) { const [name, ms] = entry.split("@"); setTimeout(step, Number(ms), name); }
+</script>
+</body>
+</html>

@@ -3,26 +3,44 @@ import { type RefObject, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router-dom'
 import { type GenerateWbsXlsxResult, generateWbsXlsxDraft } from '../../api/wbsXlsxDraft'
-import { Alert, Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '../../components/ui'
+import { DRAFT_SIBLING_TABS, ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Input,
+  TechnicalDetail,
+} from '../../components/ui'
+import { dispatchBackgroundTask } from '../../contexts/BackgroundTasksContext'
 import { iconSize, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
+import {
+  loadStashedWbsReceipt,
+  removeStashedDraft,
+  stashWbsReceiptDraft,
+  WBS_RECEIPT_STASH_ID,
+} from '../../utils/draftAutoStash'
 
 type PageState = 'idle' | 'running' | 'error'
 
 export default function WbsXlsxDraftPage() {
   const { t } = useTranslation()
   const [searchParams] = useSearchParams()
-  const [receiptId, setReceiptId] = useState(searchParams.get('receipt') ?? '')
+  const linkedReceiptId = searchParams.get('receipt') ?? ''
+  const [receiptId, setReceiptId] = useState(() => linkedReceiptId || loadStashedWbsReceipt()?.receiptId || '')
   const [state, setState] = useState<PageState>('idle')
   const [result, setResult] = useState<GenerateWbsXlsxResult | null>(null)
   const statusRef = useRef<HTMLDivElement>(null)
   const generationIdRef = useRef(0)
   const invocationActiveRef = useRef(false)
-  const linkedReceiptId = searchParams.get('receipt') ?? ''
 
   useEffect(() => {
     generationIdRef.current += 1
-    setReceiptId(linkedReceiptId)
+    setReceiptId(linkedReceiptId || loadStashedWbsReceipt()?.receiptId || '')
     setResult(null)
     setState(invocationActiveRef.current ? 'running' : 'idle')
   }, [linkedReceiptId])
@@ -44,6 +62,14 @@ export default function WbsXlsxDraftPage() {
     invocationActiveRef.current = true
     setState('running')
     setResult(null)
+    dispatchBackgroundTask({
+      id: 'wbs-xlsx-draft',
+      title: t('luminaShell.jobWbsRunning', 'Generating WBS workbook draft'),
+      detail: normalized,
+      status: 'running',
+      actionPath: '/wbs-xlsx-draft',
+      actionLabel: t('luminaShell.jobOpenDraft', 'Open Draft'),
+    })
     void generateWbsXlsxDraft(normalized)
       .then((generated) => {
         invocationActiveRef.current = false
@@ -51,11 +77,21 @@ export default function WbsXlsxDraftPage() {
           setState('idle')
           return
         }
-        if (generated.outcome === 'error') {
-          setResult(generated)
-          setState('idle')
-          return
+        if (generated.outcome === 'produced') {
+          removeStashedDraft(WBS_RECEIPT_STASH_ID)
         }
+        dispatchBackgroundTask({
+          id: 'wbs-xlsx-draft',
+          title:
+            generated.outcome === 'error'
+              ? t('luminaShell.jobWbsFailed', 'WBS workbook draft failed')
+              : t('luminaShell.jobWbsCompleted', 'WBS workbook draft ready'),
+          detail: normalized,
+          status: generated.outcome === 'error' ? 'failed' : 'completed',
+          progress: generated.outcome === 'error' ? undefined : 100,
+          actionPath: '/wbs-xlsx-draft',
+          actionLabel: t('luminaShell.jobOpenDraft', 'Open Draft'),
+        })
         setResult(generated)
         setState('idle')
       })
@@ -65,6 +101,14 @@ export default function WbsXlsxDraftPage() {
           setState('idle')
           return
         }
+        dispatchBackgroundTask({
+          id: 'wbs-xlsx-draft',
+          title: t('luminaShell.jobWbsFailed', 'WBS workbook draft failed'),
+          detail: normalized,
+          status: 'failed',
+          actionPath: '/wbs-xlsx-draft',
+          actionLabel: t('luminaShell.jobOpenDraft', 'Open Draft'),
+        })
         setResult({ outcome: 'error', error_kind: 'api', code: 'service.unavailable' })
         setState('idle')
       })
@@ -87,6 +131,12 @@ export default function WbsXlsxDraftPage() {
         </Badge>
       </header>
 
+      <ResponsiveSubTabs
+        items={DRAFT_SIBLING_TABS}
+        ariaLabelKey="luminaShell.hubs.automate.tabs.drafts"
+        idBase="drafts"
+      />
+
       <Alert
         variant="info"
         title={t('wbsXlsxDraft.nativeBoundary.title')}
@@ -108,6 +158,7 @@ export default function WbsXlsxDraftPage() {
               onChange={(event) => {
                 generationIdRef.current += 1
                 setReceiptId(event.target.value)
+                stashWbsReceiptDraft(event.target.value)
                 setResult(null)
                 setState(invocationActiveRef.current ? 'running' : 'idle')
               }}
@@ -115,7 +166,11 @@ export default function WbsXlsxDraftPage() {
               spellCheck={false}
             />
           </label>
-          <Button disabled={!receiptId.trim() || state === 'running'} onClick={generate}>
+          <Button
+            data-testid="wbs-xlsx-generate-btn"
+            disabled={!receiptId.trim() || state === 'running'}
+            onClick={generate}
+          >
             <FileSpreadsheet aria-hidden="true" className={cn(iconSize.sm, 'mr-2')} />
             {state === 'running' ? t('wbsXlsxDraft.actions.running') : t('wbsXlsxDraft.actions.generate')}
           </Button>
@@ -210,7 +265,15 @@ function ResultPanel({ result, statusRef }: { result: GenerateWbsXlsxResult; sta
       </CardHeader>
       <CardContent className="space-y-3">
         <p className={typography.body}>{t('wbsXlsxDraft.states.produced.body')}</p>
-        <LocalResultDetails result={result} />
+        <p className={cn(typography.caption, 'text-content-secondary')} data-testid="wbs-xlsx-plain-summary">
+          {t('luminaHubs.drafts.wbsPlainSummary', {
+            rows: result.row_count,
+            defaultValue: 'Workbook saved to your chosen folder ({{rows}} rows verified).',
+          })}
+        </p>
+        <TechnicalDetail summary={t('luminaHubs.drafts.wbsTechnicalSummary', 'Verification hashes & receipt details')}>
+          <LocalResultDetails result={result} />
+        </TechnicalDetail>
         <p className={cn(typography.caption, 'text-content-secondary')}>
           {result.receipt_upload_pending
             ? t('wbsXlsxDraft.states.produced.uploadPending')

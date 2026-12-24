@@ -85,11 +85,7 @@ export function Tabs({ tabs, activeTab, onTabChange, className, ariaLabel, idBas
     <div
       role="tablist"
       aria-label={ariaLabel}
-      className={cn(
-        'inline-flex flex-wrap items-center gap-1 border border-muted bg-surface-muted/80 p-1',
-        radius.lg,
-        className,
-      )}
+      className={cn('lumina-well inline-flex flex-wrap items-center gap-1 p-1', radius.lg, className)}
     >
       {tabs.map((tab, index) => {
         const isActive = index === activeIndex || (activeIndex === -1 && index === focusableIndex)
@@ -123,7 +119,7 @@ export function Tabs({ tabs, activeTab, onTabChange, className, ariaLabel, idBas
               interaction.focusRing,
               motion.colors,
               isActive
-                ? 'bg-surface-elevated text-content shadow-[0_1px_2px_rgb(var(--content)/0.1)]'
+                ? 'lumina-card bg-surface-elevated text-content'
                 : 'text-content-secondary hover:bg-surface-elevated/70 hover:text-content',
               tab.disabled &&
                 'cursor-not-allowed text-content-tertiary opacity-60 hover:bg-transparent hover:text-content-tertiary',

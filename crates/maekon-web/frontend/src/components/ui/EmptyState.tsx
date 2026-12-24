@@ -2,6 +2,7 @@ import { type ReactNode, useId } from 'react'
 import { typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
 import { Button } from './Button'
+import { DuotoneIconTile } from './DuotoneIconTile'
 
 export interface EmptyStateProps {
   icon: ReactNode
@@ -18,9 +19,7 @@ export function EmptyState({ icon, title, description, action }: EmptyStateProps
   const headingId = useId()
   return (
     <section aria-labelledby={headingId} className="flex flex-col items-center justify-center px-6 py-16">
-      <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-surface-elevated text-content-muted">
-        {icon}
-      </div>
+      <DuotoneIconTile icon={icon} size="lg" className="mb-4 text-content-muted" />
       <h3 id={headingId} className={cn('mb-2 text-content', typography.h3)}>
         {title}
       </h3>

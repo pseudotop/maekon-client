@@ -3,8 +3,8 @@
  */
 
 import { useQuery } from '@tanstack/react-query'
-import { Brain, Clock, FileText, ListOrdered, Search as SearchIcon } from 'lucide-react'
-import { useState } from 'react'
+import { Brain, ListOrdered, Search as SearchIcon } from 'lucide-react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
@@ -15,34 +15,19 @@ import {
   search,
   TAGS_QUERY_KEY,
 } from '../api/client'
-import type { SemanticSearchResult } from '../api/contracts'
+import Lightbox from '../components/Lightbox'
 import { TagBadge } from '../components/TagBadge'
-import { Badge, Button, Card, EmptyState, Input, Spinner } from '../components/ui'
-import { colors, iconSize, motion, typography } from '../styles/tokens'
+import { Button, Card, EmptyState, Input, Spinner } from '../components/ui'
+import { addToast } from '../hooks/useToast'
+import { colors, motion, typography } from '../styles/tokens'
 import { cn } from '../utils/cn'
-import { escapeRegex, formatDateTime, formatDuration } from '../utils/formatters'
-
-function highlightText(text: string, query: string): JSX.Element {
-  if (!query || !text) return <>{text}</>
-
-  const parts = text.split(new RegExp(`(${escapeRegex(query)})`, 'gi'))
-  const elements: React.ReactNode[] = []
-  let offset = 0
-  for (const part of parts) {
-    const key = `${offset}-${part.length}`
-    if (part.toLowerCase() === query.toLowerCase()) {
-      elements.push(
-        <mark key={key} className="rounded bg-semantic-warning/25 px-0.5">
-          {part}
-        </mark>,
-      )
-    } else {
-      elements.push(<span key={key}>{part}</span>)
-    }
-    offset += part.length
-  }
-  return <>{elements}</>
-}
+import {
+  buildTimelineJumpUrl,
+  KeywordResultCard,
+  SearchResultCard,
+  SemanticResultCard,
+  type TimelineJumpTarget,
+} from './search/SearchResultCards'
 
 type SearchType = 'all' | 'frames' | 'events'
 type SearchMode = 'text' | 'keyword' | 'semantic'
@@ -80,6 +65,7 @@ export default function Search() {
   const [searchType, setSearchType] = useState<SearchType>('all')
   const [selectedTagIds, setSelectedTagIds] = useState<number[]>(initialTagIds)
   const [clarificationApp, setClarificationApp] = useState<string | null>(null)
+  const [lightboxFrameId, setLightboxFrameId] = useState<string | null>(null)
   const [page, setPage] = useState(0)
   const pageSize = 20
 
@@ -170,10 +156,49 @@ export default function Search() {
     showClarification && hasCompleteTextResultSet && clarificationApp && clarificationApps.includes(clarificationApp)
       ? clarificationApp
       : null
-  const visibleTextResults =
-    response && activeClarificationApp
-      ? response.results.filter((result) => result.app_name === activeClarificationApp)
-      : response?.results || []
+  const visibleTextResults = useMemo(
+    () =>
+      response && activeClarificationApp
+        ? response.results.filter((result) => result.app_name === activeClarificationApp)
+        : response?.results || [],
+    [response, activeClarificationApp],
+  )
+
+  const lightboxCandidates = useMemo(
+    () => visibleTextResults.filter((result) => result.result_type === 'frame' && Boolean(result.image_url)),
+    [visibleTextResults],
+  )
+  const lightboxIndex = lightboxFrameId ? lightboxCandidates.findIndex((result) => result.id === lightboxFrameId) : -1
+  const activeLightboxFrame = lightboxIndex >= 0 ? lightboxCandidates[lightboxIndex] : null
+
+  const handleOpenLightbox = useCallback((result: SearchResult) => {
+    if (result.result_type === 'frame' && result.image_url) {
+      setLightboxFrameId(result.id)
+    }
+  }, [])
+
+  const handleJumpToTimeline = useCallback(
+    (target: TimelineJumpTarget) => {
+      navigate(buildTimelineJumpUrl(target))
+    },
+    [navigate],
+  )
+
+  const handleCopyOcr = useCallback(
+    async (text: string) => {
+      if (!text) return
+      try {
+        if (!navigator.clipboard?.writeText) {
+          throw new Error('Clipboard API is unavailable')
+        }
+        await navigator.clipboard.writeText(text)
+        addToast('success', t('timeline.ocrCopied'))
+      } catch {
+        addToast('error', t('timeline.ocrCopyFailed'))
+      }
+    },
+    [t],
+  )
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault()
@@ -186,6 +211,7 @@ export default function Search() {
       setSearchParams(params)
       setPage(0)
       setClarificationApp(null)
+      setLightboxFrameId(null)
     }
   }
 
@@ -193,18 +219,21 @@ export default function Search() {
     setSearchType(type)
     setPage(0)
     setClarificationApp(null)
+    setLightboxFrameId(null)
   }
 
   const handleTagToggle = (tagId: number) => {
     setSelectedTagIds((prev) => (prev.includes(tagId) ? prev.filter((id) => id !== tagId) : [...prev, tagId]))
     setPage(0)
     setClarificationApp(null)
+    setLightboxFrameId(null)
   }
 
   const handleClearTags = () => {
     setSelectedTagIds([])
     setPage(0)
     setClarificationApp(null)
+    setLightboxFrameId(null)
   }
 
   return (
@@ -227,6 +256,7 @@ export default function Search() {
               setSearchMode('text')
               setPage(0)
               setClarificationApp(null)
+              setLightboxFrameId(null)
             }}
           >
             <SearchIcon className="h-3.5 w-3.5" />
@@ -246,6 +276,7 @@ export default function Search() {
               setSearchMode('keyword')
               setPage(0)
               setClarificationApp(null)
+              setLightboxFrameId(null)
             }}
           >
             <ListOrdered className="h-3.5 w-3.5" />
@@ -280,6 +311,7 @@ export default function Search() {
               setSearchMode('semantic')
               setPage(0)
               setClarificationApp(null)
+              setLightboxFrameId(null)
             }}
           >
             <Brain className="h-3.5 w-3.5" />
@@ -453,7 +485,10 @@ export default function Search() {
                       size="sm"
                       aria-pressed={activeClarificationApp === null}
                       className={cn(activeClarificationApp === null && 'ring-1 ring-content-tertiary ring-inset')}
-                      onClick={() => setClarificationApp(null)}
+                      onClick={() => {
+                        setClarificationApp(null)
+                        setLightboxFrameId(null)
+                      }}
                     >
                       {t('search.clarificationAllApps')}
                     </Button>
@@ -465,7 +500,10 @@ export default function Search() {
                         size="sm"
                         aria-pressed={activeClarificationApp === app}
                         className={cn(activeClarificationApp === app && 'ring-1 ring-content-tertiary ring-inset')}
-                        onClick={() => setClarificationApp(app)}
+                        onClick={() => {
+                          setClarificationApp(app)
+                          setLightboxFrameId(null)
+                        }}
                       >
                         {app}
                       </Button>
@@ -504,6 +542,9 @@ export default function Search() {
                   query={searchQuery}
                   onTagClick={handleTagToggle}
                   selectedTagIds={selectedTagIds}
+                  onOpenLightbox={handleOpenLightbox}
+                  onJumpToTimeline={handleJumpToTimeline}
+                  onCopyOcr={(text) => void handleCopyOcr(text)}
                 />
               ))}
             </div>
@@ -522,6 +563,7 @@ export default function Search() {
                       onClick: () => {
                         setSearchMode('keyword')
                         setPage(0)
+                        setLightboxFrameId(null)
                       },
                     }
                   : undefined
@@ -534,7 +576,10 @@ export default function Search() {
               <Button
                 variant="secondary"
                 size="md"
-                onClick={() => setPage((p) => Math.max(0, p - 1))}
+                onClick={() => {
+                  setPage((p) => Math.max(0, p - 1))
+                  setLightboxFrameId(null)
+                }}
                 disabled={page === 0}
               >
                 {t('common.prev')}
@@ -545,7 +590,10 @@ export default function Search() {
               <Button
                 variant="secondary"
                 size="md"
-                onClick={() => setPage((p) => p + 1)}
+                onClick={() => {
+                  setPage((p) => p + 1)
+                  setLightboxFrameId(null)
+                }}
                 disabled={(page + 1) * pageSize >= response.total}
               >
                 {t('common.next')}
@@ -567,7 +615,12 @@ export default function Search() {
           {semanticResults.length > 0 ? (
             <div className="space-y-3">
               {semanticResults.map((result) => (
-                <SemanticResultCard key={result.segment_id} result={result} />
+                <SemanticResultCard
+                  key={result.segment_id}
+                  result={result}
+                  onJumpToTimeline={handleJumpToTimeline}
+                  onCopyOcr={(text) => void handleCopyOcr(text)}
+                />
               ))}
             </div>
           ) : (
@@ -592,7 +645,14 @@ export default function Search() {
           {keywordResults.length > 0 ? (
             <div className="space-y-3">
               {keywordResults.map((result, index) => (
-                <KeywordResultCard key={result.segment_id} result={result} rank={index + 1} query={searchQuery} />
+                <KeywordResultCard
+                  key={result.segment_id}
+                  result={result}
+                  rank={index + 1}
+                  query={searchQuery}
+                  onJumpToTimeline={handleJumpToTimeline}
+                  onCopyOcr={(text) => void handleCopyOcr(text)}
+                />
               ))}
             </div>
           ) : (
@@ -614,207 +674,22 @@ export default function Search() {
           action={{ label: t('search.browseTimeline'), onClick: () => navigate('/timeline/all') }}
         />
       )}
+
+      {activeLightboxFrame?.image_url && (
+        <Lightbox
+          imageUrl={activeLightboxFrame.image_url}
+          alt={activeLightboxFrame.window_title || activeLightboxFrame.app_name || t('search.screenshot')}
+          onClose={() => setLightboxFrameId(null)}
+          onPrev={lightboxIndex > 0 ? () => setLightboxFrameId(lightboxCandidates[lightboxIndex - 1].id) : undefined}
+          onNext={
+            lightboxIndex < lightboxCandidates.length - 1
+              ? () => setLightboxFrameId(lightboxCandidates[lightboxIndex + 1].id)
+              : undefined
+          }
+          hasPrev={lightboxIndex > 0}
+          hasNext={lightboxIndex < lightboxCandidates.length - 1}
+        />
+      )}
     </div>
-  )
-}
-
-interface SearchResultCardProps {
-  result: SearchResult
-  query: string
-  onTagClick: (tagId: number) => void
-  selectedTagIds: number[]
-}
-
-function SearchResultCard({ result, query, onTagClick, selectedTagIds }: SearchResultCardProps) {
-  const { t } = useTranslation()
-  const isFrame = result.result_type === 'frame'
-
-  return (
-    <Card padding="md" className="flex gap-4">
-      {/* UI note */}
-      {isFrame && result.image_url && (
-        <div className="h-16 w-24 flex-shrink-0 overflow-hidden rounded bg-hover">
-          <img
-            src={result.image_url}
-            alt={result.window_title || 'Screenshot'}
-            className="h-full w-full object-cover"
-          />
-        </div>
-      )}
-
-      {/* UI note */}
-      {!isFrame && (
-        <div className="flex h-16 w-16 flex-shrink-0 items-center justify-center rounded bg-hover">
-          <FileText className="h-8 w-8 text-content-secondary" />
-        </div>
-      )}
-
-      {/* UI note */}
-      <div className="min-w-0 flex-1">
-        <div className="mb-1 flex flex-wrap items-center gap-2">
-          <Badge color={isFrame ? 'info' : 'primary'} size="sm">
-            {isFrame ? t('search.screenshot') : t('search.event')}
-          </Badge>
-          <span className="text-content-secondary text-sm">{formatDateTime(result.timestamp)}</span>
-          {isFrame && result.importance && (
-            <span className="text-content-tertiary text-sm">
-              {t('search.importance')} {((result.importance ?? 0) * 100).toFixed(0)}%
-            </span>
-          )}
-        </div>
-
-        <div className={`truncate ${typography.weight.medium} text-content`}>
-          {result.app_name && highlightText(result.app_name, query)}
-          {result.app_name && result.window_title && ' - '}
-          {result.window_title && highlightText(result.window_title, query)}
-        </div>
-
-        {result.matched_text && (
-          <div className="mt-1 line-clamp-2 text-content-secondary text-sm">
-            {highlightText(result.matched_text, query)}
-          </div>
-        )}
-
-        {result.tags && result.tags.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {result.tags.map((tag) => (
-              <TagBadge
-                key={tag.id}
-                name={tag.name}
-                color={tag.color}
-                size="sm"
-                selected={selectedTagIds.includes(tag.id)}
-                onClick={() => onTagClick(tag.id)}
-              />
-            ))}
-          </div>
-        )}
-      </div>
-    </Card>
-  )
-}
-
-// ── Semantic search result card ────────────────────────────────
-
-interface SemanticResultCardProps {
-  result: SemanticSearchResult
-}
-
-function scoreColor(score: number): string {
-  if (score >= 0.8) return 'text-semantic-success'
-  if (score >= 0.5) return 'text-semantic-warning'
-  return 'text-content-secondary'
-}
-
-function SemanticResultCard({ result }: SemanticResultCardProps) {
-  const { t } = useTranslation()
-  const scorePercent = Math.round(result.score * 100)
-
-  return (
-    <Card padding="md" className="flex gap-4">
-      {/* Score indicator */}
-      <div className="flex flex-shrink-0 flex-col items-center justify-center gap-1">
-        <span className={cn('text-xl', typography.weight.bold, scoreColor(result.score))}>{scorePercent}%</span>
-        <span className="text-content-tertiary text-xs">{t('search.relevance')}</span>
-      </div>
-
-      {/* Content */}
-      <div className="min-w-0 flex-1">
-        <div className="mb-1 flex flex-wrap items-center gap-2">
-          <Badge color="primary" size="sm">
-            {result.content_type}
-          </Badge>
-          {result.regime_label && (
-            <Badge color="info" size="sm">
-              {result.regime_label}
-            </Badge>
-          )}
-          {result.duration_secs != null && result.duration_secs > 0 && (
-            <span className="flex items-center gap-1 text-content-tertiary text-xs">
-              <Clock className={iconSize.xs} />
-              {formatDuration(result.duration_secs)}
-            </span>
-          )}
-          {result.timestamp && (
-            <span className="text-content-secondary text-sm">{formatDateTime(result.timestamp)}</span>
-          )}
-        </div>
-
-        {result.content_label && (
-          <div className={cn('truncate text-content', typography.weight.medium)}>{result.content_label}</div>
-        )}
-
-        {result.llm_summary && (
-          <div className="mt-1 line-clamp-2 text-content-secondary text-sm">{result.llm_summary}</div>
-        )}
-
-        {!result.llm_summary && result.original_text && (
-          <div className="mt-1 line-clamp-2 text-content-secondary text-sm">{result.original_text}</div>
-        )}
-
-        {/* Score breakdown */}
-        <div className="mt-2 flex items-center gap-3 text-content-tertiary text-xs">
-          <span>
-            {t('search.similarity')}: {Math.round(result.similarity * 100)}%
-          </span>
-          <span>
-            {t('search.timeDecay')}: {result.time_decay.toFixed(2)}
-          </span>
-        </div>
-      </div>
-    </Card>
-  )
-}
-
-// ── Keyword (FTS/BM25) search result card ──────────────────────
-//
-// Keyword results are already ordered by BM25 relevance server-side
-// (`ORDER BY rank`). The raw `score` field carries the FTS5 bm25() value (a
-// negative float where more-negative = more relevant), NOT a 0..1 similarity —
-// so it must NOT be rendered as a percentage the way SemanticResultCard does.
-// Instead we surface the honest signal: the 1-based relevance position.
-
-interface KeywordResultCardProps {
-  result: SemanticSearchResult
-  rank: number
-  query: string
-}
-
-function KeywordResultCard({ result, rank, query }: KeywordResultCardProps) {
-  const { t } = useTranslation()
-  const body = result.llm_summary || result.original_text
-
-  return (
-    <Card padding="md" className="flex gap-4">
-      {/* Relevance rank ordinal */}
-      <div className="flex flex-shrink-0 flex-col items-center justify-center gap-1">
-        <span className={cn('text-xl', typography.weight.bold, 'text-brand-text')}>#{rank}</span>
-        <span className="text-content-tertiary text-xs">{t('search.relevance')}</span>
-      </div>
-
-      {/* Content */}
-      <div className="min-w-0 flex-1">
-        <div className="mb-1 flex flex-wrap items-center gap-2">
-          <Badge color="primary" size="sm">
-            {result.dominant_category || result.content_type}
-          </Badge>
-          {result.duration_secs != null && result.duration_secs > 0 && (
-            <span className="flex items-center gap-1 text-content-tertiary text-xs">
-              <Clock className={iconSize.xs} />
-              {formatDuration(result.duration_secs)}
-            </span>
-          )}
-          {result.timestamp && (
-            <span className="text-content-secondary text-sm">{formatDateTime(result.timestamp)}</span>
-          )}
-        </div>
-
-        {result.content_label && (
-          <div className={cn('truncate text-content', typography.weight.medium)}>{result.content_label}</div>
-        )}
-
-        {body && <div className="mt-1 line-clamp-3 text-content-secondary text-sm">{highlightText(body, query)}</div>}
-      </div>
-    </Card>
   )
 }

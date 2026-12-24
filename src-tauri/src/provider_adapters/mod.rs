@@ -1,7 +1,10 @@
 mod candidate_assessment_factory;
 pub use candidate_assessment_factory::{
-    build_candidate_assessment_runtime, AssessmentRuntimeControl, CandidateAssessmentRuntime,
+    build_candidate_assessment_runtime, build_candidate_assessment_runtime_with_cli_transport,
+    AssessmentRuntimeControl, CandidateAssessmentRuntime,
 };
+mod cli_candidate_assessment;
+pub use cli_candidate_assessment::{CliCandidateApproval, CliCandidateControl, CliCandidateLease};
 mod local_candidate_rules;
 pub use local_candidate_rules::local_exact_label_choice;
 mod candidate_assessment_routing;

@@ -797,3 +797,85 @@ async fn update_settings_rejects_api_key_write_for_env_backend() {
 
     assert!(matches!(err, ApiError::BadRequest(_)));
 }
+
+#[tokio::test]
+async fn update_settings_persists_monitor_privacy_mode_and_gates_capture_across_reload() {
+    use maekon_core::capture_gate::{audio_capture_permitted_now, capture_permitted_now};
+    use maekon_core::consent::ConsentPermissions;
+
+    let temp_dir = TempDir::new().expect("temp dir");
+    let config_path = temp_dir.path().join("config.json");
+    let config_manager = ConfigManager::with_path(config_path.clone()).expect("config manager");
+    let state = test_state_with_config_manager(config_manager.clone(), None);
+    let service = crate::services::settings_web_service::SettingsCommandService::new(
+        test_context_from_state(&state),
+    );
+    let perms = ConsentPermissions {
+        screen_capture: true,
+        microphone: true,
+        ..ConsentPermissions::default()
+    };
+    let now = chrono::Local::now();
+
+    let mut settings = AppSettings {
+        capture_enabled: true,
+        ..AppSettings::default()
+    };
+    settings.audio.enabled = true;
+    settings.monitor.privacy_mode = true;
+
+    service
+        .update_settings(&settings)
+        .await
+        .expect("enabling monitor.privacy_mode must succeed");
+
+    let live_on = config_manager.get();
+    assert!(live_on.vision.privacy_mode);
+    let reloaded_on = ConfigManager::with_path(config_path.clone())
+        .expect("reload config with privacy_mode on")
+        .get();
+    assert!(reloaded_on.vision.privacy_mode);
+    let readback_on = crate::services::settings_assembler::config_to_settings(
+        &reloaded_on,
+        CredentialBackendKind::OsSecretStore,
+    );
+    assert!(readback_on.monitor.privacy_mode);
+    assert!(!capture_permitted_now(&reloaded_on, &perms, false, now));
+    assert!(!audio_capture_permitted_now(
+        &reloaded_on,
+        &perms,
+        false,
+        now
+    ));
+
+    // Toggle back off: canonical gates reopen only when capture_paused is false.
+    settings.monitor.privacy_mode = false;
+    service
+        .update_settings(&settings)
+        .await
+        .expect("disabling monitor.privacy_mode must succeed");
+
+    let reloaded_off = ConfigManager::with_path(config_path)
+        .expect("reload config with privacy_mode off")
+        .get();
+    assert!(!reloaded_off.vision.privacy_mode);
+    let readback_off = crate::services::settings_assembler::config_to_settings(
+        &reloaded_off,
+        CredentialBackendKind::OsSecretStore,
+    );
+    assert!(!readback_off.monitor.privacy_mode);
+    assert!(capture_permitted_now(&reloaded_off, &perms, false, now));
+    assert!(audio_capture_permitted_now(
+        &reloaded_off,
+        &perms,
+        false,
+        now
+    ));
+    assert!(!capture_permitted_now(&reloaded_off, &perms, true, now));
+    assert!(!audio_capture_permitted_now(
+        &reloaded_off,
+        &perms,
+        true,
+        now
+    ));
+}

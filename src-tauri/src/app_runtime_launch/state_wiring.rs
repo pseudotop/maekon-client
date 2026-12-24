@@ -73,6 +73,8 @@ pub(super) struct ManagedStateWiringParts {
     pub(super) analysis_health_flag: Arc<AtomicBool>,
 }
 
+// Composition-root runtime state wiring; live_config fallback is unit-tested in runtime_state.
+#[mutants::skip]
 pub(super) fn build_managed_state_builder(parts: ManagedStateWiringParts) -> ManagedStateBuilder {
     let ManagedStateWiringParts {
         handle,
@@ -132,7 +134,7 @@ pub(super) fn build_managed_state_builder(parts: ManagedStateWiringParts) -> Man
         // reachable from keyword search.
         Some(sqlite_storage.clone()),
     );
-    let config_runtime_state = ConfigRuntimeState::new(config_manager, web_port);
+    let config_runtime_state = ConfigRuntimeState::new(config_manager.clone(), web_port);
     let suggestion_runtime_state =
         SuggestionRuntimeState::new(suggestion_manager, Some(magic_overlay.clone()))
             .with_shared_regime(shared_regime_state);
@@ -160,6 +162,7 @@ pub(super) fn build_managed_state_builder(parts: ManagedStateWiringParts) -> Man
             runtime_handle: handle,
             background_runtime,
             config,
+            config_manager: Some(config_manager),
             storage: sqlite_storage.clone(),
             update_control: Some(update_control),
             update_action_tx,

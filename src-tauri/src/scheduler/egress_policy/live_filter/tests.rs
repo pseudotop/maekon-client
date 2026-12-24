@@ -111,6 +111,9 @@ impl BatchSink for RecordingSink {
     async fn flush(&self) -> Result<Vec<String>, CoreError> {
         panic!("monitor-only fixture must not run transport or shutdown flush")
     }
+    fn take_blocked_since_last(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,6 +238,7 @@ enum Case {
     UnknownAllowed,
     Defer,
     Duplicate,
+    ExactDuplicate,
     Erasing,
     Error,
     LateBlock,
@@ -257,8 +261,14 @@ impl Drop for ResetErasing {
 
 fn install_fixture(storage: &SqliteStorage, case: Case) {
     let sql = match case {
-        Case::Duplicate => {
-            "PRAGMA recursive_triggers=ON;
+        Case::Duplicate | Case::ExactDuplicate => {
+            let payload = if case == Case::ExactDuplicate {
+                "NEW.data"
+            } else {
+                "replace(NEW.data,'original-tail','winner-tail')"
+            };
+            format!(
+                "PRAGMA recursive_triggers=ON;
             CREATE TEMP TABLE privacy_b_seeded(kind TEXT PRIMARY KEY);
             CREATE TEMP TRIGGER privacy_b_duplicate BEFORE INSERT ON events
             WHEN (NEW.event_type='context_change' OR NEW.event_type LIKE 'window_%')
@@ -266,21 +276,20 @@ fn install_fixture(storage: &SqliteStorage, case: Case) {
             BEGIN
                 INSERT INTO privacy_b_seeded VALUES(NEW.event_type);
                 INSERT INTO events(event_id,event_type,timestamp,data,upload_provenance)
-                VALUES(NEW.event_id,NEW.event_type,NEW.timestamp,
-                    replace(NEW.data,'original-tail','winner-tail'),NULL);
+                VALUES(NEW.event_id,NEW.event_type,NEW.timestamp,{payload},NULL);
             END;"
+            )
         }
-        Case::Error => {
-            "CREATE TEMP TRIGGER privacy_b_abort BEFORE INSERT ON events
+        Case::Error => "CREATE TEMP TRIGGER privacy_b_abort BEFORE INSERT ON events
             WHEN NEW.event_type='context_change' OR NEW.event_type LIKE 'window_%'
             BEGIN SELECT RAISE(ABORT,'privacy B owned insertion failure'); END;"
-        }
+            .to_owned(),
         _ => return,
     };
     storage
         .connection_arc()
         .write_lock()
-        .run((), |conn| conn.execute_batch(sql))
+        .run((), |conn| conn.execute_batch(&sql))
         .expect("owned fixture DDL");
 }
 
@@ -560,7 +569,7 @@ async fn monitor_case(case: Case) {
     );
     for record in records.iter() {
         let expected = match case {
-            Case::Duplicate | Case::Erasing => Outcome::Inserted(false),
+            Case::Duplicate | Case::ExactDuplicate | Case::Erasing => Outcome::Inserted(false),
             Case::Error => {
                 assert!(matches!(
                     &record.outcome,
@@ -593,9 +602,26 @@ async fn monitor_case(case: Case) {
     );
     for row in &stored {
         assert!(!row.raw.contains("employee@example.com"));
-        assert_eq!(storage_event_id(&row.event), row.id);
-        if case == Case::Duplicate {
-            assert!(title(&row.event).contains("winner-tail"));
+        // The trigger deliberately reuses the attempted key. Changing the
+        // title now changes the v2 window key, unlike the context prefix.
+        if case == Case::Duplicate && matches!(row.event, Event::Window(_)) {
+            assert_ne!(storage_event_id(&row.event), row.id);
+        } else {
+            assert_eq!(storage_event_id(&row.event), row.id);
+        }
+        if matches!(case, Case::Duplicate | Case::ExactDuplicate) {
+            let attempt = records
+                .iter()
+                .find(|r| storage_event_id(&r.event) == row.id)
+                .expect("winner kept the attempted key");
+            let proof = attempt.proof.as_ref().expect("attempted proof");
+            if case == Case::ExactDuplicate {
+                assert_eq!(row.raw, serde_json::to_string(&attempt.event).unwrap());
+                assert!(proof.is_bound_to(&row.id, &row.event));
+            } else {
+                assert!(title(&row.event).contains("winner-tail"));
+                assert!(!proof.is_bound_to(&row.id, &row.event));
+            }
             assert!(row.proof.is_none());
         } else if case.title_consent() {
             assert!(row
@@ -636,6 +662,12 @@ async fn monitor_case(case: Case) {
             serde_json::to_value(&item.event).expect("payload"),
             serde_json::to_value(&row.event).expect("stored")
         );
+        assert_eq!(
+            item.provenance
+                .as_ref()
+                .is_some_and(|p| p.is_bound_to(&item.storage_id, &item.event)),
+            case.title_consent()
+        );
     }
     let blocked = matches!(case, Case::Block | Case::UnknownBlocked | Case::LateBlock);
     assert_eq!(ledger(&sqlite, "uploaded"), if allowed { 2 } else { 0 });
@@ -663,6 +695,7 @@ async fn monitor_tick_title_constraints_preserve_capture_loss_and_unknown() {
 #[tokio::test]
 async fn monitor_tick_real_duplicate_winners_never_promote_legacy_proof() {
     monitor_case(Case::Duplicate).await;
+    monitor_case(Case::ExactDuplicate).await;
 }
 #[tokio::test]
 async fn monitor_tick_erasure_skip_never_enqueues() {

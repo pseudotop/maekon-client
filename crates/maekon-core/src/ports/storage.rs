@@ -76,6 +76,18 @@ pub trait StorageService: Send + Sync {
 
     async fn mark_as_sent(&self, event_ids: &[String]) -> Result<(), CoreError>;
 
+    /// Retire pending events that policy blocks, and return the ids that this
+    /// call retired.
+    ///
+    /// The producer and the sync loop can judge the same pending event at the
+    /// same moment. Callers audit only the returned ids, so one blocked event
+    /// leaves one audit record. This default cannot see that another caller
+    /// was first and returns every id. A store that can must override it.
+    async fn retire_pending(&self, event_ids: &[String]) -> Result<Vec<String>, CoreError> {
+        self.mark_as_sent(event_ids).await?;
+        Ok(event_ids.to_vec())
+    }
+
     async fn enforce_retention(&self) -> Result<usize, CoreError>;
 
     /// Persist an LLM/rule-based suggestion to the unified `suggestions` table.
@@ -206,6 +218,7 @@ mod tests {
         pending_limits: Mutex<Vec<usize>>,
         fail_save: bool,
         fail_pending: bool,
+        marked: Option<Mutex<Vec<String>>>,
     }
 
     #[async_trait]
@@ -242,8 +255,12 @@ mod tests {
             Ok(self.pending.clone())
         }
 
-        async fn mark_as_sent(&self, _event_ids: &[String]) -> Result<(), CoreError> {
-            panic!("upload defaults must not acknowledge events")
+        async fn mark_as_sent(&self, event_ids: &[String]) -> Result<(), CoreError> {
+            match &self.marked {
+                Some(marked) => marked.lock().unwrap().extend_from_slice(event_ids),
+                None => panic!("upload defaults must not acknowledge events"),
+            }
+            Ok(())
         }
 
         async fn enforce_retention(&self) -> Result<usize, CoreError> {
@@ -357,5 +374,17 @@ mod tests {
             other => panic!("legacy pending must preserve its storage error, got {other:?}"),
         }
         assert_eq!(*storage.pending_limits.lock().unwrap(), vec![9]);
+    }
+
+    #[tokio::test]
+    async fn default_retirement_acknowledges_and_returns_every_id() {
+        let storage = LegacyOnlyStorage {
+            marked: Some(Mutex::default()),
+            ..Default::default()
+        };
+        let ids = vec!["first".to_string(), "second".to_string()];
+
+        assert_eq!(storage.retire_pending(&ids).await.unwrap(), ids);
+        assert_eq!(*storage.marked.unwrap().lock().unwrap(), ids);
     }
 }

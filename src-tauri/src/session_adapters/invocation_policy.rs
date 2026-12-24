@@ -40,7 +40,9 @@ impl InvocationPolicy {
                 "This subprocess adapter cannot guarantee tools_enabled=false",
             ));
         }
-        Ok(())
+        // Both the factory (before probing) and direct adapter constructors
+        // pass here, including ACP stdio and Codex app-server fallback.
+        maekon_core::config_manager::AiEgress::Llm.check_unverifiable()
     }
 
     pub(crate) fn resolve(
@@ -77,6 +79,10 @@ impl InvocationPolicy {
     }
 
     pub(crate) fn append_command_flags(self, command: &mut Command) {
+        // Every session command passes through here. The release app has no console, so
+        // Windows would open a terminal window for each message.
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
         if let Some(approval) = self.approval {
             // exec supports TOML config overrides; root --ask-for-approval is
             // not an exec argument. Keep the quoted TOML string in one argv item.

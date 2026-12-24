@@ -11,6 +11,7 @@ import { fetchSummary } from '../../api/client'
 import type { DailySummary } from '../../api/contracts'
 import { AutostartOnboardingPromptHost } from '../../components/AutostartOnboardingPromptHost'
 import DateRangePicker from '../../components/DateRangePicker'
+import { OVERVIEW_SIBLING_TABS, ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import WidgetCustomizer from '../../components/WidgetCustomizer'
 import type { SectionId } from '../../components/widget-registry'
 import { useDashboardWidgets } from '../../hooks/useDashboardWidgets'
@@ -107,6 +108,8 @@ export default function DashboardLayout() {
           />
         </div>
       </div>
+
+      <ResponsiveSubTabs routePath="/" extraItems={OVERVIEW_SIBLING_TABS} />
 
       <AutostartOnboardingPromptHost />
       <Outlet context={ctx} />

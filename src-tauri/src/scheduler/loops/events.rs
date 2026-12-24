@@ -1,6 +1,10 @@
 use chrono::Utc;
 use maekon_core::models::event::{Event, ProcessSnapshotEvent};
+#[cfg(test)]
+use maekon_core::ports::batch_sink::{BatchSink, QueuedUpload, UploadDecision};
 use maekon_core::ports::consent_manager::ConsentGate;
+#[cfg(test)]
+use maekon_core::ports::scheduler_storage::SchedulerStorage;
 use maekon_monitor::input_activity::InputActivityCollector;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -33,6 +37,64 @@ fn decide_hook_transition(hook_running: bool, consent_granted: bool) -> HookTran
         (false, true) => HookTransition::Start,
         (true, false) => HookTransition::Stop,
         _ => HookTransition::NoOp,
+    }
+}
+
+/// Pure helper evaluating the background event-snapshot loop envelope
+/// (`Event::Process`, `Event::Input`, `Event::Clipboard`, `Event::FileAccess`)
+/// decoupled from `vision.capture_enabled` (ADR-037, #14100).
+pub(super) fn event_snapshot_tick_permitted(
+    config_manager: Option<&maekon_core::config_manager::ConfigManager>,
+    consent: &maekon_core::consent::ConsentPermissions,
+    paused: bool,
+) -> bool {
+    config_manager
+        .map(|cm| crate::scheduler::activity_events_permitted_now(&cm.snapshot(), consent, paused))
+        .unwrap_or(false)
+}
+
+/// Evaluate a non-title snapshot event (`Process` / `Input`) against the live
+/// egress policy. Only `Allow` is enqueued, only `Block` records a `"blocked"`
+/// egress ledger row, and `Defer` records neither.
+#[cfg(test)]
+pub(super) async fn enqueue_snapshot_event(
+    sink: &Arc<dyn BatchSink>,
+    sqlite: &Arc<dyn SchedulerStorage>,
+    egress: &PlatformEgressPolicy,
+    mut event: Event,
+) {
+    let etype = super::super::egress_policy::egress_event_type(&event);
+    let bytes = super::super::egress_policy::egress_byte_count(&event);
+    let consent_state = egress.consent_state_snapshot();
+    let storage_id = maekon_storage::sqlite::storage_event_id(&event);
+    let (decision, provenance) = egress.evaluate_with_provenance(&storage_id, &mut event, None);
+    match decision {
+        UploadDecision::Allow => {
+            sink.enqueue(QueuedUpload {
+                storage_id,
+                event,
+                provenance,
+            });
+            super::super::egress_policy::record_event_egress(
+                sqlite,
+                etype,
+                bytes,
+                "uploaded",
+                &consent_state,
+            )
+            .await;
+        }
+        UploadDecision::Block => {
+            super::super::egress_policy::record_event_egress(
+                sqlite,
+                etype,
+                bytes,
+                "blocked",
+                &consent_state,
+            )
+            .await;
+        }
+        UploadDecision::Defer => {}
     }
 }
 
@@ -206,11 +268,8 @@ impl Scheduler {
                         // consent record AND on a missing ConsentManager (#7728).
                         let consent = ConsentGate::from_ref(consent9.as_ref()).permissions_snapshot();
                         let paused = capture_paused9.load(Ordering::Relaxed);
-                        let permitted = config9.as_ref()
-                            .map(|cm| crate::scheduler::capture_permitted_now(&cm.snapshot(), &consent, paused))
-                            .unwrap_or(false);
-                        if !permitted {
-                            debug!("event_snapshot(process): capture gate closed (TS/consent/paused) — skipping tick");
+                        if !event_snapshot_tick_permitted(config9.as_ref(), &consent, paused) {
+                            debug!("event_snapshot(process): activity event gate closed (TS/consent/paused) — skipping tick");
                             continue;
                         }
                         // Own-field gate: process-snapshot collection requires process_monitoring
@@ -239,31 +298,18 @@ impl Scheduler {
                                 };
 
                                 let event = Event::Process(snapshot_event);
-                                if let Err(e) = storage9.save_event(&event).await {
-                                    warn!(err.code = %e.code(), "event save failure: {e}");
-                                }
-
-                                if let Some(ref sink) = uploader9 {
-                                    // #4803: egress audit (uploaded/blocked).
-                                    let etype = super::super::egress_policy::egress_event_type(&event);
-                                    let bytes = super::super::egress_policy::egress_byte_count(&event);
-                                    let consent_state = egress9.consent_state_snapshot();
-                                    // #7946: persisted id travels with the filtered payload.
-                                    let upload_storage_id =
-                                        maekon_storage::sqlite::storage_event_id(&event);
-                                    if let Some(upload_event) = egress9.prepare_event_for_upload(event) {
-                                        sink.enqueue(maekon_core::ports::batch_sink::QueuedUpload {
-                                            storage_id: upload_storage_id,
-                                            event: upload_event,
-                                        });
-                                        super::super::egress_policy::record_event_egress(
-                                            &sqlite9, etype, bytes, "uploaded", &consent_state,
-                                        ).await;
-                                    } else {
-                                        super::super::egress_policy::record_event_egress(
-                                            &sqlite9, etype, bytes, "blocked", &consent_state,
-                                        ).await;
+                                match storage9.save_event_with_upload_provenance(&event, None).await {
+                                    Ok(true) => {
+                                        if let Some(ref sink) = uploader9 {
+                                            let storage_id = maekon_storage::sqlite::storage_event_id(&event);
+                                            super::network::recovery::publish_persisted_upload(
+                                                &storage9, &sqlite9, sink, &egress9, storage_id, event, None,
+                                            )
+                                            .await;
+                                        }
                                     }
+                                    Ok(false) => {}
+                                    Err(e) => warn!(err.code = %e.code(), "event save failure: {e}"),
                                 }
 
                                 debug!(": {}items", total);
@@ -294,11 +340,8 @@ impl Scheduler {
                         reconcile_mouse_hook(&mut mouse_hook, &input_collector9, &consent).await;
 
                         let paused = capture_paused9.load(Ordering::Relaxed);
-                        let permitted = config9.as_ref()
-                            .map(|cm| crate::scheduler::capture_permitted_now(&cm.snapshot(), &consent, paused))
-                            .unwrap_or(false);
-                        if !permitted {
-                            debug!("event_snapshot(input/clipboard/file): capture gate closed (TS/consent/paused) — skipping tick");
+                        if !event_snapshot_tick_permitted(config9.as_ref(), &consent, paused) {
+                            debug!("event_snapshot(input/clipboard/file): activity event gate closed (TS/consent/paused) — skipping tick");
                             continue;
                         }
 
@@ -314,31 +357,18 @@ impl Scheduler {
                                 || input_event.mouse.scroll_count > 0
                             {
                                 let event = Event::Input(input_event);
-                                if let Err(e) = storage9.save_event(&event).await {
-                                    warn!(err.code = %e.code(), "event save failure: {e}");
-                                }
-
-                                if let Some(ref sink) = uploader9 {
-                                    // #4803: egress audit (uploaded/blocked).
-                                    let etype = super::super::egress_policy::egress_event_type(&event);
-                                    let bytes = super::super::egress_policy::egress_byte_count(&event);
-                                    let consent_state = egress9.consent_state_snapshot();
-                                    // #7946: persisted id travels with the filtered payload.
-                                    let upload_storage_id =
-                                        maekon_storage::sqlite::storage_event_id(&event);
-                                    if let Some(upload_event) = egress9.prepare_event_for_upload(event) {
-                                        sink.enqueue(maekon_core::ports::batch_sink::QueuedUpload {
-                                            storage_id: upload_storage_id,
-                                            event: upload_event,
-                                        });
-                                        super::super::egress_policy::record_event_egress(
-                                            &sqlite9, etype, bytes, "uploaded", &consent_state,
-                                        ).await;
-                                    } else {
-                                        super::super::egress_policy::record_event_egress(
-                                            &sqlite9, etype, bytes, "blocked", &consent_state,
-                                        ).await;
+                                match storage9.save_event_with_upload_provenance(&event, None).await {
+                                    Ok(true) => {
+                                        if let Some(ref sink) = uploader9 {
+                                            let storage_id = maekon_storage::sqlite::storage_event_id(&event);
+                                            super::network::recovery::publish_persisted_upload(
+                                                &storage9, &sqlite9, sink, &egress9, storage_id, event, None,
+                                            )
+                                            .await;
+                                        }
                                     }
+                                    Ok(false) => {}
+                                    Err(e) => warn!(err.code = %e.code(), "event save failure: {e}"),
                                 }
                             }
                         }
@@ -742,5 +772,63 @@ mod own_field_gate_tests {
             !effective(&mgr).clipboard_monitoring,
             "expired consent is fail-closed even with clipboard_monitoring:true (branch closed)"
         );
+    }
+
+    #[test]
+    fn locked_screen_capture_off_still_permits_consented_event_snapshots() {
+        use super::event_snapshot_tick_permitted;
+        use maekon_core::config_manager::ConfigManager;
+
+        let cfg_path = tmp_consent_path("managed_cfg.json");
+        let managed_path = tmp_consent_path("managed_policy.json");
+        std::fs::write(
+            &managed_path,
+            r#"{ "vision": { "capture_enabled": false } }"#,
+        )
+        .unwrap();
+        let cm = ConfigManager::with_paths(cfg_path, Some(managed_path)).unwrap();
+        assert!(!cm.snapshot().vision.capture_enabled);
+
+        assert!(!event_snapshot_tick_permitted(
+            None,
+            &ConsentPermissions {
+                process_monitoring: true,
+                ..Default::default()
+            },
+            false
+        ));
+        assert!(!event_snapshot_tick_permitted(
+            Some(&cm),
+            &ConsentPermissions::default(),
+            false
+        ));
+
+        let mgr = granted(
+            ConsentPermissions {
+                screen_capture: false,
+                process_monitoring: true,
+                input_activity: true,
+                ..Default::default()
+            },
+            "event_only_granted.json",
+        );
+        let consent = effective(&mgr);
+        assert!(event_snapshot_tick_permitted(Some(&cm), &consent, false));
+        assert!(!event_snapshot_tick_permitted(Some(&cm), &consent, true));
+
+        let disabled_cfg_path = tmp_consent_path("disabled_cfg.json");
+        let disabled_managed_path = tmp_consent_path("disabled_managed.json");
+        std::fs::write(
+            &disabled_managed_path,
+            r#"{ "vision": { "capture_enabled": false }, "features": { "activity_events": "disabled" } }"#,
+        )
+        .unwrap();
+        let disabled_cm =
+            ConfigManager::with_paths(disabled_cfg_path, Some(disabled_managed_path)).unwrap();
+        assert!(!event_snapshot_tick_permitted(
+            Some(&disabled_cm),
+            &consent,
+            false
+        ));
     }
 }

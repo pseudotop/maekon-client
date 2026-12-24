@@ -6,9 +6,18 @@
 //! `DriftDetector` monitors an EWMA of a signal and flags when the signal
 //! deviates beyond a configurable number of sigma (concept drift detection).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
-use maekon_core::models::tiered_memory::TriggerParams;
+use maekon_core::models::tiered_memory::{
+    AsymmetricLossWeights, CounterfactualTraceSample, ResolvedParams, TriggerParams,
+};
+
+use crate::counterfactual_replay::{
+    empirical_quantile, CounterfactualReplayReport, CounterfactualReplaySimulator, ReplayCandidate,
+};
+
+/// Bounded per-category importance sample history retained for empirical quantiles.
+const MAX_EMPIRICAL_SAMPLES_PER_CATEGORY: usize = 256;
 
 // ---------------------------------------------------------------------------
 // EmaStatsTracker
@@ -28,6 +37,8 @@ pub struct CategoryStats {
     // Welford's running mean and M2 for variance calculation.
     welford_mean: f64,
     welford_m2: f64,
+    // Bounded rolling window of raw importance values for non-Gaussian quantiles.
+    recent_importance: VecDeque<f32>,
 }
 
 impl CategoryStats {
@@ -39,7 +50,28 @@ impl CategoryStats {
             sample_count: 0,
             welford_mean: 0.0,
             welford_m2: 0.0,
+            recent_importance: VecDeque::with_capacity(MAX_EMPIRICAL_SAMPLES_PER_CATEGORY),
         }
+    }
+
+    fn push_importance(&mut self, value: f32) {
+        if !value.is_finite() {
+            return;
+        }
+        if self.recent_importance.len() >= MAX_EMPIRICAL_SAMPLES_PER_CATEGORY {
+            self.recent_importance.pop_front();
+        }
+        self.recent_importance.push_back(value);
+    }
+
+    /// Compute an empirical quantile from the bounded rolling importance window.
+    pub fn empirical_importance_quantile(&self, quantile: f32) -> Option<f32> {
+        if self.recent_importance.is_empty() {
+            return None;
+        }
+        let mut sorted: Vec<f32> = self.recent_importance.iter().copied().collect();
+        sorted.sort_by(|a, b| a.total_cmp(b));
+        Some(empirical_quantile(&sorted, quantile))
     }
 }
 
@@ -74,6 +106,7 @@ impl EmaStatsTracker {
             .or_insert_with(CategoryStats::new);
 
         cat.sample_count += 1;
+        cat.push_importance(importance);
 
         if cat.sample_count == 1 {
             // First sample — initialize
@@ -141,7 +174,7 @@ impl EmaStatsTracker {
             let t_low = (stats.ema_importance - Z_75 * sigma).clamp(0.0, 1.0);
 
             // alpha_long based on inverse of variance: stable categories get
-            // slower adaptation (higher alpha_long → more smoothing).
+            // slower adaptation (higher alpha_long -> more smoothing).
             let alpha_long = (1.0 / (1.0 + sigma * 10.0)).clamp(0.01, 0.3);
 
             overrides.insert(
@@ -156,6 +189,62 @@ impl EmaStatsTracker {
         }
 
         overrides
+    }
+
+    /// Build both the legacy Gaussian `mean ± 0.674*sigma` proposal and
+    /// empirical-quantile candidates for one category.
+    pub fn build_category_candidates(&self, category: &str) -> Vec<ReplayCandidate> {
+        let mut candidates = Vec::new();
+        let Some(stats) = self.category_stats.get(category) else {
+            return candidates;
+        };
+
+        if let Some(gaussian) = self.generate_overrides().remove(category) {
+            candidates.push(ReplayCandidate::new("ema_gaussian_z75", gaussian));
+        }
+
+        if stats.sample_count >= 20 {
+            let sigma = stats.ema_variance.max(0.0).sqrt();
+            let alpha_long = (1.0 / (1.0 + sigma * 10.0)).clamp(0.01, 0.3);
+            for (q_low, q_high, label) in [
+                (0.25_f32, 0.75_f32, "ema_empirical_q25_q75"),
+                (0.30_f32, 0.85_f32, "ema_empirical_q30_q85"),
+                (0.35_f32, 0.90_f32, "ema_empirical_q35_q90"),
+            ] {
+                if let (Some(lo), Some(hi)) = (
+                    stats.empirical_importance_quantile(q_low),
+                    stats.empirical_importance_quantile(q_high),
+                ) {
+                    let t_low = lo.clamp(0.05, 0.90);
+                    let t_high = hi.clamp(t_low + 0.05, 0.98);
+                    candidates.push(ReplayCandidate::new(
+                        label,
+                        TriggerParams {
+                            t_high: Some(t_high),
+                            t_low: Some(t_low),
+                            alpha_long: Some(alpha_long),
+                            ..Default::default()
+                        },
+                    ));
+                }
+            }
+        }
+
+        candidates
+    }
+
+    /// Evaluate EMA Gaussian and empirical-quantile proposals via counterfactual
+    /// trace replay under asymmetric interruption loss (`L_interrupt >> L_delay`).
+    pub fn select_counterfactual_override(
+        &self,
+        category: &str,
+        baseline: &ResolvedParams,
+        trace: &[CounterfactualTraceSample],
+        loss_weights: AsymmetricLossWeights,
+    ) -> CounterfactualReplayReport {
+        let simulator = CounterfactualReplaySimulator::new(loss_weights);
+        let extra = self.build_category_candidates(category);
+        simulator.replay_and_select(baseline, trace, &extra)
     }
 
     /// Read-only access to category stats.
@@ -250,185 +339,4 @@ impl DriftDetector {
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // ---- EmaStatsTracker tests ----
-
-    #[test]
-    fn ema_convergence() {
-        let mut tracker = EmaStatsTracker::new(0.1);
-
-        // Feed constant values — EMA should converge to that value
-        for _ in 0..200 {
-            tracker.update("dev", "vscode", 0.5, 0.8);
-        }
-
-        let stats = &tracker.category_stats["dev"];
-        assert!(
-            (stats.ema_event_rate - 0.5).abs() < 0.01,
-            "event_rate should converge to 0.5, got {}",
-            stats.ema_event_rate
-        );
-        assert!(
-            (stats.ema_importance - 0.8).abs() < 0.01,
-            "importance should converge to 0.8, got {}",
-            stats.ema_importance
-        );
-    }
-
-    #[test]
-    fn variance_tracking() {
-        let mut tracker = EmaStatsTracker::new(0.1);
-
-        // Feed alternating values to produce variance
-        for i in 0..100 {
-            let importance = if i % 2 == 0 { 0.3 } else { 0.7 };
-            tracker.update("comm", "slack", 0.5, importance);
-        }
-
-        let stats = &tracker.category_stats["comm"];
-        assert!(stats.ema_variance > 0.01, "variance should be positive");
-        assert_eq!(stats.sample_count, 100);
-    }
-
-    #[test]
-    fn threshold_computation() {
-        let mut tracker = EmaStatsTracker::new(0.1);
-
-        for i in 0..100 {
-            let importance = if i % 2 == 0 { 0.3 } else { 0.7 };
-            tracker.update("browser", "chrome", 0.5, importance);
-        }
-
-        let t = tracker.threshold("browser", 1.0);
-        assert!(t.is_some());
-        let threshold = t.unwrap();
-        // Should be mean + 1*sigma — greater than mean
-        let mean = tracker.category_stats["browser"].ema_importance;
-        assert!(
-            threshold > mean,
-            "threshold {} should be greater than mean {}",
-            threshold,
-            mean
-        );
-
-        // Non-existent category returns None
-        assert!(tracker.threshold("nonexistent", 1.0).is_none());
-    }
-
-    #[test]
-    fn override_generation_with_min_samples() {
-        let mut tracker = EmaStatsTracker::new(0.1);
-
-        // Only 10 samples — should NOT generate override
-        for i in 0..10 {
-            let importance = 0.5 + (i as f32) * 0.01;
-            tracker.update("few", "app", 0.5, importance);
-        }
-
-        // 30 samples with variance — should generate override
-        for i in 0..30 {
-            let importance = if i % 2 == 0 { 0.3 } else { 0.7 };
-            tracker.update("enough", "app", 0.5, importance);
-        }
-
-        let overrides = tracker.generate_overrides();
-        assert!(
-            !overrides.contains_key("few"),
-            "should not have override for < 20 samples"
-        );
-        assert!(
-            overrides.contains_key("enough"),
-            "should have override for >= 20 samples with variance"
-        );
-
-        let params = &overrides["enough"];
-        assert!(params.t_high.is_some());
-        assert!(params.t_low.is_some());
-        assert!(params.alpha_long.is_some());
-
-        // t_high > t_low
-        assert!(params.t_high.unwrap() > params.t_low.unwrap());
-    }
-
-    #[test]
-    fn override_generation_skip_zero_variance() {
-        let mut tracker = EmaStatsTracker::new(0.1);
-
-        // Constant values → zero variance
-        for _ in 0..30 {
-            tracker.update("constant", "app", 0.5, 0.5);
-        }
-
-        let overrides = tracker.generate_overrides();
-        // Sigma ≈ 0 → should skip
-        assert!(
-            !overrides.contains_key("constant"),
-            "should skip categories with near-zero variance"
-        );
-    }
-
-    // ---- DriftDetector tests ----
-
-    #[test]
-    fn stable_data_no_drift() {
-        let mut detector = DriftDetector::new(0.1, 2.0);
-
-        // Feed relatively stable data — no drift expected
-        let mut drift_count = 0;
-        for _ in 0..100 {
-            if detector.observe(0.5) {
-                drift_count += 1;
-            }
-        }
-
-        // Constant data should never drift (or at most 1 time near initialization)
-        assert!(
-            drift_count <= 1,
-            "stable data should produce minimal drift events, got {}",
-            drift_count
-        );
-    }
-
-    #[test]
-    fn shifted_data_detects_drift() {
-        let mut detector = DriftDetector::new(0.05, 2.0);
-
-        // Build up stable baseline
-        for _ in 0..200 {
-            detector.observe(0.5);
-        }
-
-        // Sudden shift — should detect drift
-        let mut drift_detected = false;
-        for _ in 0..5 {
-            if detector.observe(0.95) {
-                drift_detected = true;
-                break;
-            }
-        }
-
-        assert!(drift_detected, "large shift should trigger drift detection");
-    }
-
-    #[test]
-    fn reset_clears_state() {
-        let mut detector = DriftDetector::new(0.1, 2.0);
-
-        for _ in 0..50 {
-            detector.observe(0.5);
-        }
-        assert!(detector.is_initialized());
-
-        detector.reset();
-        assert!(!detector.is_initialized());
-        assert!((detector.current_ewma() - 0.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn first_observation_never_drifts() {
-        let mut detector = DriftDetector::new(0.1, 2.0);
-        assert!(!detector.observe(100.0));
-    }
-}
+mod tests;

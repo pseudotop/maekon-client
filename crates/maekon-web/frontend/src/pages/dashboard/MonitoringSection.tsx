@@ -20,6 +20,7 @@ import ProcessList from '../../components/ProcessList'
 import SelfResourceSnapshot from '../../components/SelfResourceSnapshot'
 import StatCard, { statCardGrid } from '../../components/StatCard'
 import { SupportDetails } from '../../components/SupportDetails'
+import { ResponsiveSubTabs, SYSTEM_SIBLING_TABS } from '../../components/shell/ResponsiveSubTabs'
 import { Alert, Badge, Button, Card, CardTitle } from '../../components/ui'
 import WidgetCustomizer from '../../components/WidgetCustomizer'
 import { useDashboardWidgets } from '../../hooks/useDashboardWidgets'
@@ -69,7 +70,7 @@ function RealtimeCard({
     <Card variant="default" padding="md" data-testid="monitoring-realtime">
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-2">
-          <span className={cn('h-2 w-2 animate-pulse rounded-full', colors.primary.signal)} />
+          <span className={cn('h-2 w-2 rounded-full', colors.primary.signal)} />
           <span className={cn(`${typography.weight.medium} text-sm`, colors.primary.text)}>
             {t('dashboard.realtimeMonitoring')}
           </span>
@@ -193,6 +194,8 @@ export default function MonitoringSection() {
           onReset={resetToDefaults}
         />
       </div>
+
+      <ResponsiveSubTabs routePath="/updates" extraItems={SYSTEM_SIBLING_TABS} />
 
       {isVisible('monitoring.realtime') && latestMetrics && (
         <RealtimeCard latestMetrics={latestMetrics} idleState={idleState} sampleCount={metricsHistory.length} />

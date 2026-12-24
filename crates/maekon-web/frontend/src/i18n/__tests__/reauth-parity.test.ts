@@ -54,6 +54,11 @@ describe('reauth i18n parity (5 locales)', () => {
       'errors.cancelled',
       'errors.biometricUnavailable',
       'errors.failed',
+      'errors.required',
+      'errors.wrongPin',
+      'errors.pinLockedSeconds',
+      'errors.pinLockedMinutes',
+      'unlockedStatus',
       'settings.sectionTitle',
       'settings.enableLabel',
       'settings.idleLabel',
@@ -61,6 +66,9 @@ describe('reauth i18n parity (5 locales)', () => {
       'settings.removePin',
       'settings.pinMismatch',
       'settings.saveFailed',
+      'settings.confirmTitle',
+      'settings.confirmDescription',
+      'settings.confirmReason',
     ]
     for (const key of required) {
       expect(reference).toContain(key)

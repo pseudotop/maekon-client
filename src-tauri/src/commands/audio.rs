@@ -163,20 +163,41 @@ fn ensure_capture_permitted(state: &AudioRuntimeState) -> Result<(), IpcError> {
     use std::sync::atomic::Ordering;
     // ConsentGate is fail-closed both on a stale (Expired/UpdateRequired)
     // consent record AND on a missing ConsentManager (#7728).
+    let cfg = state.config_manager().snapshot();
     let consent = ConsentGate::from_ref(state.consent_manager()).permissions_snapshot();
     let paused = state.capture_paused().load(Ordering::Relaxed);
-    let permitted = crate::scheduler::audio_capture_permitted_now(
-        &state.config_manager().snapshot(),
-        &consent,
-        paused,
-    );
+    let permitted = crate::scheduler::audio_capture_permitted_now(&cfg, &consent, paused);
     if !permitted {
-        return Err(IpcError::new(
-            "validation.invalid_arguments",
-            "Audio capture unavailable — privacy gate active (consent/hours/schedule/pause).",
-        ));
+        let message = if cfg.vision.privacy_mode {
+            "Audio capture unavailable — Privacy Mode is active."
+        } else {
+            "Audio capture unavailable — privacy gate active (consent/hours/schedule/pause)."
+        };
+        return Err(IpcError::new("validation.invalid_arguments", message));
     }
     Ok(())
+}
+
+/// Re-evaluate the live audio privacy gate after a runtime config update
+/// (e.g. Privacy Mode enabled, `audio.enabled` disabled, or schedule change).
+///
+/// When closed, immediately wakes any active VAD receiver (bypassing the
+/// <=2 s backstop wait) and cancels any in-progress Push-to-Talk capture so
+/// the microphone stream closes and buffered PCM is wiped at once (#13865).
+/// Never mutates `capture_paused` and never auto-rearms VAD when reopened.
+pub(crate) fn reconcile_audio_privacy_gate(state: &AudioRuntimeState) -> bool {
+    if ensure_capture_permitted(state).is_ok() {
+        return false;
+    }
+    state.audio_regate().notify_one();
+    if let Some(capture) = state.audio().capture.as_ref() {
+        if capture.is_capturing() {
+            if let Err(error) = capture.cancel_capture() {
+                tracing::warn!("audio privacy-stop: cancel_capture failed: {error}");
+            }
+        }
+    }
+    true
 }
 
 /// Start microphone capture (Push-to-Talk begin).
@@ -2022,3 +2043,6 @@ mod tests {
         super::persist_transcript(&storage, "whisper", &transcription("content", None)).await;
     }
 }
+
+#[cfg(test)]
+mod privacy_tests;

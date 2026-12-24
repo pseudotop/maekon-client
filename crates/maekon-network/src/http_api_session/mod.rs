@@ -413,6 +413,8 @@ async fn save_assistant_response(
 #[async_trait]
 impl ConversationSession for HttpApiSession {
     async fn send_message(&self, message: &SessionMessage) -> Result<ResponseStream, CoreError> {
+        let streaming_url = self.streaming_endpoint();
+        maekon_core::config_manager::AiEgress::Llm.check(&streaming_url)?;
         // D7: pre-flight breaker check. If the endpoint is persistently
         // failing, fast-fail before doing any message history mutation or
         // request assembly.
@@ -471,7 +473,6 @@ impl ConversationSession for HttpApiSession {
             },
         )?;
 
-        let streaming_url = self.streaming_endpoint();
         let builder = self
             .http_client
             .post(&streaming_url)

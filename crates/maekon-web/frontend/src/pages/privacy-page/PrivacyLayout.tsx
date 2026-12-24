@@ -9,7 +9,6 @@ import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 
 import { useTranslation } from 'react-i18next'
 import { Outlet } from 'react-router-dom'
 import {
-  type BackupArchive,
   type BackupParams,
   type DeleteRangeRequest,
   type DeleteResult,
@@ -23,7 +22,9 @@ import {
   type StorageStats,
   withdrawConsent,
 } from '../../api/client'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { Alert, Button, Card, CardTitle, Spinner } from '../../components/ui'
+import { dispatchBackgroundTask } from '../../contexts/BackgroundTasksContext'
 import { invalidateAiReadinessSnapshotCache } from '../../hooks/useAiReadinessSnapshot'
 import { addErrorToast, addToast } from '../../hooks/useToast'
 import { useErrorDisplay } from '../../i18n/errorDisplay'
@@ -168,7 +169,7 @@ export interface PrivacyContext {
   deleteRangeMutation: ReturnType<typeof useMutation<DeleteResult, Error, DeleteRangeRequest>>
   deleteAllMutation: ReturnType<typeof useMutation<DeleteResult, Error, void>>
   backupMutation: ReturnType<typeof useMutation<Blob, Error, BackupParams | undefined>>
-  restoreMutation: ReturnType<typeof useMutation<RestoreResult, Error, BackupArchive>>
+  restoreMutation: ReturnType<typeof useMutation<RestoreResult, Error, Blob>>
   restoreResult: RestoreResult | null
   setRestoreResult: React.Dispatch<React.SetStateAction<RestoreResult | null>>
   restoreError: string | null
@@ -177,7 +178,7 @@ export interface PrivacyContext {
   setBackupOptions: React.Dispatch<React.SetStateAction<BackupParams>>
   fileInputRef: React.RefObject<HTMLInputElement>
   handleBackup: () => void
-  handleRestoreFile: (e: React.ChangeEvent<HTMLInputElement>) => Promise<void>
+  handleRestoreFile: (e: React.ChangeEvent<HTMLInputElement>) => void
   showDeleteRangeModal: boolean
   setShowDeleteRangeModal: React.Dispatch<React.SetStateAction<boolean>>
   showDeleteAllModal: boolean
@@ -301,18 +302,51 @@ export default function PrivacyLayout() {
 
   const backupMutation = useMutation({
     mutationFn: downloadBackup,
+    onMutate: () => {
+      dispatchBackgroundTask({
+        id: 'privacy-backup',
+        title: t('luminaShell.jobBackupRunning', 'Creating local backup archive'),
+        status: 'running',
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
+    },
     onSuccess: (blob) => {
       const now = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '').replace('T', '_')
       downloadBlob(blob, `maekon_backup_${now}.json`)
       addToast('success', t('backup.downloadComplete'))
+      dispatchBackgroundTask({
+        id: 'privacy-backup',
+        title: t('luminaShell.jobBackupCompleted', 'Local backup downloaded'),
+        status: 'completed',
+        progress: 100,
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
     },
     onError: (error: Error) => {
       addErrorToast(describeError(error, t('backup.downloadFailed')))
+      dispatchBackgroundTask({
+        id: 'privacy-backup',
+        title: t('luminaShell.jobBackupFailed', 'Local backup failed'),
+        status: 'failed',
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
     },
   })
 
   const restoreMutation = useMutation({
     mutationFn: restoreBackup,
+    onMutate: () => {
+      dispatchBackgroundTask({
+        id: 'privacy-restore',
+        title: t('luminaShell.jobRestoreRunning', 'Restoring backup archive'),
+        status: 'running',
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
+    },
     onSuccess: (result) => {
       setRestoreResult(result)
       if (result.success) {
@@ -322,10 +356,27 @@ export default function PrivacyLayout() {
         result.success ? 'success' : 'error',
         result.success ? t('backup.restoreSuccess') : t('backup.restoreFailed'),
       )
+      dispatchBackgroundTask({
+        id: 'privacy-restore',
+        title: result.success
+          ? t('luminaShell.jobRestoreCompleted', 'Backup archive restored')
+          : t('luminaShell.jobRestoreFailed', 'Backup restore failed'),
+        status: result.success ? 'completed' : 'failed',
+        progress: result.success ? 100 : undefined,
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
       queryClient.invalidateQueries()
     },
     onError: (error: Error) => {
       addErrorToast(describeError(error, t('backup.restoreFailed')))
+      dispatchBackgroundTask({
+        id: 'privacy-restore',
+        title: t('luminaShell.jobRestoreFailed', 'Backup restore failed'),
+        status: 'failed',
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
     },
   })
 
@@ -363,25 +414,15 @@ export default function PrivacyLayout() {
     backupMutation.mutate(backupOptions)
   }
 
-  const handleRestoreFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleRestoreFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
 
     setRestoreError(null)
-
-    try {
-      const text = await file.text()
-      const archive: BackupArchive = JSON.parse(text)
-
-      if (!archive.metadata?.version) {
-        setRestoreError(t('backup.restoreFailed'))
-        return
-      }
-
-      restoreMutation.mutate(archive)
-    } catch {
-      setRestoreError(t('backup.restoreFailed'))
-    }
+    // #14321: hand the file over unread. The server checks the whole archive
+    // and refuses a malformed one before writing anything; reading it here
+    // held a large archive in memory several times over.
+    restoreMutation.mutate(file)
 
     if (fileInputRef.current) {
       fileInputRef.current.value = ''
@@ -456,6 +497,8 @@ export default function PrivacyLayout() {
         <h1 className={cn(typography.h1, colors.text.pageTitle)}>{t('privacy.title')}</h1>
         <p className={cn('mt-1', colors.text.pageSubtitle)}>{t('privacy.subtitle')}</p>
       </div>
+
+      <ResponsiveSubTabs routePath="/privacy" />
 
       <Card variant="default" padding="lg">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">

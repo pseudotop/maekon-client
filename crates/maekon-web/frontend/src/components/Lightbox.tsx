@@ -97,8 +97,15 @@ export default function Lightbox({
       {/* UI note */}
       {/* biome-ignore lint/a11y/useKeyWithClickEvents: keyboard close is handled by the dialog's global keydown listener */}
       {/* biome-ignore lint/a11y/noStaticElementInteractions: click only stops propagation to the backdrop; not an interactive control */}
-      <div className="flex max-h-[90vh] max-w-[90vw] items-center justify-center" onClick={(e) => e.stopPropagation()}>
-        <FrameImage imageUrl={imageUrl} alt={alt} imgClassName="max-h-[90vh] max-w-[90vw] object-contain" />
+      <div
+        className="relative flex max-h-[90vh] max-w-[90vw] items-center justify-center"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <FrameImage
+          imageUrl={imageUrl}
+          alt={alt}
+          imgClassName="max-h-[90vh] min-w-[min(90vw,60rem)] max-w-[90vw] object-contain"
+        />
       </div>
 
       {/* UI note */}

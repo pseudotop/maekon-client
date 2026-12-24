@@ -500,10 +500,12 @@ async fn malformed_and_oversized_bodies_are_bounded_without_exposing_content() {
 #[tokio::test]
 async fn timeout_and_transport_failure_remain_unknown_availability_without_replay() {
     let mut server = mockito::Server::new_async().await;
-    let client = authenticated(&mut server, Duration::from_millis(30)).await;
+    // The limit must leave a busy machine time to send the request, or the mock
+    // below never sees it. The body only has to come later than the limit.
+    let client = authenticated(&mut server, Duration::from_millis(1_000)).await;
     let response = request(&mut server, "row-a")
         .with_chunked_body(|writer| {
-            std::thread::sleep(Duration::from_millis(120));
+            std::thread::sleep(Duration::from_millis(1_500));
             writer.write_all(b"{}")
         })
         .create_async()

@@ -6,6 +6,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SupportDetails } from '../../components/SupportDetails'
 import { Alert, Button, Card, CardTitle } from '../../components/ui'
+import { dispatchBackgroundTask } from '../../contexts/BackgroundTasksContext'
 import { type ErrorDisplay, useErrorDisplay } from '../../i18n/errorDisplay'
 import { useTypedOutletContext } from '../../routes'
 import { typography } from '../../styles/tokens'
@@ -37,6 +38,13 @@ export default function ExportSection() {
   const handleFullExport = async () => {
     setFullExportError(null)
     setFullExporting(true)
+    dispatchBackgroundTask({
+      id: 'gdpr-full-export',
+      title: t('luminaShell.jobExportRunning', 'Exporting full portability archive'),
+      status: 'running',
+      actionPath: '/privacy/export',
+      actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+    })
     try {
       const url = await resolveApiUrl('/api/export/full')
       const response = await fetch(url, await withResolvedLocalAuthHeaders())
@@ -52,8 +60,23 @@ export default function ExportSection() {
       anchor.click()
       anchor.remove()
       URL.revokeObjectURL(objectUrl)
+      dispatchBackgroundTask({
+        id: 'gdpr-full-export',
+        title: t('luminaShell.jobExportCompleted', 'Full data archive exported'),
+        status: 'completed',
+        progress: 100,
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
     } catch (error) {
       setFullExportError(describeError(error, t('backup.fullExportFailed', { defaultValue: 'Export failed' })))
+      dispatchBackgroundTask({
+        id: 'gdpr-full-export',
+        title: t('luminaShell.jobExportFailed', 'Full data export failed'),
+        status: 'failed',
+        actionPath: '/privacy/export',
+        actionLabel: t('luminaShell.jobOpenExport', 'Open Backup'),
+      })
     } finally {
       setFullExporting(false)
     }
@@ -63,6 +86,7 @@ export default function ExportSection() {
     <Card id="section-export" variant="default" padding="lg">
       <CardTitle className="mb-4">{t('backup.title')}</CardTitle>
       <p className="mb-4 text-content-secondary text-sm">{t('backup.description')}</p>
+      <p className="mb-4 text-content-tertiary text-xs">{t('backup.scope')}</p>
 
       {/* Restore error */}
       {restoreError && (
@@ -186,13 +210,7 @@ export default function ExportSection() {
         </Button>
 
         <div>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept=".json"
-            onChange={(e) => void handleRestoreFile(e)}
-            className="hidden"
-          />
+          <input ref={fileInputRef} type="file" accept=".json" onChange={handleRestoreFile} className="hidden" />
           <Button
             variant="secondary"
             onClick={() => fileInputRef.current?.click()}

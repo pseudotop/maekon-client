@@ -102,6 +102,77 @@ fn transports_still_build_without_a_shared_token_manager() {
     assert!(ports.2.is_some(), "an SSE client must have been built");
 }
 
+/// The server knows only the sessions it opened itself, so a heartbeat, an
+/// upload and the live stream carry that session and not the name of this run.
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn the_server_sees_the_session_it_opened_and_not_the_name_of_this_run() {
+    use maekon_core::error::CoreError;
+    use maekon_core::models::event::EventBatch;
+    use mockito::Matcher::{PartialJsonString, UrlEncoded};
+
+    let mut server = mockito::Server::new_async().await;
+    server
+        .mock("POST", "/api/v1/auth/tokens")
+        .with_body(r#"{"access_token":"token","expires_in":3600}"#)
+        .create_async()
+        .await;
+    let open = server
+        .mock("POST", "/api/v1/user-context/sessions/")
+        .match_body(PartialJsonString(r#"{"client_id":"sess_run"}"#.into()))
+        .with_body(r#"{"session_id":"server-1","user_id":"u","client_id":"sess_run"}"#)
+        .create_async()
+        .await;
+    let heartbeat = server
+        .mock("POST", "/api/v1/user-context/sessions/server-1/heartbeat")
+        .create_async()
+        .await;
+    let upload = server
+        .mock("POST", "/api/v1/user-context/batches/")
+        .match_body(PartialJsonString(
+            r#"{"session_id":"server-1","client_id":"sess_run"}"#.into(),
+        ))
+        .with_body(r#"{"processed_events":0}"#)
+        .create_async()
+        .await;
+    // The stream runs until it is told to stop.
+    let stream = server
+        .mock("GET", "/api/v1/user-context/sessions/stream")
+        .match_query(UrlEncoded("session_id".into(), "server-1".into()))
+        .with_status(403)
+        .create_async()
+        .await;
+
+    let mut config = loopback_transport_config();
+    config.server.base_url = server.url();
+    let tokens = TokenManager::new_with_tls(&server.url(), &config.tls, None).expect("tokens");
+    let password = String::from_utf8(vec![b'x'; 16]).expect("password");
+    tokens.login("person", &password).await.expect("sign-in");
+    let (_, api, live, _) =
+        build_server_transports(&config, "sess_run", None, Some(Arc::new(tokens)))
+            .expect("transports");
+    let api = api.expect("api client");
+    api.send_heartbeat("sess_run").await.expect("heartbeat");
+    let batch = EventBatch {
+        session_id: "sess_run".into(),
+        events: vec![],
+        created_at: chrono::Utc::now(),
+    };
+    api.upload_batch(&batch).await.expect("upload");
+    let refused = live
+        .expect("live stream")
+        .connect("sess_run", tokio::sync::mpsc::channel(1).0)
+        .await;
+    assert!(
+        matches!(refused, Err(CoreError::Auth { .. })),
+        "{refused:?}"
+    );
+
+    for request in [open, heartbeat, upload, stream] {
+        request.assert_async().await;
+    }
+}
+
 /// #7668 regression: with `use_grpc_context=false` (the shipped default),
 /// `select_sse_client` must pick the REST `SseStreamClient`, not the
 /// gRPC-only `GrpcSseAdapter`. Proven end-to-end: log in against a stub
@@ -143,7 +214,7 @@ async fn grpc_disabled_selects_rest_sse_client_and_delivers_suggestion() {
             let _ = socket.write_all(resp.as_bytes()).await;
             let _ = socket.flush().await;
         }
-        // SSE stream (GET /user_context/sessions/stream) → one suggestion event
+        // SSE stream (GET /api/v1/user-context/sessions/stream) → one suggestion event
         if let Ok((mut socket, _)) = listener.accept().await {
             let mut buf = [0u8; 2048];
             let _ = socket.read(&mut buf).await;

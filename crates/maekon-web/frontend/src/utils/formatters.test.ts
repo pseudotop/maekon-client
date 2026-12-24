@@ -13,6 +13,7 @@ import {
   hoursFromSeconds,
   largestElapsedUnit,
   minutesFromSeconds,
+  minutesUpFromSeconds,
 } from './formatters'
 
 describe('locale-aware formatters', () => {
@@ -152,6 +153,19 @@ describe('minutesFromSeconds', () => {
     expect(minutesFromSeconds(420)).toBe(7)
     expect(minutesFromSeconds(3600)).toBe(60)
     expect(minutesFromSeconds(-60)).toBe(0)
+  })
+})
+
+describe('minutesUpFromSeconds', () => {
+  it('rounds up so a "within N minutes" promise is never short', () => {
+    expect(minutesUpFromSeconds(0)).toBe(0)
+    expect(minutesUpFromSeconds(1)).toBe(1)
+    expect(minutesUpFromSeconds(60)).toBe(1)
+    expect(minutesUpFromSeconds(60.5)).toBe(2)
+    expect(minutesUpFromSeconds(61)).toBe(2)
+    expect(minutesUpFromSeconds(300)).toBe(5)
+    expect(minutesUpFromSeconds(-60)).toBe(0)
+    expect(minutesUpFromSeconds(Number.NaN)).toBe(0)
   })
 })
 

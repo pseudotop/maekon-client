@@ -4,7 +4,7 @@
 
 #[cfg(feature = "fastembed-local")]
 pub mod fastembed_impl {
-    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -14,13 +14,28 @@ pub mod fastembed_impl {
 
     use crate::error::EmbeddingError;
 
+    /// Canonical model identifiers indexed by `LocalEmbeddingProvider::model_id_idx`
+    /// so `EmbeddingProvider::model_id(&self) -> &str` remains lock-free across
+    /// runtime `reload_with_model` transitions (#9853).
+    const CANONICAL_MODEL_IDS: [&str; 8] = [
+        "all-MiniLM-L6-v2-Q",
+        "all-MiniLM-L12-v2-Q",
+        "bge-small-en-v1.5-Q",
+        "bge-base-en-v1.5-Q",
+        "all-MiniLM-L6-v2",
+        "all-MiniLM-L12-v2",
+        "bge-small-en-v1.5",
+        "bge-base-en-v1.5",
+    ];
+
     /// Local embedding provider backed by fastembed-rs (ONNX Runtime).
     ///
     /// Thread-safe (`Send + Sync`) — the inner `TextEmbedding` is wrapped
     /// in `Arc<Mutex>` and accessed only through `spawn_blocking`.
     ///
-    /// Supports hot-reloading via `reload()` — re-initialises the ONNX model
-    /// in-place and bumps `model_version` so callers can detect the change.
+    /// Supports hot-reloading via `reload()` and `reload_with_model()` —
+    /// drops any resident ONNX weights in-place and bumps `model_version` so
+    /// callers can detect the change.
     ///
     /// #6441 F18: the ONNX model is **lazily loaded** — `new()` only resolves the
     /// model metadata; the heavyweight `TextEmbedding` is built on the first
@@ -30,7 +45,7 @@ pub mod fastembed_impl {
         /// `None` until the first `embed`; reset to `None` by `reload()` and
         /// `evict_model_if_idle()` so the next `embed` lazily reloads.
         model: Arc<Mutex<Option<fastembed::TextEmbedding>>>,
-        model_id: String,
+        model_id_idx: AtomicUsize,
         model_name_raw: Mutex<Option<String>>,
         dimensions: usize,
         model_version: AtomicU64,
@@ -43,17 +58,17 @@ pub mod fastembed_impl {
         ///
         /// `model_name` is an `EmbeddingModel` variant name such as
         /// `"AllMiniLML6V2"`. If omitted or unrecognised the default model
-        /// (`AllMiniLML6V2`, 384-dim) is used.
+        /// (`AllMiniLML6V2Q`, 384-dim) is used.
         pub fn new(model_name: Option<&str>) -> Result<Self, EmbeddingError> {
             // #6441 F18: resolve + validate the model metadata now, but do NOT
             // load the ONNX model — defer to the first embed (lazy). resolve_model
             // is infallible (it falls back to the default for unknown names), so
             // new() no longer downloads/loads weights or blocks startup.
-            let (_model_enum, id, dims) = resolve_model(model_name);
+            let (_model_enum, id_idx, dims) = resolve_model_entry(model_name);
 
             Ok(Self {
                 model: Arc::new(Mutex::new(None)),
-                model_id: id,
+                model_id_idx: AtomicUsize::new(id_idx),
                 model_name_raw: Mutex::new(model_name.map(String::from)),
                 dimensions: dims,
                 model_version: AtomicU64::new(1),
@@ -130,6 +145,35 @@ pub mod fastembed_impl {
                 "Embedding model marked for lazy reload"
             );
             Ok(new_version)
+        }
+
+        /// Switch the configured local model name and mark the resident ONNX
+        /// weights for lazy reload on next `embed` (#9853).
+        ///
+        /// Rejects cross-dimension switches (for example 384-dim MiniLM to
+        /// 768-dim BGE-Base) with `CoreError::Config` (`config.invalid`)
+        /// without mutating the active model state, because vector store tables
+        /// and fallback providers are sized once at startup.
+        pub fn reload_with_model(&self, model_name: Option<&str>) -> Result<u64, EmbeddingError> {
+            let (_model_enum, next_idx, next_dims) = resolve_model_entry(model_name);
+            if next_dims != self.dimensions {
+                return Err(EmbeddingError::Core(CoreError::Config {
+                    code: maekon_core::error_codes::ConfigCode::Invalid,
+                    message: format!(
+                        "cannot hot-reload local embedding model from {}d to {}d ({}); restart required",
+                        self.dimensions, next_dims, CANONICAL_MODEL_IDS[next_idx]
+                    ),
+                }));
+            }
+
+            {
+                let mut name_guard = self.model_name_raw.lock().map_err(|e| {
+                    EmbeddingError::Internal(format!("model_name lock poisoned: {e}"))
+                })?;
+                *name_guard = model_name.map(String::from);
+            }
+            self.model_id_idx.store(next_idx, Ordering::Release);
+            self.reload()
         }
 
         /// Drop the resident model if it has not been used within `idle_after`,
@@ -274,7 +318,7 @@ pub mod fastembed_impl {
         }
 
         fn model_id(&self) -> &str {
-            &self.model_id
+            CANONICAL_MODEL_IDS[self.model_id_idx.load(Ordering::Acquire)]
         }
 
         /// #6441 F18: delegate to the inherent `evict_model_if_idle` (named
@@ -292,6 +336,49 @@ pub mod fastembed_impl {
         fn reload(&self) -> Result<u64, CoreError> {
             self.reload().map_err(CoreError::from)
         }
+
+        fn reload_with_model(&self, model_name: Option<&str>) -> Result<u64, CoreError> {
+            self.reload_with_model(model_name).map_err(CoreError::from)
+        }
+    }
+
+    /// Resolve a model name to `(fastembed::EmbeddingModel, CANONICAL_MODEL_IDS index, dimensions)`.
+    fn resolve_model_entry(name: Option<&str>) -> (fastembed::EmbeddingModel, usize, usize) {
+        match name {
+            // Quantized variants (INT8 ONNX — ~3x faster, ~1% accuracy loss)
+            Some("AllMiniLML6V2Q") | Some("all-MiniLM-L6-v2-Q") | None => {
+                (fastembed::EmbeddingModel::AllMiniLML6V2Q, 0, 384)
+            }
+            Some("AllMiniLML12V2Q") | Some("all-MiniLM-L12-v2-Q") => {
+                (fastembed::EmbeddingModel::AllMiniLML12V2Q, 1, 384)
+            }
+            Some("BGESmallENV15Q") | Some("bge-small-en-v1.5-Q") => {
+                (fastembed::EmbeddingModel::BGESmallENV15Q, 2, 384)
+            }
+            Some("BGEBaseENV15Q") | Some("bge-base-en-v1.5-Q") => {
+                (fastembed::EmbeddingModel::BGEBaseENV15Q, 3, 768)
+            }
+            // Full-precision variants (FP32 ONNX — higher accuracy, slower)
+            Some("AllMiniLML6V2") | Some("all-MiniLM-L6-v2") => {
+                (fastembed::EmbeddingModel::AllMiniLML6V2, 4, 384)
+            }
+            Some("AllMiniLML12V2") | Some("all-MiniLM-L12-v2") => {
+                (fastembed::EmbeddingModel::AllMiniLML12V2, 5, 384)
+            }
+            Some("BGESmallENV15") | Some("bge-small-en-v1.5") => {
+                (fastembed::EmbeddingModel::BGESmallENV15, 6, 384)
+            }
+            Some("BGEBaseENV15") | Some("bge-base-en-v1.5") => {
+                (fastembed::EmbeddingModel::BGEBaseENV15, 7, 768)
+            }
+            Some(other) => {
+                tracing::warn!(
+                    model = other,
+                    "Unknown embedding model, falling back to AllMiniLML6V2Q"
+                );
+                (fastembed::EmbeddingModel::AllMiniLML6V2Q, 0, 384)
+            }
+        }
     }
 
     /// Resolve a human-readable model name to fastembed enum + metadata.
@@ -302,61 +389,8 @@ pub mod fastembed_impl {
     /// Users who need maximum accuracy can override `local_model` in config to
     /// `"AllMiniLML6V2"` (or any other supported variant) to switch back.
     pub fn resolve_model(name: Option<&str>) -> (fastembed::EmbeddingModel, String, usize) {
-        match name {
-            // Quantized variants (INT8 ONNX — ~3x faster, ~1% accuracy loss)
-            Some("AllMiniLML6V2Q") | Some("all-MiniLM-L6-v2-Q") | None => (
-                fastembed::EmbeddingModel::AllMiniLML6V2Q,
-                "all-MiniLM-L6-v2-Q".to_owned(),
-                384,
-            ),
-            Some("AllMiniLML12V2Q") | Some("all-MiniLM-L12-v2-Q") => (
-                fastembed::EmbeddingModel::AllMiniLML12V2Q,
-                "all-MiniLM-L12-v2-Q".to_owned(),
-                384,
-            ),
-            Some("BGESmallENV15Q") | Some("bge-small-en-v1.5-Q") => (
-                fastembed::EmbeddingModel::BGESmallENV15Q,
-                "bge-small-en-v1.5-Q".to_owned(),
-                384,
-            ),
-            Some("BGEBaseENV15Q") | Some("bge-base-en-v1.5-Q") => (
-                fastembed::EmbeddingModel::BGEBaseENV15Q,
-                "bge-base-en-v1.5-Q".to_owned(),
-                768,
-            ),
-            // Full-precision variants (FP32 ONNX — higher accuracy, slower)
-            Some("AllMiniLML6V2") | Some("all-MiniLM-L6-v2") => (
-                fastembed::EmbeddingModel::AllMiniLML6V2,
-                "all-MiniLM-L6-v2".to_owned(),
-                384,
-            ),
-            Some("AllMiniLML12V2") | Some("all-MiniLM-L12-v2") => (
-                fastembed::EmbeddingModel::AllMiniLML12V2,
-                "all-MiniLM-L12-v2".to_owned(),
-                384,
-            ),
-            Some("BGESmallENV15") | Some("bge-small-en-v1.5") => (
-                fastembed::EmbeddingModel::BGESmallENV15,
-                "bge-small-en-v1.5".to_owned(),
-                384,
-            ),
-            Some("BGEBaseENV15") | Some("bge-base-en-v1.5") => (
-                fastembed::EmbeddingModel::BGEBaseENV15,
-                "bge-base-en-v1.5".to_owned(),
-                768,
-            ),
-            Some(other) => {
-                tracing::warn!(
-                    model = other,
-                    "Unknown embedding model, falling back to AllMiniLML6V2Q"
-                );
-                (
-                    fastembed::EmbeddingModel::AllMiniLML6V2Q,
-                    "all-MiniLM-L6-v2-Q".to_owned(),
-                    384,
-                )
-            }
-        }
+        let (model_enum, idx, dims) = resolve_model_entry(name);
+        (model_enum, CANONICAL_MODEL_IDS[idx].to_owned(), dims)
     }
 
     #[cfg(test)]
@@ -370,10 +404,10 @@ pub mod fastembed_impl {
 
         #[test]
         fn new_is_lazy_and_evict_is_noop_before_first_embed() {
-            let p = LocalEmbeddingProvider::new(Some("AllMiniLML6V2Q")).expect("new must succeed");
+            let p = LocalEmbeddingProvider::new(Some("AllMiniLML12V2Q")).expect("new must succeed");
             // Metadata is resolved without loading the ONNX model.
             assert_eq!(p.dimensions(), 384);
-            assert_eq!(p.model_id(), "all-MiniLM-L6-v2-Q");
+            assert_eq!(p.model_id(), "all-MiniLM-L12-v2-Q");
             // No model resident yet → nothing to evict even at a zero threshold.
             assert!(
                 !p.evict_model_if_idle(Duration::ZERO),
@@ -389,6 +423,159 @@ pub mod fastembed_impl {
             assert_eq!(p.model_version(), 2);
             // Reload drops any resident model; with none loaded, evict stays a no-op.
             assert!(!p.evict_model_if_idle(Duration::ZERO));
+        }
+
+        #[test]
+        fn resolve_model_maps_all_supported_aliases_and_fallback() {
+            let cases: &[(Option<&str>, fastembed::EmbeddingModel, &str, usize)] = &[
+                (
+                    None,
+                    fastembed::EmbeddingModel::AllMiniLML6V2Q,
+                    "all-MiniLM-L6-v2-Q",
+                    384,
+                ),
+                (
+                    Some("AllMiniLML6V2Q"),
+                    fastembed::EmbeddingModel::AllMiniLML6V2Q,
+                    "all-MiniLM-L6-v2-Q",
+                    384,
+                ),
+                (
+                    Some("all-MiniLM-L6-v2-Q"),
+                    fastembed::EmbeddingModel::AllMiniLML6V2Q,
+                    "all-MiniLM-L6-v2-Q",
+                    384,
+                ),
+                (
+                    Some("AllMiniLML12V2Q"),
+                    fastembed::EmbeddingModel::AllMiniLML12V2Q,
+                    "all-MiniLM-L12-v2-Q",
+                    384,
+                ),
+                (
+                    Some("all-MiniLM-L12-v2-Q"),
+                    fastembed::EmbeddingModel::AllMiniLML12V2Q,
+                    "all-MiniLM-L12-v2-Q",
+                    384,
+                ),
+                (
+                    Some("BGESmallENV15Q"),
+                    fastembed::EmbeddingModel::BGESmallENV15Q,
+                    "bge-small-en-v1.5-Q",
+                    384,
+                ),
+                (
+                    Some("bge-small-en-v1.5-Q"),
+                    fastembed::EmbeddingModel::BGESmallENV15Q,
+                    "bge-small-en-v1.5-Q",
+                    384,
+                ),
+                (
+                    Some("BGEBaseENV15Q"),
+                    fastembed::EmbeddingModel::BGEBaseENV15Q,
+                    "bge-base-en-v1.5-Q",
+                    768,
+                ),
+                (
+                    Some("bge-base-en-v1.5-Q"),
+                    fastembed::EmbeddingModel::BGEBaseENV15Q,
+                    "bge-base-en-v1.5-Q",
+                    768,
+                ),
+                (
+                    Some("AllMiniLML6V2"),
+                    fastembed::EmbeddingModel::AllMiniLML6V2,
+                    "all-MiniLM-L6-v2",
+                    384,
+                ),
+                (
+                    Some("all-MiniLM-L6-v2"),
+                    fastembed::EmbeddingModel::AllMiniLML6V2,
+                    "all-MiniLM-L6-v2",
+                    384,
+                ),
+                (
+                    Some("AllMiniLML12V2"),
+                    fastembed::EmbeddingModel::AllMiniLML12V2,
+                    "all-MiniLM-L12-v2",
+                    384,
+                ),
+                (
+                    Some("all-MiniLM-L12-v2"),
+                    fastembed::EmbeddingModel::AllMiniLML12V2,
+                    "all-MiniLM-L12-v2",
+                    384,
+                ),
+                (
+                    Some("BGESmallENV15"),
+                    fastembed::EmbeddingModel::BGESmallENV15,
+                    "bge-small-en-v1.5",
+                    384,
+                ),
+                (
+                    Some("bge-small-en-v1.5"),
+                    fastembed::EmbeddingModel::BGESmallENV15,
+                    "bge-small-en-v1.5",
+                    384,
+                ),
+                (
+                    Some("BGEBaseENV15"),
+                    fastembed::EmbeddingModel::BGEBaseENV15,
+                    "bge-base-en-v1.5",
+                    768,
+                ),
+                (
+                    Some("bge-base-en-v1.5"),
+                    fastembed::EmbeddingModel::BGEBaseENV15,
+                    "bge-base-en-v1.5",
+                    768,
+                ),
+                (
+                    Some("nonexistent-model"),
+                    fastembed::EmbeddingModel::AllMiniLML6V2Q,
+                    "all-MiniLM-L6-v2-Q",
+                    384,
+                ),
+            ];
+
+            for (input, expected_enum, expected_id, expected_dims) in cases {
+                let (actual_enum, actual_id, actual_dims) = resolve_model(*input);
+                assert_eq!(actual_enum, *expected_enum, "enum mismatch for {input:?}");
+                assert_eq!(actual_id, *expected_id, "id mismatch for {input:?}");
+                assert_eq!(actual_dims, *expected_dims, "dims mismatch for {input:?}");
+            }
+        }
+
+        #[test]
+        fn reload_with_model_switches_same_dimension_model_and_rejects_dimension_change() {
+            let p = LocalEmbeddingProvider::new(Some("AllMiniLML6V2Q")).expect("new must succeed");
+            assert_eq!(p.model_id(), "all-MiniLM-L6-v2-Q");
+            assert_eq!(p.dimensions(), 384);
+            assert_eq!(p.model_version(), 1);
+
+            let reloadable: &dyn ReloadableModel = &p;
+            let v2 = reloadable
+                .reload_with_model(Some("AllMiniLML12V2Q"))
+                .expect("same-dimension model switch must succeed");
+            assert_eq!(v2, 2);
+            assert_eq!(reloadable.model_version(), 2);
+            assert_eq!(p.model_id(), "all-MiniLM-L12-v2-Q");
+            assert_eq!(
+                p.model_name_raw_snapshot().expect("snapshot must succeed"),
+                Some("AllMiniLML12V2Q".to_owned())
+            );
+
+            // Cross-dimension switch (384 -> 768) must fail closed without mutating state.
+            let err = reloadable
+                .reload_with_model(Some("BGEBaseENV15Q"))
+                .expect_err("384 -> 768 hot-reload must be rejected");
+            assert_eq!(err.code(), "config.invalid");
+            assert_eq!(reloadable.model_version(), 2);
+            assert_eq!(p.model_id(), "all-MiniLM-L12-v2-Q");
+            assert_eq!(
+                p.model_name_raw_snapshot().expect("snapshot must succeed"),
+                Some("AllMiniLML12V2Q".to_owned())
+            );
         }
     }
 }

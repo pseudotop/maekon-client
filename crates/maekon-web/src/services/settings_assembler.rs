@@ -114,6 +114,8 @@ pub(crate) fn config_to_settings(
             daily_token_budget: Some(config.ai_session.daily_token_budget),
             max_output_tokens: config.ai_session.max_output_tokens,
             thinking: config.ai_session.thinking.clone(),
+            acp_mode: config.ai_session.acp_mode.clone(),
+            acp_thought_level: config.ai_session.acp_thought_level.clone(),
         },
         suggestion: SuggestionSettings {
             enabled: config.suggestions.enabled,

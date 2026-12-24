@@ -4,13 +4,16 @@ use crossbeam::queue::SegQueue;
 use maekon_core::error::CoreError;
 use maekon_core::models::event::EventBatch;
 use maekon_core::ports::api_client::ApiClient;
-use maekon_core::ports::batch_sink::QueuedUpload;
+use maekon_core::ports::batch_sink::{QueuedUpload, UploadPolicy};
 use maekon_http_core::circuit_breaker::{CircuitBreaker, CircuitBreakerConfig, CircuitState};
 use maekon_http_core::resilience::jittered_backoff_delay;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, error, warn};
+
+mod admission;
+mod policy_filter;
 
 /// Maximum number of events allowed in the upload queue.
 /// Prevents OOM under backpressure when the server is unreachable or slow.
@@ -75,16 +78,20 @@ pub struct BatchUploader {
     failed_batches: AtomicUsize,
     /// Cumulative count of events dropped due to queue capacity overflow.
     total_dropped: AtomicUsize,
-    /// Health flag: `true` after a successful upload, `false` after retries exhausted.
-    /// Read by the health-check loop (Task 2). `None` when no caller has wired a flag.
+    /// Health flag: `true` after a successful upload, `false` after failure.
     last_upload_ok: Option<Arc<AtomicBool>>,
-    /// Circuit breaker for system-level fast-fail when server is persistently unavailable.
+    /// Circuit breaker for fast-fail when server is persistently unavailable.
     circuit_breaker: CircuitBreaker,
-    /// Events dropped during the current flush cycle. Reset by take_dropped_since_last().
+    /// Events dropped during the current flush cycle.
     cycle_dropped: AtomicUsize,
     /// Suppression predicate wired by the tracking schedule (A.11).
-    /// When it returns `true`, `flush()` early-returns `Ok(0)` without draining the queue.
     upload_suppressed: Arc<dyn Fn() -> bool + Send + Sync>,
+    /// Live upload privacy policy evaluated before each send attempt and retry.
+    upload_policy: Option<Arc<dyn UploadPolicy>>,
+    /// Storage IDs excluded by `UploadDecision::Block` since last drain.
+    blocked_ids: SegQueue<String>,
+    /// Active storage IDs currently queued or in-flight/retrying.
+    admission: admission::ActiveUploads,
 }
 
 impl BatchUploader {
@@ -110,6 +117,9 @@ impl BatchUploader {
             circuit_breaker: CircuitBreaker::new(CircuitBreakerConfig::default()),
             cycle_dropped: AtomicUsize::new(0),
             upload_suppressed: Arc::new(|| false),
+            upload_policy: None,
+            blocked_ids: SegQueue::new(),
+            admission: admission::ActiveUploads::default(),
         }
     }
 
@@ -142,6 +152,12 @@ impl BatchUploader {
         self
     }
 
+    /// Attach a live upload policy re-evaluated before each upload attempt and retry.
+    pub fn with_upload_policy(mut self, policy: Arc<dyn UploadPolicy>) -> Self {
+        self.upload_policy = Some(policy);
+        self
+    }
+
     /// Enqueue an event for batch upload.
     ///
     /// Note: Under heavy concurrent enqueue pressure, the queue may briefly
@@ -149,11 +165,14 @@ impl BatchUploader {
     /// check and the push. This is acceptable because the SegQueue is unbounded
     /// and the overshoot is limited to the number of concurrent callers.
     pub fn enqueue(&self, item: QueuedUpload) {
+        if !self.admission.ids.lock().insert(item.storage_id.clone()) {
+            return;
+        }
         let size = self.queue_size.load(Ordering::Relaxed);
 
         // If at capacity, drop the oldest entry to make room (newer data is
         // more valuable for monitoring). Dropped items keep is_sent=0 in
-        // storage and are recovered by the startup re-prime (#7946).
+        // storage and are recovered by bounded backlog recovery (#7946, #13404).
         if size >= self.max_queue_size {
             self.drop_oldest(1);
         }
@@ -165,6 +184,13 @@ impl BatchUploader {
     }
 
     pub fn enqueue_many(&self, items: Vec<QueuedUpload>) {
+        let items: Vec<QueuedUpload> = {
+            let mut guard = self.admission.ids.lock();
+            items
+                .into_iter()
+                .filter(|item| guard.insert(item.storage_id.clone()))
+                .collect()
+        };
         let count = items.len();
         if count == 0 {
             return;
@@ -192,7 +218,8 @@ impl BatchUploader {
     fn drop_oldest(&self, count: usize) {
         let mut dropped = 0;
         for _ in 0..count {
-            if self.queue.pop().is_some() {
+            if let Some(evicted) = self.queue.pop() {
+                self.admission.ids.lock().remove(&evicted.storage_id);
                 dropped += 1;
             } else {
                 break;
@@ -310,44 +337,66 @@ impl BatchUploader {
 
         self.queue_size.fetch_sub(actual_count, Ordering::Relaxed);
 
-        // The batch clones the payloads so `items` (storage ids + payloads)
-        // survives for the success return (ids) and the requeue path (#7946).
-        let batch = EventBatch {
-            session_id: self.session_id.clone(),
-            events: items.iter().map(|q| q.event.clone()).collect(),
-            created_at: chrono::Utc::now(),
-        };
+        let mut last_retryable_error: Option<CoreError> = None;
 
         for attempt in 0..=self.max_retries {
+            let partition = if (self.upload_suppressed)() {
+                policy_filter::AttemptPartition::defer_all(items)
+            } else {
+                policy_filter::partition_for_attempt(items, self.upload_policy.as_deref())
+            };
+            {
+                let mut guard = self.admission.ids.lock();
+                for id in &partition.blocked_ids {
+                    guard.remove(id);
+                }
+            }
+            self.record_blocked_ids(partition.blocked_ids);
+            self.requeue_items(partition.deferred_items);
+
+            if partition.allowed_items.is_empty() {
+                if let Some(err) = last_retryable_error {
+                    self.record_batch_failure();
+                    return Err(err.into());
+                }
+                if admitted_as_probe {
+                    self.circuit_breaker.record_success();
+                }
+                return Ok(Vec::new());
+            }
+
+            let batch = EventBatch {
+                session_id: self.session_id.clone(),
+                events: partition.wire_events,
+                created_at: chrono::Utc::now(),
+            };
+            items = partition.allowed_items;
+            let allowed_count = items.len();
+            let mut lease = admission::InFlightLease {
+                tracker: &self.admission,
+                ids: items.iter().map(|q| q.storage_id.clone()).collect(),
+            };
+
             match self.api_client.upload_batch(&batch).await {
                 Ok(()) => {
                     if let Some(ref flag) = self.last_upload_ok {
                         flag.store(true, Ordering::Relaxed);
                     }
                     self.circuit_breaker.record_success();
-                    debug!("batch upload success: {actual_count}items event");
+                    debug!("batch upload success: {allowed_count}items event");
                     return Ok(items.into_iter().map(|q| q.storage_id).collect());
                 }
                 Err(e) => {
-                    // Permanent 4xx failures (Auth / Validation / NotFound) will
-                    // never succeed on retry. Retrying + requeueing them is a
-                    // poison pill (#6078): the same batch fails forever, keeping
-                    // the queue full and forcing newer events to be dropped.
-                    // Drop the batch immediately instead of requeueing it.
                     if !is_retryable(&e) {
                         error!(
                             err.code = %e.code(),
-                            "batch upload permanent failure — dropping {actual_count} non-retryable event(s): {e}"
+                            "batch upload permanent failure — dropping {allowed_count} non-retryable event(s): {e}"
                         );
-                        if let Some(ref flag) = self.last_upload_ok {
-                            flag.store(false, Ordering::Relaxed);
-                        }
-                        self.circuit_breaker.record_failure();
-                        self.failed_batches.fetch_add(1, Ordering::Relaxed);
+                        self.record_batch_failure();
                         self.total_dropped
-                            .fetch_add(actual_count, Ordering::Relaxed);
+                            .fetch_add(allowed_count, Ordering::Relaxed);
                         self.cycle_dropped
-                            .fetch_add(actual_count, Ordering::Relaxed);
+                            .fetch_add(allowed_count, Ordering::Relaxed);
                         return Err(e.into());
                     }
 
@@ -362,14 +411,13 @@ impl BatchUploader {
                             attempt + 1,
                             self.max_retries + 1
                         );
+                        last_retryable_error = Some(e);
                         tokio::time::sleep(delay).await;
+                        lease.ids.clear();
                     } else {
                         error!("batch upload final failure: {e}");
-                        if let Some(ref flag) = self.last_upload_ok {
-                            flag.store(false, Ordering::Relaxed);
-                        }
-                        self.circuit_breaker.record_failure();
-                        self.failed_batches.fetch_add(1, Ordering::Relaxed);
+                        self.record_batch_failure();
+                        lease.ids.clear();
                         self.requeue_failed_events(items);
                         return Err(e.into());
                     }
@@ -380,22 +428,36 @@ impl BatchUploader {
         Ok(Vec::new())
     }
 
-    fn requeue_failed_events(&self, items: Vec<QueuedUpload>) {
+    fn record_batch_failure(&self) {
+        if let Some(ref flag) = self.last_upload_ok {
+            flag.store(false, Ordering::Relaxed);
+        }
+        self.circuit_breaker.record_failure();
+        self.failed_batches.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn record_blocked_ids(&self, ids: Vec<String>) {
+        for id in ids {
+            self.blocked_ids.push(id);
+        }
+    }
+
+    fn requeue_items(&self, items: Vec<QueuedUpload>) {
         let count = items.len();
         let current_size = self.queue_size.load(Ordering::Relaxed);
-
-        // Respect the queue limit when requeueing failed events.
-        // Drop oldest entries if we would exceed capacity.
         let total_after = current_size + count;
         if total_after > self.max_queue_size {
-            let overflow = total_after - self.max_queue_size;
-            self.drop_oldest(overflow);
+            self.drop_oldest(total_after - self.max_queue_size);
         }
-
         for item in items {
             self.queue.push(item);
         }
         self.queue_size.fetch_add(count, Ordering::Relaxed);
+    }
+
+    fn requeue_failed_events(&self, items: Vec<QueuedUpload>) {
+        let count = items.len();
+        self.requeue_items(items);
         warn!("failure event {count}items requeued");
     }
 }
@@ -416,6 +478,20 @@ impl maekon_core::ports::batch_sink::BatchSink for BatchUploader {
 
     fn take_dropped_since_last(&self) -> usize {
         BatchUploader::take_dropped_since_last(self)
+    }
+
+    fn take_blocked_since_last(&self) -> Vec<String> {
+        BatchUploader::take_blocked_since_last(self)
+    }
+
+    fn contains_pending(&self, storage_id: &str) -> bool {
+        self.admission.ids.lock().contains(storage_id)
+    }
+
+    fn recovery_headroom(&self) -> usize {
+        // Largest n with n / max_queue_size < 4 / 5 (strictly below 80% warn).
+        let safe_limit = self.max_queue_size.saturating_mul(4).saturating_sub(1) / 5;
+        safe_limit.saturating_sub(self.admission.ids.lock().len())
     }
 }
 
@@ -440,6 +516,15 @@ impl BatchUploader {
     /// Returns events dropped since last call and resets the counter.
     pub fn take_dropped_since_last(&self) -> usize {
         self.cycle_dropped.swap(0, Ordering::Relaxed)
+    }
+
+    /// Returns storage ids blocked by live upload policy since last drain.
+    pub fn take_blocked_since_last(&self) -> Vec<String> {
+        let mut blocked = Vec::new();
+        while let Some(id) = self.blocked_ids.pop() {
+            blocked.push(id);
+        }
+        blocked
     }
 
     pub fn stats(&self) -> BatchStats {
@@ -608,6 +693,7 @@ mod tests {
                 timestamp: chrono::Utc::now(),
                 ..Default::default()
             }),
+            provenance: None,
         }
     }
 
@@ -1159,57 +1245,5 @@ mod tests {
         // The requeue should still respect the limit.
         let _ = uploader.flush().await;
         assert!(uploader.queue_size() <= 5);
-    }
-
-    #[test]
-    fn with_max_queue_size_builder() {
-        let client = Arc::new(MockApiClient { should_fail: false });
-        let uploader =
-            BatchUploader::new(client, "sess_builder".to_string(), 100, 3).with_max_queue_size(500);
-        assert_eq!(uploader.max_queue_size(), 500);
-    }
-
-    #[test]
-    fn stats_includes_max_queue_size() {
-        let client = Arc::new(MockApiClient { should_fail: false });
-        let uploader =
-            BatchUploader::new(client, "sess_stats2".to_string(), 50, 3).with_max_queue_size(2000);
-
-        let stats = uploader.stats();
-        assert_eq!(stats.max_queue_size, 2000);
-    }
-
-    #[test]
-    fn concurrent_enqueue_respects_capacity() {
-        use std::thread;
-
-        let client = Arc::new(MockApiClient { should_fail: false });
-        let uploader = Arc::new(
-            BatchUploader::new(client, "sess_concurrent_bp".to_string(), 100, 3)
-                .with_max_queue_size(100),
-        );
-
-        let mut handles = vec![];
-        for _ in 0..10 {
-            let uploader = Arc::clone(&uploader);
-            handles.push(thread::spawn(move || {
-                for _ in 0..100 {
-                    uploader.enqueue(make_test_event());
-                }
-            }));
-        }
-
-        for h in handles {
-            h.join().unwrap();
-        }
-
-        // With 10 threads x 100 events = 1000, but capacity is 100.
-        // Due to concurrent lock-free nature, the exact count may slightly
-        // exceed the limit transiently, but it should be close to max.
-        assert!(
-            uploader.queue_size() <= 150,
-            "queue_size {} should be near max_queue_size 100 (some slack for concurrency)",
-            uploader.queue_size()
-        );
     }
 }

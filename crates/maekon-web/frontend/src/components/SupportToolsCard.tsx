@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type DiagnosticsBundleResponse, fetchSupportDiagnostics } from '../api/client'
+import { isStandaloneModeEnabled } from '../api/standalone'
 import { addErrorToast, addToast } from '../hooks/useToast'
 import { type ErrorDisplay, useErrorDisplay } from '../i18n/errorDisplay'
 import { IS_TAURI } from '../utils/platform'
@@ -56,17 +57,52 @@ async function invokeDesktop<T>(cmd: string, args?: Record<string, unknown>): Pr
   return invoke<T>(cmd, args)
 }
 
+function ManagedAiNotice({ blocked }: { blocked: unknown }) {
+  const { t: translate } = useTranslation('managedAi')
+  if (!Array.isArray(blocked)) return null
+
+  // Only known surface identifiers may turn into copy, even with a newer
+  // desktop backend. Never render arbitrary IPC values as text or keys.
+  const surfaces = (['ocr', 'llm', 'stt', 'embedding'] as const).filter((surface) => blocked.includes(surface))
+  if (surfaces.length === 0) return null
+
+  return (
+    <Alert variant="warning" data-testid="managed-ai-host-policy" className="mt-3">
+      <p>{translate('blocked')}</p>
+      <p className="mt-1 text-content-strong">{surfaces.map((surface) => translate(surface)).join(' · ')}</p>
+    </Alert>
+  )
+}
+
 export function SupportToolsCard() {
   const { t } = useTranslation()
   const describeError = useErrorDisplay()
   const [open, setOpen] = useState(false)
   const [wizardOpen, setWizardOpen] = useState(false)
   const [loading, setLoading] = useState(false)
+  const [blocked, setBlocked] = useState<unknown>()
   const [diagnostics, setDiagnostics] = useState<DiagnosticsBundleResponse | null>(null)
   const [runtimeLogs, setRuntimeLogs] = useState<RuntimeLogSnapshot | null>(null)
   const [supportError, setSupportError] = useState<ErrorDisplay | null>(null)
   const [logsError, setLogsError] = useState<ErrorDisplay | null>(null)
   const [developerDetails, setDeveloperDetails] = useState(readDeveloperDetailsPreference)
+
+  // General and Support must never initiate provider probes. Refresh the
+  // passive policy result on mount and after a diagnostics refresh.
+  useEffect(() => {
+    if (loading || !IS_TAURI || isStandaloneModeEnabled()) return
+    let active = true
+    void invokeDesktop<{ managed_ai_blocked?: unknown } | null>('get_feature_capabilities', { managedAiOnly: true })
+      .then((snapshot) => {
+        if (active) setBlocked(snapshot?.managed_ai_blocked)
+      })
+      .catch(() => {
+        if (active) setBlocked(undefined)
+      })
+    return () => {
+      active = false
+    }
+  }, [loading])
 
   const loadSupportData = useCallback(
     async (includeLogs = developerDetails) => {
@@ -174,6 +210,7 @@ export function SupportToolsCard() {
             </Button>
           </div>
         </div>
+        <ManagedAiNotice blocked={blocked} />
       </Card>
 
       <BugReportWizard open={wizardOpen} onClose={() => setWizardOpen(false)} />
@@ -183,6 +220,7 @@ export function SupportToolsCard() {
           <DialogTitle>{t('settings.supportDialogTitle')}</DialogTitle>
           <DialogBody className="max-h-[70vh] space-y-4 overflow-y-auto">
             <p className="text-content-secondary text-sm">{t('settings.supportDialogDesc')}</p>
+            <ManagedAiNotice blocked={blocked} />
 
             <div className="flex flex-wrap gap-2">
               <Button

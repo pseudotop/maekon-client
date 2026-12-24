@@ -21,31 +21,29 @@
 use async_trait::async_trait;
 use maekon_core::error::CoreError;
 use maekon_core::ports::ocr_provider::{OcrProvider, OcrResult};
+use windows::Graphics::Imaging::SoftwareBitmap;
+use windows::Media::Ocr::{OcrEngine, OcrResult as WinRtResult};
 
 /// Windows WinRT native OCR provider.
+#[derive(Clone)]
 pub(crate) struct WindowsNativeOcr;
 
 impl WindowsNativeOcr {
-    /// Synchronous OCR via WinRT. Called from `spawn_blocking`.
-    fn recognize_text_blocking(
-        image_data: &[u8],
-        image_format: &str,
-    ) -> Result<Vec<OcrResult>, CoreError> {
-        // 1. Create OcrEngine from user profile languages
-        let engine =
-            windows::Media::Ocr::OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| {
-                CoreError::OcrError {
-                    code: maekon_core::error_codes::ProviderCode::OcrFailed,
-                    message: format!("OcrEngine creation failed: {e}"),
-                }
-            })?;
+    pub(super) fn new(_languages: &[String]) -> Self {
+        // Windows uses the language packs from the user's profile.
+        Self
+    }
 
-        // 2. Decode image bytes to SoftwareBitmap
-        let bitmap = Self::decode_to_software_bitmap(image_data, image_format)?;
+    fn engine() -> Result<OcrEngine, CoreError> {
+        OcrEngine::TryCreateFromUserProfileLanguages().map_err(|e| CoreError::OcrError {
+            code: maekon_core::error_codes::ProviderCode::OcrFailed,
+            message: format!("OcrEngine creation failed: {e}"),
+        })
+    }
 
-        // 3. Run OCR
-        let ocr_result = engine
-            .RecognizeAsync(&bitmap)
+    fn recognize(engine: &OcrEngine, bitmap: &SoftwareBitmap) -> Result<WinRtResult, CoreError> {
+        engine
+            .RecognizeAsync(bitmap)
             .map_err(|e| CoreError::OcrError {
                 code: maekon_core::error_codes::ProviderCode::OcrFailed,
                 message: format!("RecognizeAsync failed: {e}"),
@@ -54,9 +52,39 @@ impl WindowsNativeOcr {
             .map_err(|e| CoreError::OcrError {
                 code: maekon_core::error_codes::ProviderCode::OcrFailed,
                 message: format!("RecognizeAsync get failed: {e}"),
-            })?;
+            })
+    }
 
-        // 4. Extract results — iterate lines → words with bounding rectangles
+    /// Context has no coordinate contract. Keep WinRT's original line order
+    /// and spaces, and recheck the permit after all image preparation (#14552).
+    #[cfg(not(feature = "ocr"))]
+    pub(crate) fn context_text(
+        &self,
+        frame: image::DynamicImage,
+        authorize: impl FnOnce() -> Result<(), CoreError>,
+    ) -> Result<String, CoreError> {
+        let engine = Self::engine()?;
+        let limit = OcrEngine::MaxImageDimension().map_err(context_error)?;
+        let (width, height, pixels) = context_pixels(frame, limit)?;
+        let bitmap = Self::rgba_bitmap(width, height, pixels)?;
+        authorize()?;
+        let result = Self::recognize(&engine, &bitmap)?;
+        let lines = result.Lines().map_err(context_error)?;
+        let mut text = Vec::new();
+        for line in &lines {
+            text.push(line.Text().map_err(context_error)?.to_string_lossy());
+        }
+        Ok(text.join("\n"))
+    }
+
+    /// Word-level GUI and redaction consumers need original pixel coordinates.
+    fn recognize_text_blocking(
+        image_data: &[u8],
+        image_format: &str,
+    ) -> Result<Vec<OcrResult>, CoreError> {
+        let engine = Self::engine()?;
+        let bitmap = Self::decode_to_software_bitmap(image_data, image_format)?;
+        let ocr_result = Self::recognize(&engine, &bitmap)?;
         let mut results = Vec::new();
         let lines = ocr_result.Lines().map_err(|e| CoreError::OcrError {
             code: maekon_core::error_codes::ProviderCode::OcrFailed,
@@ -200,8 +228,15 @@ impl WindowsNativeOcr {
     fn webp_to_software_bitmap(
         image_data: &[u8],
     ) -> Result<windows::Graphics::Imaging::SoftwareBitmap, CoreError> {
-        let (width, height, mut pixels) = super::webp_decode::decode_to_rgba(image_data, "webp")?;
+        let (width, height, pixels) = super::webp_decode::decode_to_rgba(image_data, "webp")?;
+        Self::rgba_bitmap(width, height, pixels)
+    }
 
+    fn rgba_bitmap(
+        width: u32,
+        height: u32,
+        mut pixels: Vec<u8>,
+    ) -> Result<SoftwareBitmap, CoreError> {
         // RGBA -> BGRA in place: swap the R and B bytes of every pixel.
         // Alpha values come straight from the decoded image (not
         // premultiplied), so this pairs with `BitmapAlphaMode::Straight`
@@ -211,17 +246,17 @@ impl WindowsNativeOcr {
         let writer =
             windows::Storage::Streams::DataWriter::new().map_err(|e| CoreError::OcrError {
                 code: maekon_core::error_codes::ProviderCode::OcrFailed,
-                message: format!("DataWriter creation failed (webp): {e}"),
+                message: format!("DataWriter creation failed (BGRA): {e}"),
             })?;
         writer
             .WriteBytes(&pixels)
             .map_err(|e| CoreError::OcrError {
                 code: maekon_core::error_codes::ProviderCode::OcrFailed,
-                message: format!("WriteBytes failed (webp BGRA): {e}"),
+                message: format!("WriteBytes failed (BGRA): {e}"),
             })?;
         let buffer = writer.DetachBuffer().map_err(|e| CoreError::OcrError {
             code: maekon_core::error_codes::ProviderCode::OcrFailed,
-            message: format!("DetachBuffer failed (webp): {e}"),
+            message: format!("DetachBuffer failed (BGRA): {e}"),
         })?;
 
         windows::Graphics::Imaging::SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
@@ -233,9 +268,122 @@ impl WindowsNativeOcr {
         )
         .map_err(|e| CoreError::OcrError {
             code: maekon_core::error_codes::ProviderCode::OcrFailed,
-            message: format!("CreateCopyWithAlphaFromBuffer failed (webp): {e}"),
+            message: format!("CreateCopyWithAlphaFromBuffer failed (BGRA): {e}"),
         })
     }
+}
+
+// The WinRT word/box path must never see these transformed pixels.
+#[cfg(not(feature = "ocr"))]
+fn context_error(error: impl std::fmt::Display) -> CoreError {
+    CoreError::OcrError {
+        code: maekon_core::error_codes::ProviderCode::OcrFailed,
+        message: format!("Windows context OCR failed: {error}"),
+    }
+}
+
+/// Only double compact groups of separated, small text-like bands. The
+/// contrast test controls scaling only. Bounds retain *every* pixel that
+/// differs from the corner, including faint punctuation and isolated marks.
+#[cfg(not(feature = "ocr"))]
+fn small_text_area(image: &image::RgbaImage, limit: u32) -> Option<(u32, u32, u32, u32)> {
+    const MARGIN: u32 = 24;
+    const GRID: u32 = 16;
+    const MAX_SCALED_PIXELS: u64 = 2_100_000;
+    let (w, h) = image.dimensions();
+    if w < 7 || h < 17 {
+        return None;
+    }
+    let stride = w as usize * 4;
+    let background = &image.as_raw()[..4];
+    let blank = background.repeat(w as usize);
+    let (mut left, mut top, mut right, mut bottom) = (w, h, 0, 0);
+    let (mut band_height, mut bands) = (0, 0);
+    for (y, row) in image.as_raw().chunks_exact(stride).enumerate() {
+        if row == blank {
+            band_height = 0;
+            continue;
+        }
+        let mut pixels = row.chunks_exact(4);
+        left = left.min(pixels.clone().position(|p| p != background)? as u32);
+        right = right.max(1 + pixels.rposition(|p| p != background)? as u32);
+        top = top.min(y as u32);
+        bottom = y as u32 + 1;
+        if (right - left) * 2 > limit
+            || (bottom - top) * 2 > limit
+            || 4 * u64::from(right - left) * u64::from(bottom - top) > MAX_SCALED_PIXELS
+        {
+            return None;
+        }
+
+        // Six edges exclude solid panel borders. Reject large type, dense
+        // textures and graphics instead of upsampling the entire desktop.
+        let strokes = row
+            .chunks_exact(4)
+            .zip(row[4..].chunks_exact(4))
+            .filter(|(a, b)| {
+                a[0].abs_diff(b[0])
+                    .max(a[1].abs_diff(b[1]))
+                    .max(a[2].abs_diff(b[2]))
+                    >= 24
+            })
+            .nth(5)
+            .is_some();
+        if strokes {
+            band_height += 1;
+            if band_height == 5 {
+                bands += 1;
+            }
+            if band_height > 18 {
+                return None;
+            }
+        } else {
+            band_height = 0;
+        }
+    }
+    if bands < 3 {
+        return None;
+    }
+    // Stable padding matters for WinRT segmentation (#14552). Snap outwards
+    // so a one-pixel change in the ink need not move the entire text block.
+    let x = left.saturating_sub(MARGIN) / GRID * GRID;
+    let y = top.saturating_sub(MARGIN) / GRID * GRID;
+    let width = (right + MARGIN).next_multiple_of(GRID).min(w) - x;
+    let height = (bottom + MARGIN).next_multiple_of(GRID).min(h) - y;
+    (width * 2 <= limit
+        && height * 2 <= limit
+        && 4 * u64::from(width) * u64::from(height) <= MAX_SCALED_PIXELS)
+        .then_some((x, y, width, height))
+}
+
+#[cfg(not(feature = "ocr"))]
+fn context_pixels(
+    frame: image::DynamicImage,
+    limit: u32,
+) -> Result<(u32, u32, Vec<u8>), CoreError> {
+    use fast_image_resize::{
+        images::Image, FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
+    };
+
+    let (w, h) = (frame.width(), frame.height());
+    // Reject invalid inputs before conversion or the WinRT buffer copy.
+    if w == 0 || h == 0 || w > limit || h > limit || u64::from(w) * u64::from(h) > 16_777_216 {
+        return Err(context_error("image dimensions exceed local bounds"));
+    }
+    let rgba = frame.into_rgba8();
+    let Some((x, y, width, height)) = small_text_area(&rgba, limit) else {
+        return Ok((w, h, rgba.into_raw()));
+    };
+    let source =
+        Image::from_vec_u8(w, h, rgba.into_raw(), PixelType::U8x4).map_err(context_error)?;
+    let mut target = Image::new(width * 2, height * 2, PixelType::U8x4);
+    let options = ResizeOptions::new()
+        .crop(x.into(), y.into(), width.into(), height.into())
+        .resize_alg(ResizeAlg::Convolution(FilterType::Bilinear));
+    Resizer::new()
+        .resize(&source, &mut target, &options)
+        .map_err(context_error)?;
+    Ok((width * 2, height * 2, target.into_vec()))
 }
 
 #[async_trait]
@@ -261,5 +409,92 @@ impl OcrProvider for WindowsNativeOcr {
 
     fn is_external(&self) -> bool {
         false
+    }
+}
+
+#[cfg(all(test, not(feature = "ocr")))]
+mod context_tests {
+    use super::*;
+    use image::{DynamicImage, Rgba, RgbaImage};
+
+    fn bands(dark: bool, height: u32) -> RgbaImage {
+        let value = if dark { 24 } else { 230 };
+        let mut image = RgbaImage::from_pixel(160, 160, Rgba([value, value, value, 255]));
+        let ink = 255 - value;
+        for start in [34, 66, 98] {
+            for y in start..start + height {
+                for x in [50, 54, 58, 62] {
+                    image.put_pixel(x, y, Rgba([ink, ink, ink, 255]));
+                }
+            }
+        }
+        image
+    }
+
+    #[test]
+    fn small_bands_gain_pixels_without_losing_a_faint_outlier() {
+        for dark in [false, true] {
+            let mut image = bands(dark, 10);
+            let mut mark = *image.get_pixel(0, 0);
+            mark[2] ^= 1;
+            image.put_pixel(159, 1, mark);
+            assert_eq!(small_text_area(&image, 512), Some((16, 0, 144, 144)));
+            let (w, h, bytes) = context_pixels(DynamicImage::ImageRgba8(image), 512).unwrap();
+            assert_eq!((w, h, bytes.len()), (288, 288, 288 * 288 * 4));
+        }
+    }
+
+    #[test]
+    fn padding_is_stable_and_never_rounds_an_odd_edge_inward() {
+        let mut image = bands(false, 10);
+        let ink = *image.get_pixel(50, 34);
+        let bounds = small_text_area(&image, 512);
+        assert_eq!(bounds, Some((16, 0, 80, 144)));
+        image.put_pixel(49, 33, ink);
+        assert_eq!(small_text_area(&image, 512), bounds);
+        let mut odd = image::imageops::crop_imm(&image, 0, 0, 159, 157).to_image();
+        odd.put_pixel(158, 156, ink);
+        assert_eq!(small_text_area(&odd, 512), Some((16, 0, 143, 157)));
+        assert!(small_text_area(&odd, 313).is_none());
+    }
+
+    #[test]
+    fn preserve_original_input_for_large_type_blank_texture_and_limited_space() {
+        let mut texture = bands(true, 10);
+        for y in 0..texture.height() {
+            for x in (0..texture.width()).step_by(2) {
+                texture.put_pixel(x, y, Rgba([255; 4]));
+            }
+        }
+        for (image, limit) in [
+            (bands(false, 24), 512),
+            (RgbaImage::new(160, 160), 512),
+            (texture, 512),
+            (bands(false, 10), 160),
+            (RgbaImage::new(1, 5), 100),
+        ] {
+            let expected = (image.width(), image.height(), image.as_raw().clone());
+            let result = context_pixels(DynamicImage::ImageRgba8(image), limit).unwrap();
+            assert_eq!(result, expected);
+        }
+        for (width, height) in [(0, 9), (9, 0), (101, 9), (9, 101)] {
+            let image = DynamicImage::new_rgba8(width, height);
+            assert!(matches!(
+                context_pixels(image, 100).unwrap_err(),
+                CoreError::OcrError {
+                    code: maekon_core::error_codes::ProviderCode::OcrFailed,
+                    message,
+                } if message == "Windows context OCR failed: image dimensions exceed local bounds"
+            ));
+        }
+    }
+
+    #[test]
+    fn scattered_small_rows_cannot_exceed_the_pixel_budget() {
+        let mut image = RgbaImage::from_pixel(900, 900, Rgba([24, 24, 24, 255]));
+        image::imageops::replace(&mut image, &bands(true, 10), 0, 0);
+        assert!(small_text_area(&image, 4096).is_some());
+        image.put_pixel(899, 899, Rgba([1; 4]));
+        assert!(small_text_area(&image, 4096).is_none());
     }
 }

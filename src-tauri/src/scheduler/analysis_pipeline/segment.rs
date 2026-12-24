@@ -46,6 +46,25 @@ pub(in crate::scheduler) async fn handle_segment_lifecycle(
     now: DateTime<Utc>,
     storage: &Arc<dyn StorageService>,
 ) {
+    handle_segment_lifecycle_with_backpressure(
+        ts,
+        decision,
+        trigger_input,
+        now,
+        storage,
+        crate::scheduler::host_backpressure::global_host_backpressure(),
+    )
+    .await;
+}
+
+pub(in crate::scheduler) async fn handle_segment_lifecycle_with_backpressure(
+    ts: &mut AdaptiveTriggerState,
+    decision: TriggerDecision,
+    trigger_input: TriggerInput,
+    now: DateTime<Utc>,
+    storage: &Arc<dyn StorageService>,
+    backpressure: &crate::scheduler::host_backpressure::HostBackpressureState,
+) {
     match decision {
         TriggerDecision::OpenSegment => {
             ts.trigger.start_new_segment(now);
@@ -55,7 +74,7 @@ pub(in crate::scheduler) async fn handle_segment_lifecycle(
         TriggerDecision::RestartSegment
         | TriggerDecision::CloseSegment
         | TriggerDecision::ForceCloseSegment => {
-            handle_segment_close(ts, decision, now, storage).await;
+            handle_segment_close(ts, decision, now, storage, backpressure).await;
 
             // If restart, open new segment
             if matches!(decision, TriggerDecision::RestartSegment) {
@@ -75,6 +94,7 @@ async fn handle_segment_close(
     decision: TriggerDecision,
     now: DateTime<Utc>,
     storage: &Arc<dyn StorageService>,
+    backpressure: &crate::scheduler::host_backpressure::HostBackpressureState,
 ) {
     let _seg_events = ts.segment_buffer.drain_all();
     let content_activities = ts.content_tracker.drain_all(now);
@@ -154,6 +174,15 @@ async fn handle_segment_close(
                     }
                 }
             }
+        }
+
+        if !backpressure.allows_heavy_work() {
+            backpressure.record_deferred_heavy_task();
+            debug!(
+                segment_id = %summary.segment_id,
+                "deferring heavy segment embedding/LLM summary under host pressure backpressure"
+            );
+            return;
         }
 
         // Phase 1: Embed content activities immediately

@@ -184,6 +184,13 @@ pub fn wbs_server_origin_digest(config: &AppConfig) -> Result<WbsProof, WbsAutom
 }
 
 impl super::WbsDocumentSessionAccess {
+    /// Either policy alone is enough to require a user decision.
+    pub(super) fn requires_confirmation(&self) -> bool {
+        let required = ConfirmationRequirement::Confirm;
+        self.pin.config.automation.confirmation_policy == required
+            || self.pin.source.controller.confirmation_policy == required
+    }
+
     /// Request the configured user decision while the authenticated session is live.
     /// This is neither an execution ticket nor permission to write a native cell.
     pub async fn confirm_cell_apply(
@@ -191,13 +198,10 @@ impl super::WbsDocumentSessionAccess {
         operation: &WbsIdentifier,
     ) -> Result<(), WbsAutomationError> {
         self.revalidate()?;
-        let controller = self.pin.source.controller.clone();
-        let policy = maekon_core::config::ConfirmationRequirement::Confirm;
-        if self.pin.config.automation.confirmation_policy != policy
-            && controller.confirmation_policy != policy
-        {
+        if !self.requires_confirmation() {
             return Ok(());
         }
+        let controller = self.pin.source.controller.clone();
         if controller.on_confirmation_needed.is_none() {
             return Err(WbsAutomationError::ConfirmationDenied);
         }

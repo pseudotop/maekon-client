@@ -33,6 +33,20 @@ use async_trait::async_trait;
 use chrono::{DateTime, Datelike, Local, Timelike};
 use std::time::Instant;
 
+pub mod activity_events;
+pub mod host_pressure;
+pub use activity_events::{
+    activity_events_permitted_now, activity_events_permitted_now_with_power,
+    foreground_activity_permitted_now, foreground_activity_permitted_now_with_power,
+    has_any_activity_event_consent, has_foreground_activity_consent,
+};
+pub use host_pressure::{
+    decide_monitor_tick_with_backpressure, heavy_capture_permitted_with_backpressure,
+    metadata_capture_permitted_with_backpressure, BackpressureCadence, BackpressureConfig,
+    BackpressureObservation, BackpressureStateKind, HostPressureBackpressureMachine,
+    SelfBudgetSignal,
+};
+
 // ── TsNotifier — narrow port for tracking-schedule notifications ─────────────
 
 /// Narrow port that emits tracking-schedule transition notifications.
@@ -173,7 +187,7 @@ pub fn tracking_schedule_allows_capture(cfg: &AppConfig, now: DateTime<Local>) -
 /// silently authorize it). These two terms are the ONLY ones that differ between
 /// the gates (ADR-075 P-3: parameterize, don't duplicate). Privacy Mode pauses
 /// all capture even though its persisted field is in the vision config section.
-fn capture_permitted_now_inner(
+pub(super) fn capture_permitted_now_inner(
     cfg: &AppConfig,
     enabled: bool,
     consent_granted: bool,

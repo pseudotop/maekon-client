@@ -10,6 +10,7 @@ import {
   updateExecutionPolicy,
 } from '../../api/client'
 import type { SandboxProfile } from '../../api/contracts'
+import { AUDIT_SIBLING_TABS, ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import {
   Badge,
   Button,
@@ -419,6 +420,8 @@ function Policies() {
           </Button>
         )}
       </div>
+
+      <ResponsiveSubTabs routePath="/audit" extraItems={AUDIT_SIBLING_TABS} />
 
       {showForm && (
         <Card>

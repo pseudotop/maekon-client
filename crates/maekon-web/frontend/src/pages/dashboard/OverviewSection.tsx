@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { fetchDailyDigest } from '../../api/client'
 import { hasCapturedActivity } from '../../components/CaptureProcessingStatus'
+import DraftAutoStashBanner from '../../components/DraftAutoStashBanner'
 import StatCard, { statCardGrid } from '../../components/StatCard'
 import TodaySummary from '../../components/TodaySummary'
 import { Alert, Button, EmptyState, GuidanceEmptyState, Skeleton } from '../../components/ui'
@@ -209,6 +210,7 @@ export default function OverviewSection() {
   if (!hasCapturedActivity(summary)) {
     return (
       <>
+        <DraftAutoStashBanner />
         {isToday ? <FirstRunEmptyState /> : <NoActivityForDate date={selectedDate} />}
         {isWidgetVisible('overview.next-actions') && <OverviewNextActions hideWhenEmpty />}
       </>
@@ -220,6 +222,7 @@ export default function OverviewSection() {
 
   return (
     <>
+      <DraftAutoStashBanner />
       {isWidgetVisible('overview.today-summary') && (
         <TodaySummary
           headline={resolveTodayHeadline(summary, digest)}

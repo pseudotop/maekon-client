@@ -12,6 +12,7 @@ pub(crate) struct UpdateRuntimeBundle {
 pub(crate) struct UpdateRuntimeBuilder<'a> {
     config: &'a UpdateConfig,
     runtime_handle: &'a Handle,
+    offline_mode: bool,
 }
 
 impl<'a> UpdateRuntimeBuilder<'a> {
@@ -19,25 +20,34 @@ impl<'a> UpdateRuntimeBuilder<'a> {
         Self {
             config,
             runtime_handle,
+            offline_mode: false,
         }
     }
 
+    pub(crate) fn with_offline_mode(mut self, offline_mode: bool) -> Self {
+        self.offline_mode = offline_mode;
+        self
+    }
+
     pub(crate) fn build_and_spawn(&self) -> UpdateRuntimeBundle {
-        let runtime_auto_update = self.config.auto_install;
+        let mut config = self.config.clone();
+        // `integrity_guard::run_preflight` skips the signature policy in offline mode
+        // because no update is fetched there. This is what keeps that true.
+        config.enabled &= !self.offline_mode;
+        let runtime_auto_update = config.auto_install;
         let (update_action_tx, update_action_rx) =
             tokio::sync::mpsc::unbounded_channel::<UpdateAction>();
         let update_control = UpdateControl::new(
             update_action_tx.clone(),
-            update_coordinator::initial_status(self.config, runtime_auto_update),
+            update_coordinator::initial_status(&config, runtime_auto_update),
         );
 
-        if self.config.enabled {
-            let update_config = self.config.clone();
+        if config.enabled {
             let update_state = update_control.state.clone();
             let update_status_tx = Some(update_control.event_tx.clone());
             self.runtime_handle.spawn(async move {
                 update_coordinator::run_update_coordinator(
-                    update_config,
+                    config,
                     update_state,
                     update_action_rx,
                     update_status_tx,
@@ -56,6 +66,36 @@ impl<'a> UpdateRuntimeBuilder<'a> {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn updates_are_checked_only_when_enabled_and_online() {
+        // Nothing drives this runtime, so a coordinator that starts sends no request.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        for (enabled, offline_mode, starts) in [
+            (true, false, true),
+            (true, true, false),
+            (false, false, false),
+            (false, true, false),
+        ] {
+            let config = UpdateConfig {
+                enabled,
+                ..UpdateConfig::default()
+            };
+            let bundle = UpdateRuntimeBuilder::new(&config, runtime.handle())
+                .with_offline_mode(offline_mode)
+                .build_and_spawn();
+
+            let status = bundle.update_control.state.blocking_read();
+            assert_eq!(status.enabled, starts, "{enabled} {offline_mode}");
+            // Without a coordinator nobody is left to receive "check now".
+            let received = !bundle.update_action_tx.is_closed();
+            assert_eq!(received, starts, "{enabled} {offline_mode}");
+        }
+    }
+
     #[test]
     fn update_runtime_uses_coordinator_as_single_startup_status_writer() {
         let source = include_str!("update_runtime.rs");

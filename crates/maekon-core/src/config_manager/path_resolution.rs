@@ -81,7 +81,8 @@ pub fn managed_config_dir() -> Result<PathBuf, CoreError> {
     }
 }
 
-pub(super) fn app_dir_name() -> String {
+/// Folder name of this app profile: `maekon`, or `maekon-<flavor>` under `MAEKON_APP_FLAVOR`.
+pub fn app_dir_name() -> String {
     let flavor = std::env::var(APP_FLAVOR_ENV).ok();
     app_dir_name_for_flavor(flavor.as_deref())
 }
@@ -106,6 +107,11 @@ pub(super) fn app_dir_name() -> String {
 /// profiles keep decrypting their data.
 pub fn keychain_service_name() -> String {
     app_dir_name()
+}
+
+/// `base` for the installed app, `base-<flavor>` under `MAEKON_APP_FLAVOR`.
+pub fn flavored_identifier(base: &str) -> String {
+    app_dir_name().replacen(APP_DIR_NAME, base, 1)
 }
 
 pub(super) fn app_dir_name_for_flavor(flavor: Option<&str>) -> String {

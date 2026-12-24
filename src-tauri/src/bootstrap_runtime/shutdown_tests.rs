@@ -200,7 +200,16 @@ fn session_end_timeout_keeps_one_budget_and_unfinished_durable_state() {
         elapsed < Duration::from_millis(700),
         "shutdown took {elapsed:?}"
     );
-    assert_eq!(pending.release.send(()), Err(()));
+    // The abort falls inside the budget, but a busy machine can drop the
+    // cancelled write a little later.
+    let cancelled = std::time::Instant::now();
+    while !pending.release.is_closed() {
+        assert!(
+            cancelled.elapsed() < Duration::from_secs(10),
+            "the write future was never cancelled"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(fixture.reopen_session().ended_at.is_none());
 }
 

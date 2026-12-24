@@ -211,6 +211,7 @@ impl RemoteEmbeddingProvider {
     }
 
     async fn request_embeddings(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, CoreError> {
+        maekon_core::config_manager::AiEgress::Embedding.check(&self.endpoint)?;
         // D7: pre-flight circuit breaker check.
         if matches!(self.breaker.check(), CircuitState::Open { .. }) {
             return Err(CoreError::ServiceUnavailable {

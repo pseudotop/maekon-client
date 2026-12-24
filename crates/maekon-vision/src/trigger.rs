@@ -22,6 +22,15 @@ struct TriggerState {
     prev_window_title: Option<String>,
 }
 
+/// Whether two titles name the same content. Command-line tools turn a spinner in the title
+/// and editors add a mark for unsaved work, so only letters and digits count.
+fn same_title(left: &str, right: &str) -> bool {
+    let letters = |c: &char| c.is_alphanumeric();
+    left.chars()
+        .filter(letters)
+        .eq(right.chars().filter(letters))
+}
+
 pub struct SmartCaptureTrigger {
     state: Mutex<TriggerState>,
     throttle_ms: u64,
@@ -40,8 +49,15 @@ impl SmartCaptureTrigger {
     }
 
     fn classify_event(event: &ContextEvent, state: &TriggerState) -> TriggerType {
+        let known_title = state
+            .prev_window_title
+            .as_deref()
+            .is_some_and(|prev| same_title(prev, &event.window_title));
+
+        // An error is news once. A title that keeps the word, such as "error.rs", would
+        // otherwise pass the throttle on every tick.
         let title_lower = event.window_title.to_lowercase();
-        if title_lower.contains("error") || title_lower.contains("exception") {
+        if !known_title && (title_lower.contains("error") || title_lower.contains("exception")) {
             return TriggerType::ErrorDetected;
         }
 
@@ -58,10 +74,7 @@ impl SmartCaptureTrigger {
 
         // Same app, but different window title (tab switch, file switch, etc.)
         if let Some(prev_title) = &state.prev_window_title {
-            if !event.window_title.is_empty()
-                && !prev_title.is_empty()
-                && prev_title != &event.window_title
-            {
+            if !event.window_title.is_empty() && !prev_title.is_empty() && !known_title {
                 return TriggerType::TitleChange;
             }
         }
@@ -232,6 +245,38 @@ mod tests {
         let req2 = req2.unwrap();
         assert_eq!(req2.trigger_type, "TitleChange");
         assert!((req2.importance - 0.5).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn a_title_that_only_animates_is_not_a_title_change() {
+        let trigger = SmartCaptureTrigger::new(0);
+        for title in ["⠋ build", "⠙ build", "✳ build", "* build", "build ●"] {
+            let req = trigger.should_capture(&make_event("Terminal", title, None));
+            assert_eq!(req.unwrap().trigger_type, "Regular", "{title}");
+        }
+        let req = trigger.should_capture(&make_event("Terminal", "⠋ test", None));
+        assert_eq!(req.unwrap().trigger_type, "TitleChange");
+    }
+
+    #[test]
+    fn a_title_that_appears_or_disappears_is_not_a_title_change() {
+        let trigger = SmartCaptureTrigger::new(0);
+        for title in ["main.rs", "", "main.rs"] {
+            let req = trigger.should_capture(&make_event("Code", title, None));
+            assert_eq!(req.unwrap().trigger_type, "Regular", "{title:?}");
+        }
+    }
+
+    #[test]
+    fn a_title_that_keeps_the_word_error_passes_the_throttle_once() {
+        let trigger = SmartCaptureTrigger::new(5000);
+        let file = make_event("Code", "error.rs", None);
+        let req = trigger.should_capture(&file);
+        assert_eq!(req.unwrap().trigger_type, "ErrorDetected");
+        assert!(trigger.should_capture(&file).is_none());
+
+        let req = trigger.should_capture(&make_event("Code", "Exception in main", None));
+        assert_eq!(req.unwrap().trigger_type, "ErrorDetected");
     }
 
     #[test]

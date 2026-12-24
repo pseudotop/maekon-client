@@ -104,6 +104,26 @@ fn candidate_routing_keeps_off_local_and_explicit_paid_routes_separate() {
     } else {
         [Err(Denial::Rejected); 4]
     };
+    let codex_cli = if cfg!(feature = "analysis") {
+        [
+            Err(Denial::LocalOnly),
+            Ok(Route::CodexCli),
+            Err(Denial::LocalOnly),
+            Err(Denial::LocalOnly),
+        ]
+    } else {
+        [Err(Denial::Rejected); 4]
+    };
+    let claude_cli = if cfg!(feature = "analysis") {
+        [
+            Err(Denial::LocalOnly),
+            Ok(Route::ClaudeCli),
+            Err(Denial::LocalOnly),
+            Err(Denial::LocalOnly),
+        ]
+    } else {
+        [Err(Denial::Rejected); 4]
+    };
     let free = CandidateCostPolicy::NoAdditionalApiCost;
     let paid = CandidateCostPolicy::ExplicitPaidApiAllowed;
     for (provider, cost, expected) in [
@@ -123,31 +143,15 @@ fn candidate_routing_keeps_off_local_and_explicit_paid_routes_separate() {
         (Some(CandidateProvider::LocalModel), paid, local_model),
         (Some(CandidateProvider::JevDirect), free, unpaid_jev),
         (Some(CandidateProvider::JevDirect), paid, paid_jev),
-        (
-            Some(CandidateProvider::CodexCli),
-            free,
-            [Err(Denial::Rejected); 4],
-        ),
-        (
-            Some(CandidateProvider::ClaudeCli),
-            free,
-            [Err(Denial::Rejected); 4],
-        ),
+        (Some(CandidateProvider::CodexCli), free, codex_cli),
+        (Some(CandidateProvider::ClaudeCli), free, claude_cli),
         (
             Some(CandidateProvider::JevGateway),
             free,
             [Err(Denial::Rejected); 4],
         ),
-        (
-            Some(CandidateProvider::CodexCli),
-            paid,
-            [Err(Denial::Rejected); 4],
-        ),
-        (
-            Some(CandidateProvider::ClaudeCli),
-            paid,
-            [Err(Denial::Rejected); 4],
-        ),
+        (Some(CandidateProvider::CodexCli), paid, codex_cli),
+        (Some(CandidateProvider::ClaudeCli), paid, claude_cli),
         (
             Some(CandidateProvider::JevGateway),
             paid,

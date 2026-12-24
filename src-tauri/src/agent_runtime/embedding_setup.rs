@@ -19,7 +19,7 @@ use maekon_core::ports::secret_store::SecretStoreSet;
 /// Used when `EmbeddingConfig::remote_endpoint` is `None` **and** the resolved
 /// endpoint is loopback.
 #[cfg(feature = "analysis")]
-const OLLAMA_LOOPBACK_ENDPOINT: &str = "http://localhost:11434/v1/embeddings";
+pub(crate) const OLLAMA_LOOPBACK_ENDPOINT: &str = "http://localhost:11434/v1/embeddings";
 
 /// Default embedding model served by Ollama on the loopback interface.
 #[cfg(feature = "analysis")]

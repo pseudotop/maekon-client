@@ -1,0 +1,145 @@
+{
+  "create_session": {
+    "method": "POST",
+    "path": "/api/v1/user-context/sessions/",
+    "body": { "user_id": "user-1", "client_id": "run-1" },
+    "answer": { "session_id": "session-1", "user_id": "user-1", "client_id": "run-1" }
+  },
+  "send_heartbeat": {
+    "method": "POST",
+    "path": "/api/v1/user-context/sessions/session-1/heartbeat"
+  },
+  "end_session": {
+    "method": "DELETE",
+    "path": "/api/v1/user-context/sessions/session-1"
+  },
+  "open_stream": {
+    "method": "GET",
+    "path": "/api/v1/user-context/sessions/stream?session_id=session-1"
+  },
+  "upload_batch": {
+    "method": "POST",
+    "path": "/api/v1/user-context/batches/",
+    "body": {
+      "session_id": "session-1",
+      "client_id": "run-1",
+      "sync_sequence": 0,
+      "events": [
+        {
+          "event_type": "User",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": {
+            "event_id": "00000000-0000-4000-8000-000000000001",
+            "event_type": "APP_SWITCH",
+            "app_name": "Editor",
+            "window_title": "notes.md"
+          }
+        },
+        {
+          "event_type": "System",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": {
+            "event_id": "00000000-0000-4000-8000-000000000002",
+            "event_type": "ALERT",
+            "data": { "cpu_percent": 91 }
+          }
+        },
+        {
+          "event_type": "Context",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": {
+            "app_name": "Editor",
+            "window_title": "notes.md",
+            "prev_app_name": "Browser",
+            "input_activity_level": 0.5
+          }
+        },
+        {
+          "event_type": "Input",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": {
+            "period_secs": 30,
+            "mouse": {
+              "click_count": 3,
+              "move_distance": 120.5,
+              "scroll_count": 1,
+              "last_position": [10.0, 20.0],
+              "double_click_count": 0,
+              "right_click_count": 0
+            },
+            "keyboard": {
+              "keystrokes_per_min": 60,
+              "total_keystrokes": 30,
+              "typing_bursts": 2,
+              "shortcut_count": 1,
+              "correction_count": 0
+            },
+            "app_name": "Editor"
+          }
+        },
+        {
+          "event_type": "Process",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": {
+            "processes": [
+              {
+                "name": "editor",
+                "pid": 42,
+                "cpu_percent": 1.5,
+                "memory_mb": 120.0,
+                "window_count": 1,
+                "is_foreground": true,
+                "running_secs": 60
+              }
+            ],
+            "total_process_count": 1
+          }
+        },
+        {
+          "event_type": "Window",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": {
+            "event_type": "FOCUS",
+            "window": {
+              "app_name": "Editor",
+              "window_title": "notes.md",
+              "position": [0, 0],
+              "size": [800, 600],
+              "screen_ratio": 0.25,
+              "is_fullscreen": false,
+              "z_order": 0
+            },
+            "screen_resolution": [1920, 1080],
+            "monitor_index": 0
+          }
+        },
+        {
+          "event_type": "Clipboard",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": { "content_type": "Text", "char_count": 12, "preview": null }
+        },
+        {
+          "event_type": "FileAccess",
+          "timestamp": "2026-12-23T06:00:00Z",
+          "payload": {
+            "relative_path": "docs/notes.md",
+            "event_type": "Modified",
+            "extension": "md"
+          }
+        }
+      ]
+    },
+    "answer": { "processed_events": 8, "sync_sequence": 1 }
+  },
+  "send_feedback": {
+    "method": "POST",
+    "path": "/api/v1/user-context/suggestions/feedback",
+    "body": {
+      "suggestion_id": "suggestion-1",
+      "user_id": "user-1",
+      "feedback_type": "accepted",
+      "comment": "useful",
+      "timestamp": "2026-12-23T06:00:00Z"
+    }
+  }
+}

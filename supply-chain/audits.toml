@@ -8656,6 +8656,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = 'Carries the same changes as serde_core 1.0.229, which this crate vendors under src/core: the build.rs no_serde_derive threshold moving from 1.61 to 1.71, the seq_impl reborrow in src/core/de/impls.rs, and the empty_enum to empty_enums clippy lint rename. One change is specific to this crate: in src/lib.rs the nightly never_type feature gate narrows from cfg_attr(feature = "unstable") to cfg_attr(all(feature = "unstable", docsrs)), so the unstable compiler feature is only requested when building documentation rather than whenever the feature is enabled. Remainder is version metadata, README link targets, and html_root_url.'
 
+[[audits.serde]]
+who = "ONESHIM Contributors <security@oneshim.thengd.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = 'Carries the same changes as serde_core 1.0.230, which this crate vendors under src/core. rust-version rises from 1.56 to 1.71 and build.rs stops emitting no_serde_derive, no_core_cstr, no_std_atomic, no_std_atomic64 and no_target_has_atomic, which were only set for compilers older than 1.71. build.rs still only reads RUSTC, OUT_DIR and CARGO_PKG_VERSION_PATCH, runs `rustc --version` and writes private.rs into OUT_DIR. The items those cfgs guarded (the CStr and CString impls, the atomic impls, the private de and ser modules, the content module, __deserialize_content_v1 and the tri! macro) become unconditional, which is what every build on 1.71 or newer already compiled; AtomicI64 and AtomicU64 move into the shared atomic_impl! list under target_has_atomic = "64". The nightly never_type gate is removed from src/lib.rs and src/core/lib.rs. Error messages switch to inline format arguments with the same output, `map_or(false, ..)` becomes `is_some_and`, and the deprecated serde_if_integer128 macro gains `since`. No new unsafe code, I/O or dependencies.'
+
 [[audits.serde-untagged]]
 who = "ONESHIM Contributors <security@oneshim.thengd.com>"
 criteria = "safe-to-deploy"
@@ -8686,6 +8692,12 @@ criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "Three changes. (1) build.rs raises the compiler version below which the no_serde_derive cfg is emitted from 1.61 to 1.71, tracking serde_derive's own MSRV; the block also moves below the no_core_cstr check, which is ordering only and both blocks are independent. (2) In src/de/impls.rs the seq_impl in-place visitor takes `self` instead of `mut self` and reborrows through the field (`&mut *self.0`) where it previously borrowed the binding (`&mut self.0`). The field is already `&mut Collection`, so the old form relied on deref coercion of `&mut &mut Collection`; both forms pass the same `&mut Collection` to the same clear/reserve/insert callbacks. Borrow form only, no behavioural effect. (3) A clippy lint rename, empty_enum to empty_enums, plus html_root_url."
 
+[[audits.serde_core]]
+who = "ONESHIM Contributors <security@oneshim.thengd.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = 'rust-version rises from 1.56 to 1.71. build.rs stops emitting no_core_cstr, no_serde_derive, no_std_atomic, no_std_atomic64 and no_target_has_atomic and their check-cfg lines; those cfgs were only set for compilers older than 1.71. build.rs still only reads RUSTC, OUT_DIR and CARGO_PKG_VERSION_PATCH, runs `rustc --version` and writes private.rs into OUT_DIR. The items they guarded (the CStr re-export and the CStr and CString impls, the atomic impls, the private content module and __deserialize_content_v1) become unconditional, matching what any build on 1.71 or newer already compiled; AtomicI64 and AtomicU64 move into the shared atomic_impl! list under target_has_atomic = "64". The nightly never_type gate under the unstable feature is removed. The Display impl for Unexpected and the i128/u128 fallback messages use inline format arguments with the same output. No new unsafe code, I/O or dependencies.'
+
 [[audits.serde_derive]]
 who = "ONESHIM Contributors <security@oneshim.thengd.com>"
 criteria = "safe-to-deploy"
@@ -8703,6 +8715,12 @@ who = "ONESHIM Contributors <security@oneshim.thengd.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.228 -> 1.0.229"
 notes = "The bulk of this delta is a syn 2 to syn 3 migration, which lines up with the anyhow 1.0.104 delta audited in this same batch where syn moved to 3 as a dev-dependency. The syn-driven edits are `Type::BareFn` becoming `Type::FnPtr`, `visit_type(argument)` becoming `visit_type(&argument.ty)`, a removed `eq_token` field, and several iterator chains over `Punctuated` rewritten as explicit push loops. Those are mechanical and change which predicates are collected not at all. Because this is a proc macro the emitted code matters too, and one change is in it: in de.rs a generated `next_element::<W>(&mut __seq)?` becomes an explicit `match` with `Ok(Some(..))`, `Ok(None)` and an `Err(__err) => return Err(__err)` arm. That is the desugaring of `?` minus the `From::from` conversion, and it is equivalent here because the produced and consumed error types are both `A::Error`. The rest is a `match`-to-`let else` rewrite and `fn field_i` gaining `pub(crate)`. No change to how serialization or deserialization behaves."
+
+[[audits.serde_derive]]
+who = "ONESHIM Contributors <security@oneshim.thengd.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.229 -> 1.0.230"
+notes = "One change to generated code: the inherent impl emitted for #[serde(remote = ...)] in de.rs and ser.rs no longer carries #[automatically_derived]. That attribute only changes how rustc and clippy lint the impl; the generated serialize and deserialize bodies are identical. The Maekon workspace has no #[serde(remote = ...)] uses. The rest is the version, html_root_url and README badges. syn stays at 3; no new dependencies or unsafe code."
 
 [[audits.serde_derive_internals]]
 who = "ONESHIM Contributors <security@oneshim.thengd.com>"
@@ -8742,6 +8760,12 @@ who = "ONESHIM Contributors <security@oneshim.thengd.com>"
 criteria = "safe-to-deploy"
 delta = "1.0.151 -> 1.0.154"
 notes = "#13019 delta audit serde_json 1.0.151 -> 1.0.154. No unsafe is added and build.rs is unchanged. preserve_order now implies alloc instead of std. The IndexMap behind Map takes an explicit hasher: std's RandomState with std, or the new optional foldhash dependency's fast::RandomState in no-std builds. indexmap is now requested with default-features = false. The number parser no longer turns -0 into integer 0, so a negative zero keeps its sign as a float. Number::as_f32 returns None when an f64 is outside f32 range, instead of an infinity. Invalid UTF-8 errors from from_slice, from_reader and raw values now report the position of the first bad byte. The column arithmetic in as_str uses saturating_sub, the reader records where raw buffering began, and the slice reader maps the byte offset with the existing position_of_index. The rest is the MAX-constant spelling in lexical/math.rs, the authors field removal, a CI workflow and tests."
+
+[[audits.serde_json]]
+who = "ONESHIM Contributors <security@oneshim.thengd.com>"
+criteria = "safe-to-deploy"
+delta = "1.0.154 -> 1.0.157"
+notes = "#14207 delta audit serde_json 1.0.154 -> 1.0.157 (remediates RUSTSEC-2026-0649 and RUSTSEC-2026-0650). Full 746-line diff reviewed across Cargo.toml, build.rs, src/de.rs, src/error.rs, src/lib.rs, src/number.rs, src/raw.rs, src/read.rs, src/value/mod.rs, and tests. No runtime dependencies added (dev-dep trybuild 1.0.108 -> 1.0.125 only) and no new unsafe blocks added. build.rs now writes two small static Rust modules (private.rs and private_test.rs) into OUT_DIR stamped with CARGO_PKG_VERSION_PATCH to keep NumberTestingExt hidden from public API; no network, process spawn, or external filesystem access. In src/raw.rs, src/de.rs, src/read.rs, and src/error.rs, RawValue::from_borrowed and RawValue::from_owned now validate untrusted string inputs via Deserializer::ignore_raw_value() + end(), rejecting leading/trailing whitespace (RawValueWhitespace) and nested $serde_json::private::RawValue keys including Unicode hex-escaped forms via StrRead::starts_with_ascii_token (NestedRawValue), while pre-validated constants and from_string_unchecked route through internal from_already_validated_* helpers. MapKey::deserialize_bool peeks before consuming so invalid multibyte UTF-8 keys stay intact; Value Display adds a bounded 128-byte stack buffer over the existing str::from_utf8_unchecked serializer invariant with explicit flush. Regression tests cover issues #1364, #1382, #1383, arbitrary_precision, and Display buffering."
 
 [[audits.serde_path_to_error]]
 who = "ONESHIM Contributors <security@oneshim.thengd.com>"

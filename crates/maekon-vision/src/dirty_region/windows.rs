@@ -18,11 +18,10 @@
 //! read, and stops on the first refusal; [`ChangeListener::stop`] ends it
 //! within one poll.
 //!
-//! This file compiles only for Windows, so the mutation gates leave it out
-//! (`.cargo/mutants.toml`) and no PR job runs it. It has been checked by a
-//! cross-compile, not run on a device (#13655). Its arithmetic and event
-//! filter live in the measured [`super::windows_rules`], its hand-over in
-//! [`PendingChanges::hand_over`].
+//! Windows-only calls are outside the Linux mutation build. A thread-scoped
+//! hidden-window test exercises message delivery, and synthetic responses
+//! cover byte counts. Interactive Desktop Duplication and display geometry
+//! still require separate device validation (#13680).
 
 use std::cell::Cell;
 use std::sync::mpsc;
@@ -51,9 +50,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use super::mask::ScreenRect;
 use super::pending::PendingChanges;
 use super::windows_rules::{
-    is_layout_event, is_top_level_or_gone, on_desktop, DuplicatedImage, EVENT_RANGES,
+    is_layout_event, is_top_level_or_gone, on_desktop, record_capacity, record_count,
+    within_frame_budget, DuplicatedImage, EVENT_RANGES,
 };
 use super::{ChangeListener, ListenerChanges};
+
+#[cfg(test)]
+mod tests;
 
 /// How often the thread reads the outputs and the window events.
 const POLL: Duration = Duration::from_millis(33);
@@ -227,17 +230,17 @@ impl Output {
     /// is the size of both (`TotalMetadataBufferSize`), 0 when only the
     /// pointer moved.
     fn frame_rects(&self, bytes: u32, rects: &mut Vec<ScreenRect>) -> WinResult<()> {
-        if bytes == 0 {
-            return Ok(());
-        }
-        let moves = metadata::<DXGI_OUTDUPL_MOVE_RECT>(bytes, |size, buffer, used| {
-            // SAFETY: `buffer` holds at least `size` bytes and `used` is live.
-            unsafe { self.duplication.GetFrameMoveRects(size, buffer, used) }
-        })?;
-        let dirty = metadata::<RECT>(bytes, |size, buffer, used| {
-            // SAFETY: as above.
-            unsafe { self.duplication.GetFrameDirtyRects(size, buffer, used) }
-        })?;
+        let (moves, dirty) = frame_metadata(
+            bytes,
+            |size, buffer, used| {
+                // SAFETY: `buffer` holds at least `size` bytes and `used` is live.
+                unsafe { self.duplication.GetFrameMoveRects(size, buffer, used) }
+            },
+            |size, buffer, used| {
+                // SAFETY: as above.
+                unsafe { self.duplication.GetFrameDirtyRects(size, buffer, used) }
+            },
+        )?;
         let changed = moves
             .iter()
             .map(|change| &change.DestinationRect)
@@ -248,16 +251,40 @@ impl Output {
     }
 }
 
+/// Read both frame metadata arrays and enforce their combined byte budget.
+/// When `bytes` is 0, neither reader is called.
+fn frame_metadata(
+    bytes: u32,
+    read_moves: impl FnOnce(u32, *mut DXGI_OUTDUPL_MOVE_RECT, *mut u32) -> WinResult<()>,
+    read_dirty: impl FnOnce(u32, *mut RECT, *mut u32) -> WinResult<()>,
+) -> WinResult<(Vec<DXGI_OUTDUPL_MOVE_RECT>, Vec<RECT>)> {
+    if bytes == 0 {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let moves = metadata(bytes, read_moves)?;
+    let dirty = metadata(bytes, read_dirty)?;
+    // Neither call may independently spend the other array's bytes.
+    if !within_frame_budget(
+        bytes,
+        std::mem::size_of_val(moves.as_slice()),
+        std::mem::size_of_val(dirty.as_slice()),
+    ) {
+        return Err(E_FAIL.into());
+    }
+    Ok((moves, dirty))
+}
+
 /// Read one kind of frame metadata into a buffer of at least `bytes`.
 fn metadata<T: Default + Clone>(
     bytes: u32,
     read: impl FnOnce(u32, *mut T, *mut u32) -> WinResult<()>,
 ) -> WinResult<Vec<T>> {
     let size = std::mem::size_of::<T>();
-    let mut buffer = vec![T::default(); (bytes as usize).div_ceil(size)];
+    let capacity = record_capacity(bytes, size).ok_or(E_FAIL)?;
+    let mut buffer = vec![T::default(); capacity];
     let mut used = 0u32;
     read(bytes, buffer.as_mut_ptr(), &mut used)?;
-    buffer.truncate(used as usize / size);
+    buffer.truncate(record_count(bytes, used, size).ok_or(E_FAIL)?);
     Ok(buffer)
 }
 
@@ -359,19 +386,23 @@ struct WindowEventHooks(Vec<HWINEVENTHOOK>);
 
 impl WindowEventHooks {
     fn install() -> Option<Self> {
+        Self::install_for(0, 0)
+    }
+
+    fn install_for(process: u32, thread: u32) -> Option<Self> {
         let mut hooks = Self(Vec::new());
         for (first, last) in EVENT_RANGES {
             // SAFETY: `on_window_event` has the WINEVENTPROC signature and
             // lives for the whole program; an out-of-context hook needs no
-            // module, and process and thread 0 mean every one.
+            // module. Nonzero IDs restrict delivery to one source.
             let hook = unsafe {
                 SetWinEventHook(
                     first,
                     last,
                     None,
                     Some(on_window_event),
-                    0,
-                    0,
+                    process,
+                    thread,
                     WINEVENT_OUTOFCONTEXT,
                 )
             };

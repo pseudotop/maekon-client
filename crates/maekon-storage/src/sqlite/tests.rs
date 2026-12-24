@@ -151,6 +151,36 @@ async fn mark_as_sent_affects_pending() {
 }
 
 #[tokio::test]
+async fn retire_pending_returns_each_event_only_once() {
+    let storage = SqliteStorage::open_in_memory(30).unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..2 {
+        let event = make_user_event();
+        storage.save_event(&event).await.unwrap();
+        ids.push(crate::sqlite::storage_event_id(&event));
+    }
+    let (first, second) = (ids[0].clone(), ids[1].clone());
+
+    assert_eq!(
+        storage
+            .retire_pending(std::slice::from_ref(&first))
+            .await
+            .unwrap(),
+        vec![first.clone()]
+    );
+    // `first` is already retired and "missing" was never stored.
+    assert_eq!(
+        storage
+            .retire_pending(&[first, second.clone(), "missing".to_string()])
+            .await
+            .unwrap(),
+        vec![second]
+    );
+    assert!(storage.get_pending_events(10).await.unwrap().is_empty());
+    assert!(storage.retire_pending(&[]).await.unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn concurrent_save_and_get() {
     let storage = std::sync::Arc::new(SqliteStorage::open_in_memory(30).unwrap());
 

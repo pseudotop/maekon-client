@@ -9,12 +9,14 @@ import type {
 } from '../../../api/contracts'
 import ChatHttpVerification from './ChatHttpVerification'
 
-const { verifyChatHttpProvider, invalidateAiReadinessSnapshotCache } = vi.hoisted(() => ({
+const { verifyChatHttpProvider, invalidateAiReadinessSnapshotCache, requestAppRestart } = vi.hoisted(() => ({
   verifyChatHttpProvider: vi.fn(),
   invalidateAiReadinessSnapshotCache: vi.fn(),
+  requestAppRestart: vi.fn(),
 }))
 
 vi.mock('../../../api/client', () => ({ verifyChatHttpProvider }))
+vi.mock('../../../api/appLifecycle', () => ({ requestAppRestart }))
 vi.mock('../../../hooks/useAiReadinessSnapshot', () => ({ invalidateAiReadinessSnapshotCache }))
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -78,6 +80,7 @@ describe('ChatHttpVerification (#12530)', () => {
   beforeEach(() => {
     verifyChatHttpProvider.mockReset()
     invalidateAiReadinessSnapshotCache.mockReset()
+    requestAppRestart.mockReset()
   })
 
   it('offers the check only while HTTP Chat is blocked on unverified invocation or model', () => {
@@ -149,10 +152,13 @@ describe('ChatHttpVerification (#12530)', () => {
         `settingsAutomation.chatVerification.result.${copy}`,
       )
       expect(screen.getByTestId('settings-chat-http-verify')).toBeEnabled()
+      // Only a check that needs a restart offers one (#14325).
+      expect(screen.queryByTestId('settings-chat-http-restart') !== null, status).toBe(status === 'restart_required')
       expect(invalidateQueries).not.toHaveBeenCalled()
       unmount()
     }
     expect(invalidateAiReadinessSnapshotCache).not.toHaveBeenCalled()
+    expect(requestAppRestart).not.toHaveBeenCalled()
   })
 
   it('reports a rejected command without refreshing readiness', async () => {
@@ -198,5 +204,72 @@ describe('ChatHttpVerification (#12530)', () => {
     expect(screen.getByTestId('settings-chat-http-verification-save-first')).toBeInTheDocument()
     fireEvent.click(button)
     expect(verifyChatHttpProvider).not.toHaveBeenCalled()
+  })
+
+  describe('restart after a saved provider change (#14325)', () => {
+    function renderWithUnsaved(hasUnsavedChanges: boolean) {
+      const queryClient = new QueryClient()
+      const panel = (unsaved: boolean) => (
+        <QueryClientProvider client={queryClient}>
+          <ChatHttpVerification
+            snapshot={snapshot('chat.http_api', 'provider_invocation_unverified')}
+            hasUnsavedChanges={unsaved}
+          />
+        </QueryClientProvider>
+      )
+      const view = render(panel(hasUnsavedChanges))
+      return (unsaved: boolean) => view.rerender(panel(unsaved))
+    }
+
+    async function checkNeedsRestart() {
+      verifyChatHttpProvider.mockResolvedValueOnce({ status: 'restart_required' })
+      fireEvent.click(screen.getByTestId('settings-chat-http-verify'))
+      return screen.findByTestId('settings-chat-http-restart')
+    }
+
+    it('restarts Maekon from the result that asks for it', async () => {
+      requestAppRestart.mockReturnValue(new Promise(() => {}))
+      renderWithUnsaved(false)
+
+      const restart = await checkNeedsRestart()
+      expect(restart).toBeEnabled()
+      expect(screen.queryByTestId('settings-chat-http-restart-save-first')).toBeNull()
+      fireEvent.click(restart)
+
+      expect(requestAppRestart).toHaveBeenCalledTimes(1)
+      expect(requestAppRestart).toHaveBeenCalledWith()
+      expect(screen.queryByTestId('settings-chat-http-restart-failed')).toBeNull()
+    })
+
+    it('says so and lets the user try again when Maekon cannot restart itself', async () => {
+      requestAppRestart.mockRejectedValueOnce(new Error('event loop is gone')).mockReturnValue(new Promise(() => {}))
+      renderWithUnsaved(false)
+
+      fireEvent.click(await checkNeedsRestart())
+
+      expect(await screen.findByTestId('settings-chat-http-restart-failed')).toHaveTextContent(
+        'settingsAutomation.chatVerification.restartFailed',
+      )
+      const restart = screen.getByTestId('settings-chat-http-restart')
+      expect(restart).toBeEnabled()
+      fireEvent.click(restart)
+      expect(requestAppRestart).toHaveBeenCalledTimes(2)
+      await waitFor(() => expect(screen.queryByTestId('settings-chat-http-restart-failed')).toBeNull())
+    })
+
+    it('waits for unsaved settings, because a restart would discard them', async () => {
+      const setUnsaved = renderWithUnsaved(false)
+      await checkNeedsRestart()
+
+      setUnsaved(true)
+
+      const restart = screen.getByTestId('settings-chat-http-restart')
+      expect(restart).toBeDisabled()
+      expect(screen.getByTestId('settings-chat-http-restart-save-first')).toHaveTextContent(
+        'settingsAutomation.chatVerification.restartSaveFirst',
+      )
+      fireEvent.click(restart)
+      expect(requestAppRestart).not.toHaveBeenCalled()
+    })
   })
 })

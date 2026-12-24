@@ -7,6 +7,9 @@ interface ShortcutHandlers {
   onEscape?: () => void
   onToggleSidebar?: () => void
   onTogglePalette?: () => void
+  onToggleQuickSettings?: () => void
+  onToggleTaskDrawer?: () => void
+  onJumpHub?: (hubIndex: 0 | 1 | 2 | 3) => void
   onArrowLeft?: () => void
   onArrowRight?: () => void
   onArrowUp?: () => void
@@ -51,6 +54,16 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers = {}, enabled = 
           h.onTogglePalette?.()
           return
         }
+        if (event.key === ',') {
+          event.preventDefault()
+          h.onToggleQuickSettings?.()
+          return
+        }
+        if (event.key.toLowerCase() === 'j') {
+          event.preventDefault()
+          h.onToggleTaskDrawer?.()
+          return
+        }
       }
 
       const target = event.target as HTMLElement
@@ -59,6 +72,15 @@ export function useKeyboardShortcuts(handlers: ShortcutHandlers = {}, enabled = 
           h.onEscape()
         }
         return
+      }
+
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        if (event.key === '1' || event.key === '2' || event.key === '3' || event.key === '4') {
+          event.preventDefault()
+          const index = (Number(event.key) - 1) as 0 | 1 | 2 | 3
+          h.onJumpHub?.(index)
+          return
+        }
       }
 
       switch (event.key.toLowerCase()) {
@@ -148,5 +170,14 @@ export function getShortcutsList() {
     { key: `${MOD_KEY}W`, descriptionKey: 'shortcuts.closeToTray' },
     { key: `${MOD_KEY}B`, descriptionKey: 'shortcuts.toggleSidebar' },
     { key: `${MOD_KEY}K`, descriptionKey: 'shortcuts.commandPalette' },
+  ]
+}
+
+export function getLuminaShortcutsList() {
+  return [
+    ...getShortcutsList(),
+    { key: `${MOD_KEY},`, descriptionKey: 'shortcuts.quickSettings' },
+    { key: `${MOD_KEY}J`, descriptionKey: 'shortcuts.taskDrawer' },
+    { key: 'Alt+1..4', descriptionKey: 'shortcuts.jumpHubs' },
   ]
 }

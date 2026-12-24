@@ -53,23 +53,28 @@ pub async fn confirm_automation_command(
 /// suggestion's own `(type, source)` (refusing non-RuleBased / network / LLM
 /// origins) and routes execution through the existing `run_workflow` gate chain.
 /// See `commands::suggestions::action` for the flow.
+// `run_suggestion_action_with_edit` is mutation-tested directly; this Tauri IPC
+// shim only unwraps `tauri::State` handles from a live app runtime.
+#[mutants::skip]
 #[command]
 pub async fn run_suggestion_action(
     suggestion_state: tauri::State<'_, SuggestionRuntimeState>,
     automation_state: tauri::State<'_, AutomationRuntimeState>,
     app_state: tauri::State<'_, AppState>,
     suggestion_id: String,
+    edited_text: Option<String>,
 ) -> Result<(), IpcError> {
     let controller = automation_state
         .controller()
         .ok_or_else(automation_not_available)?;
 
-    crate::commands::suggestions::action::run_suggestion_action_inner(
+    crate::commands::suggestions::action::run_suggestion_action_with_edit(
         &suggestion_state,
         &app_state.storage,
         &app_state.config.automation,
         &controller,
         &suggestion_id,
+        edited_text.as_deref(),
     )
     .await
 }

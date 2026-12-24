@@ -4,11 +4,15 @@ use async_trait::async_trait;
 
 use crate::error::CoreError;
 use crate::models::candidate_assessment::{
+    candidate_cli::{
+        CliCandidateAuthority, CliCandidateSurface, CliDecodedAnswer, CliTransportFailure,
+    },
     AssessmentAuditRecord, CandidateAssessmentResult, LocalAssessmentAnswer, LocalModelApproval,
 };
 use crate::models::candidate_decision::{
     BackendFailure, CandidateDecisionRequest, DecisionText, DecisionUnavailable,
 };
+use std::time::Instant;
 
 #[async_trait]
 pub trait CandidateAssessmentPort: Send + Sync {
@@ -37,4 +41,22 @@ pub trait LocalCandidateModelPort: Send + Sync {
 #[async_trait]
 pub trait CandidateAssessmentAuditPort: Send + Sync {
     async fn record_assessment(&self, entry: AssessmentAuditRecord) -> Result<(), CoreError>;
+}
+
+/// Official subscription-CLI candidate transport. Never extracts credentials,
+/// retries internally, or falls back across providers or paid API routes.
+#[async_trait]
+pub trait CliCandidateTransportPort: Send + Sync {
+    async fn observe_authority(
+        &self,
+        surface: CliCandidateSurface,
+    ) -> Result<CliCandidateAuthority, DecisionUnavailable>;
+
+    async fn invoke_candidate(
+        &self,
+        text: &DecisionText,
+        authority: &CliCandidateAuthority,
+        deadline: Instant,
+        guard: &dyn CandidateAttemptGuard,
+    ) -> Result<CliDecodedAnswer, CliTransportFailure>;
 }

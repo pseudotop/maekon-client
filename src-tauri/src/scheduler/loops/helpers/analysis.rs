@@ -1,9 +1,12 @@
 //! Event-driven LLM analysis helper (context analyzer) + the shared
 //! suggestion surfacing funnel.
 
+mod worker;
+pub(crate) use worker::EventAnalysisWorker;
+
 use std::sync::Arc;
 
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
 use maekon_core::config_manager::ConfigManager;
 use maekon_core::error::CoreError;
@@ -11,8 +14,9 @@ use maekon_core::models::suggestion::{Priority, Suggestion};
 use maekon_core::models::tiered_memory::Regime;
 use maekon_core::ports::consent_manager::{ConsentGate, ConsentManagerPort};
 use maekon_core::ports::storage::StorageService;
-use maekon_core::ports::vision::{CaptureAccess, CapturePermit};
+use maekon_core::ports::vision::CapturePermit;
 
+use super::super::analysis_invocation_guard::{guarded_effect, PublicationGuard};
 use crate::notification_manager::NotificationManager;
 
 /// Learned + static relevance gates applied UNIFORMLY at the shared surfacing
@@ -26,7 +30,7 @@ use crate::notification_manager::NotificationManager;
 /// Deep-Focus `filter_by_regime`. Rejecting a rule-based nudge 10× therefore
 /// never suppressed it locally even though the identical signal suppressed
 /// server suggestions. Bundling the inputs here and consuming them in
-/// [`enqueue_and_surface`] closes that gap.
+/// `enqueue_and_surface` closes that gap.
 ///
 /// Every field is "no signal ⇒ pass-through": an unwired producer, an OSS build
 /// without a scorer, or a regime with too few learned samples behaves exactly
@@ -110,7 +114,7 @@ pub(crate) fn relevance_gates<'a>(
 async fn apply_relevance_gates(
     mut suggestions: Vec<Suggestion>,
     gates: &RelevanceGates<'_>,
-    original: Option<&CapturePermit>,
+    original: Option<&dyn PublicationGuard>,
 ) -> Result<Vec<Suggestion>, CoreError> {
     // 1. Static Deep-Focus regime filter (UX posture, NOT a learned gate). The
     //    learned gates below compose WITH it.
@@ -175,6 +179,7 @@ async fn apply_relevance_gates(
 /// Notification policy (cooldown / Critical bypass / master switch) lives in
 /// [`NotificationManager::notify_suggestion`], so every producer inherits one
 /// consistent policy there too.
+#[cfg(any(feature = "local-suggestions", test))]
 pub(crate) async fn enqueue_and_surface(
     queue: &Arc<tokio::sync::Mutex<maekon_suggestion::queue::SuggestionQueue>>,
     to_enqueue: Vec<Suggestion>,
@@ -183,7 +188,7 @@ pub(crate) async fn enqueue_and_surface(
     notifier: Option<&Arc<NotificationManager>>,
     focus_active: bool,
 ) -> usize {
-    // None preserves the legacy funnel; only an original permit can deny it.
+    // Rule-based producers do not carry a provider invocation.
     enqueue_and_surface_with_capture_origin(
         queue,
         to_enqueue,
@@ -197,7 +202,7 @@ pub(crate) async fn enqueue_and_surface(
     .unwrap_or_default()
 }
 
-/// Preserve the original capture authority through every surfacing await.
+/// Preserve the originating event or periodic authority through surfacing.
 /// Effects already committed before revocation are not rolled back.
 pub(crate) async fn enqueue_and_surface_with_capture_origin(
     queue: &Arc<tokio::sync::Mutex<maekon_suggestion::queue::SuggestionQueue>>,
@@ -206,7 +211,7 @@ pub(crate) async fn enqueue_and_surface_with_capture_origin(
     on_changed: Option<&(dyn Fn(usize) + Send + Sync)>,
     notifier: Option<&Arc<NotificationManager>>,
     focus_active: bool,
-    original: Option<&CapturePermit>,
+    original: Option<&dyn PublicationGuard>,
 ) -> Result<usize, CoreError> {
     check_capture_origin(original)?;
     // #7914: uniform learned + static relevance gating for every LOCAL producer.
@@ -219,8 +224,8 @@ pub(crate) async fn enqueue_and_surface_with_capture_origin(
     let mut top: Option<Suggestion> = None;
     let count = {
         let mut q = queue.lock().await;
-        check_capture_origin(original)?;
         for s in to_enqueue {
+            check_capture_origin(original)?;
             let id = s.suggestion_id.clone();
             if q.push(s.clone()) {
                 accepted += 1;
@@ -242,10 +247,9 @@ pub(crate) async fn enqueue_and_surface_with_capture_origin(
     if let Some(cb) = on_changed {
         cb(count);
     }
-    check_capture_origin(original)?;
     if let (Some(nm), Some(t)) = (notifier, top) {
         if t.priority >= Priority::High && !focus_active {
-            nm.notify_suggestion(&t).await;
+            guarded_effect(original, nm.notify_suggestion(&t)).await?;
             check_capture_origin(original)?;
         }
     }
@@ -254,6 +258,7 @@ pub(crate) async fn enqueue_and_surface_with_capture_origin(
 
 /// Run event-driven LLM analysis when the user switches to a new app.
 /// Persists any resulting suggestions to storage.
+#[cfg(test)]
 #[tracing::instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_event_analysis(
@@ -297,8 +302,7 @@ pub(crate) async fn handle_event_analysis(
     .await
 }
 
-/// Capture-derived results keep the permit issued with their original frame.
-/// This precursor does not install a runtime capture authority or caller.
+/// Capture-derived results keep the worker-bound permit from the original frame.
 #[tracing::instrument(skip_all)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_event_analysis_with_capture_origin(
@@ -331,13 +335,14 @@ pub(crate) async fn handle_event_analysis_with_capture_origin(
     use maekon_analysis::AnalysisRunOutcome;
 
     let producer = LocalAnalysisProducer::AppSwitch;
+    let publication = original.map(|permit| permit as &dyn PublicationGuard);
     let initial_queue_count = match suggestion_queue {
         Some(queue) => queue.lock().await.len(),
         None => 0,
     };
     let denied =
         |error: CoreError| LocalAnalysisStatus::from_error(&error, producer, initial_queue_count);
-    if let Err(error) = check_capture_origin(original) {
+    if let Err(error) = check_capture_origin(publication) {
         return denied(error);
     }
     // Re-read the user-controlled feature switch at the same final boundary as
@@ -391,27 +396,20 @@ pub(crate) async fn handle_event_analysis_with_capture_origin(
                 .await
         }
     };
-    if let Err(error) = check_capture_origin(original) {
+    if let Err(error) = check_capture_origin(publication) {
         return denied(error);
     }
     match outcome {
         Ok(AnalysisRunOutcome::Generated(suggestions)) => {
             let candidate_count = suggestions.len();
             for s in &suggestions {
-                if let Err(error) = check_capture_origin(original) {
-                    return denied(error);
-                }
-                info!(
-                    id = %s.suggestion_id,
-                    priority = ?s.priority,
-                    content = %maekon_monitor::log_privacy::content_digest(&s.content),
-                    "event-driven suggestion produced"
-                );
-                if let Err(e) = storage.save_suggestion(s).await {
-                    warn!("suggestion save failure: {e}");
+                match guarded_effect(publication, storage.save_suggestion(s)).await {
+                    Err(error) => return denied(error),
+                    Ok(Err(error)) => warn!(err.code = %error.code(), "suggestion save failure"),
+                    Ok(Ok(())) => {}
                 }
                 // A save already entered may have committed; only stop later effects.
-                if let Err(error) = check_capture_origin(original) {
+                if let Err(error) = check_capture_origin(publication) {
                     return denied(error);
                 }
             }
@@ -437,7 +435,7 @@ pub(crate) async fn handle_event_analysis_with_capture_origin(
                 on_changed,
                 notifier,
                 focus_active,
-                original,
+                publication,
             )
             .await;
             let admitted = match admitted {
@@ -445,7 +443,7 @@ pub(crate) async fn handle_event_analysis_with_capture_origin(
                 Err(error) => return denied(error),
             };
             let queue_count = queue.lock().await.len();
-            if let Err(error) = check_capture_origin(original) {
+            if let Err(error) = check_capture_origin(publication) {
                 return LocalAnalysisStatus::from_error(&error, producer, queue_count);
             }
             if admitted == 0 {
@@ -503,10 +501,9 @@ pub(crate) async fn handle_event_analysis_with_capture_origin(
 }
 
 /// A fresh grant cannot authorize capture data from a revoked epoch.
-fn check_capture_origin(original: Option<&CapturePermit>) -> Result<(), CoreError> {
+fn check_capture_origin(original: Option<&dyn PublicationGuard>) -> Result<(), CoreError> {
     if let Some(original) = original {
-        original.check(CaptureAccess::Retain)?;
-        original.check(CaptureAccess::Ocr)?;
+        original.check_publication()?;
     }
     Ok(())
 }

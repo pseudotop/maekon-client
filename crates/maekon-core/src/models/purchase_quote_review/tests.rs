@@ -171,3 +171,52 @@ fn compare_requires_the_same_case_and_one_matching_quote_line_per_request_item()
         );
     }
 }
+
+#[test]
+fn unit_price_binding_uses_only_the_matching_supplier_cell() {
+    let rows = [("B-208", 3, 14_800, QuantityUnit::Each)];
+    let request = document("case-1", &rows);
+    let mut quote = document("case-1", &rows);
+    quote.revision = "v3".into();
+    quote.sha256 = "quote-digest".into();
+    quote.lines[0].source.sheet = "견적".into();
+    quote.lines[0].source.unit_price = "H18".into();
+    let review = compare_documents(request, quote, 48_840).unwrap();
+    let source = review.unit_price_source(0).unwrap();
+    assert_eq!(review.lines[0].amount, 44_400);
+    assert_eq!(source.unit_price, 14_800);
+    assert_eq!(source.quantity, 3);
+    assert_eq!(source.item_code, "B-208");
+    assert_eq!(source.currency, "KRW");
+    assert_eq!(source.unit, QuantityUnit::Each);
+    assert_eq!(source.cell.sheet, "견적");
+    assert_eq!(source.cell.cell, "H18");
+    assert_eq!(source.case_id, "case-1");
+    assert_eq!(source.request_revision, "R1");
+    assert_eq!(source.quote_revision, "v3");
+    assert_eq!(source.request_sha256, "source");
+    assert_eq!(source.quote_sha256, "quote-digest");
+    assert!(matches!(
+        review.unit_price_source(1),
+        Err(ReviewFailure::InvalidRequest)
+    ));
+    let mismatch = compare_documents(document("A", &rows), document("A", &rows), 44_400).unwrap();
+    assert!(matches!(
+        mismatch.unit_price_source(0),
+        Err(ReviewFailure::ArithmeticMismatch)
+    ));
+    // Either sign of a discrepancy is enough on its own.
+    let contradict: [fn(&mut QuoteReview); 2] = [
+        |review| review.status = ReviewStatus::Mismatch,
+        |review| review.claimed_total += 1,
+    ];
+    for change in contradict {
+        let mut review =
+            compare_documents(document("A", &rows), document("A", &rows), 48_840).unwrap();
+        change(&mut review);
+        assert!(matches!(
+            review.unit_price_source(0),
+            Err(ReviewFailure::ArithmeticMismatch)
+        ));
+    }
+}

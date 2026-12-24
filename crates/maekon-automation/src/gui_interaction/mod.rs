@@ -1,10 +1,20 @@
+pub mod conditional_price_write;
 mod crypto;
 mod helpers;
+pub mod mock_erp_surface;
 mod service;
 mod service_execution;
 mod types;
 
 // ── Public re-exports (external API) ────────────────────────────────
+pub use conditional_price_write::{
+    ConditionalPriceWriteCoordinator, ExecutionBreakpoint, ExecutionBreakpointHook,
+    InMemoryUnverifiedWriteJournal, RuntimeWriteGateProvider, UnverifiedWriteJournal,
+};
+pub use mock_erp_surface::{
+    MockErpCellSnapshot, MockErpInstanceGrant, MockErpSurfaceTelemetry, MockErpTrialSurface,
+    TrialSurfaceEndpoint,
+};
 pub use service::GuiInteractionService;
 pub use types::{
     GuiConfirmRequest, GuiCreateSessionRequest, GuiCreateSessionResponse, GuiExecutionOutcome,

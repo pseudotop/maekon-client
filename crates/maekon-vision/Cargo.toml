@@ -83,6 +83,7 @@ windows = { workspace = true, features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
@@ -102,6 +103,17 @@ tempfile = { workspace = true }
 # next to the `OcrProvider` port, gated `test-support`. Enabled ONLY here (dev
 # builds), never via `[dependencies]`, so it never reaches the shipped binary.
 maekon-core = { workspace = true, features = ["test-support"] }
+
+# #14442: `tests/private_desktop` runs a test on a desktop of its own. `tests/cell_outline.rs`
+# asks there which window is active, `tests/mock_erp_live.rs` runs Edge there.
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+windows = { workspace = true, features = [
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
 
 [[bench]]
 name = "vision_bench"

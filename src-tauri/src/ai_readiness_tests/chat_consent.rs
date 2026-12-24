@@ -29,33 +29,21 @@ fn selected_invocation_ready_cli_requires_full_text_consent_and_tracks_withdrawa
                 granted,
             }]
         );
-        assert_eq!(
-            chat.status,
-            if granted {
-                AiReadinessStatus::Ready
-            } else {
-                AiReadinessStatus::Blocked
-            }
-        );
-        assert_eq!(
-            chat.reason_code,
-            if granted {
-                AiReadinessReasonCode::Ready
-            } else {
-                AiReadinessReasonCode::ConsentRequired
-            }
-        );
-        if !granted {
-            assert_eq!(
-                chat.action,
-                maekon_core::ai_readiness::AiReadinessAction::OpenPrivacyConsent
+        if granted {
+            assert_analysis_readiness(chat, AiReadinessReasonCode::Ready, AiReadinessAction::None);
+        } else {
+            assert_analysis_readiness(
+                chat,
+                AiReadinessReasonCode::ConsentRequired,
+                AiReadinessAction::OpenPrivacyConsent,
             );
             let mut missing_dimension = chat.dimensions.clone();
             missing_dimension.consent.clear();
-            assert_eq!(
-                evaluate_ai_readiness(AiCapabilityId::ChatSubprocess, missing_dimension).status,
-                AiReadinessStatus::Ready,
-                "removing the consent dimension must reproduce the misleading ready state"
+            // Removing consent alone cannot enable a transport missing from the build.
+            assert_analysis_readiness(
+                &evaluate_ai_readiness(AiCapabilityId::ChatSubprocess, missing_dimension),
+                AiReadinessReasonCode::Ready,
+                AiReadinessAction::None,
             );
         }
         assert_eq!(readiness.capabilities.len(), 7);
@@ -77,13 +65,10 @@ fn configured_http_is_unverified_until_a_model_invocation_succeeds() {
     let denied_chat = denied
         .find(AiCapabilityId::ChatHttpApi)
         .expect("HTTP chat readiness");
-    assert_eq!(
-        denied_chat.reason_code,
-        AiReadinessReasonCode::ConsentRequired
-    );
-    assert_eq!(
-        denied_chat.action,
-        maekon_core::ai_readiness::AiReadinessAction::OpenPrivacyConsent
+    assert_analysis_readiness(
+        denied_chat,
+        AiReadinessReasonCode::ConsentRequired,
+        AiReadinessAction::OpenPrivacyConsent,
     );
 
     let readiness = build_ai_readiness_snapshot(
@@ -99,10 +84,10 @@ fn configured_http_is_unverified_until_a_model_invocation_succeeds() {
     let chat = readiness
         .find(AiCapabilityId::ChatHttpApi)
         .expect("HTTP chat readiness");
-    assert_eq!(chat.status, AiReadinessStatus::Blocked);
-    assert_eq!(
-        chat.reason_code,
-        AiReadinessReasonCode::ProviderInvocationUnverified
+    assert_analysis_readiness(
+        chat,
+        AiReadinessReasonCode::ProviderInvocationUnverified,
+        AiReadinessAction::VerifyProviderInvocation,
     );
     assert_eq!(
         chat.dimensions.model_availability,

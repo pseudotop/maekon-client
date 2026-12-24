@@ -18,6 +18,6 @@ pub use managed::{
     load_managed_config, ManagedAudio, ManagedAuditPolicy, ManagedConfig, ManagedEffectiveReport,
     ManagedEffectiveSetting, ManagedFeaturePin, ManagedFeaturePins, ManagedPermissionProfilePolicy,
     ManagedPrivacy, ManagedProviderSurfacePolicy, ManagedSandboxNetworkPolicy,
-    ManagedSignaturePolicy, ManagedTelemetry, ManagedUpdate, ManagedVision,
+    ManagedSignaturePolicy, ManagedStorage, ManagedTelemetry, ManagedUpdate, ManagedVision,
 };
 pub use sections::*;

@@ -5,7 +5,7 @@
   "crates/maekon-analysis/src/coaching_engine/engine_tests.rs": 1227,
   "crates/maekon-analysis/src/focus_analyzer/mod.rs": 1079,
   "crates/maekon-analysis/src/memory_vault_writer.rs": 1488,
-  "crates/maekon-api-contracts/src/settings.rs": 1666,
+  "crates/maekon-api-contracts/src/settings.rs": 1758,
   "crates/maekon-audio/src/capture.rs": 1309,
   "crates/maekon-audio/src/model_downloader.rs": 1478,
   "crates/maekon-automation/src/controller/tests.rs": 2270,

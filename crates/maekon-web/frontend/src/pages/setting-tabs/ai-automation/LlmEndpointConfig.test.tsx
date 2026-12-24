@@ -37,7 +37,10 @@ function makeAcpSurface(invocationMode = 'acp_stdio'): ProviderSurfaceSpec {
   } as unknown as ProviderSurfaceSpec
 }
 
-function makeProps(overrides: Partial<EndpointConfigProps> = {}): EndpointConfigProps {
+function makeProps(
+  overrides: Partial<EndpointConfigProps> = {},
+  aiSession: { acp_mode?: string | null; acp_thought_level?: string | null } = {},
+): EndpointConfigProps {
   const formData = {
     ai_provider: {
       llm_api: {
@@ -45,6 +48,7 @@ function makeProps(overrides: Partial<EndpointConfigProps> = {}): EndpointConfig
         timeout_secs: 30,
       },
     },
+    ai_session: aiSession,
   } as unknown as AppSettings
 
   return {
@@ -105,17 +109,60 @@ describe('LlmEndpointConfig ACP discovery (ADR-036 #14135)', () => {
     })
 
     const onExternalApiChange = vi.fn()
-    renderWithProviders(<LlmEndpointConfig {...makeProps({ onExternalApiChange })} />)
+    const onAcpSessionOptionChange = vi.fn()
+    renderWithProviders(<LlmEndpointConfig {...makeProps({ onExternalApiChange, onAcpSessionOptionChange })} />)
 
     fireEvent.click(screen.getByTestId('settings-acp-discover'))
     expect(await screen.findByTestId('settings-acp-agent-meta')).toHaveTextContent('Antigravity ACP Server')
     expect(discoverAcp).toHaveBeenCalledExactlyOnceWith({ surface_id: 'provider_surface.google.antigravity_acp' })
     expect(onExternalApiChange).toHaveBeenCalledWith('llm_api', 'model', 'gemini-3-flash')
+    // #14325: with nothing saved yet, the form starts from what the CLI uses now.
+    expect(onAcpSessionOptionChange.mock.calls).toEqual([
+      ['acp_mode', 'default'],
+      ['acp_thought_level', 'high'],
+    ])
 
     fireEvent.change(screen.getByTestId('settings-acp-model'), { target: { value: 'claude-sonnet-4-6' } })
     expect(onExternalApiChange).toHaveBeenCalledWith('llm_api', 'model', 'claude-sonnet-4-6')
-    expect((screen.getByTestId('settings-acp-mode') as HTMLSelectElement).value).toBe('default')
-    expect((screen.getByTestId('settings-acp-thought-level') as HTMLSelectElement).value).toBe('high')
+    fireEvent.change(screen.getByTestId('settings-acp-mode'), { target: { value: 'plan' } })
+    fireEvent.change(screen.getByTestId('settings-acp-thought-level'), { target: { value: 'low' } })
+    expect(onAcpSessionOptionChange).toHaveBeenCalledWith('acp_mode', 'plan')
+    expect(onAcpSessionOptionChange).toHaveBeenCalledWith('acp_thought_level', 'low')
+  })
+
+  it('shows the saved mode and thinking level the CLI still offers and replaces one it dropped (#14325)', async () => {
+    discoverAcp.mockResolvedValueOnce({
+      surface_id: 'provider_surface.google.antigravity_acp',
+      supports_image_prompts: false,
+      available_models: [],
+      current_mode_id: 'default',
+      available_modes: [
+        { id: 'default', name: 'Default' },
+        { id: 'plan', name: 'Plan' },
+      ],
+      config_options: [
+        {
+          id: 'thought_level',
+          name: 'Thinking Level',
+          category: 'thought_level',
+          current_value: 'high',
+          options: [
+            { value: 'low', name: 'Low' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ],
+    })
+    const onAcpSessionOptionChange = vi.fn()
+    renderWithProviders(
+      <LlmEndpointConfig
+        {...makeProps({ onAcpSessionOptionChange }, { acp_mode: 'plan', acp_thought_level: 'max' })}
+      />,
+    )
+
+    fireEvent.click(screen.getByTestId('settings-acp-discover'))
+    expect(await screen.findByTestId('settings-acp-mode')).toHaveValue('plan')
+    expect(onAcpSessionOptionChange.mock.calls).toEqual([['acp_thought_level', 'high']])
   })
 
   it('hides ACP discovery controls for non-ACP subprocess surfaces', () => {

@@ -33,6 +33,7 @@ pub mod delta;
 pub mod dirty_region;
 pub mod element_finder;
 pub mod encoder;
+pub mod field_ocr;
 pub mod frame_pii;
 pub mod gui_detector;
 /// Backward-compatible re-export for Phase 1 callers.
@@ -50,6 +51,7 @@ pub mod screen_regions;
 pub mod thumbnail;
 pub mod timeline;
 pub mod trigger;
+mod unread_picture;
 pub mod work_classifier;
 
 #[cfg(feature = "native-vision")]

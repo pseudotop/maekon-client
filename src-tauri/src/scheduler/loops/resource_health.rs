@@ -16,27 +16,45 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use maekon_core::capture_gate::host_pressure::{
+    BackpressureCadence, BackpressureObservation, SelfBudgetSignal,
+};
+use maekon_core::models::system::HostPressureSnapshot;
+use maekon_core::ports::monitor::SystemMonitor;
 use maekon_core::resource_budget;
 use tracing::{debug, info, warn};
 
 use crate::memory_profiler::{MemoryAnalysis, MemorySnapshot, MemoryTracker};
+use crate::scheduler::host_backpressure::{global_host_backpressure, HostBackpressureState};
 
-/// Record one self-resource snapshot on the shared tracker and log budget /
-/// leak signals. Called once per health tick.
+/// Record one self-resource snapshot and host-pressure sample, log budget /
+/// leak / backpressure transitions, and update the shared backpressure gate.
 ///
 /// The blocking `sysinfo` refresh is isolated via
 /// `MemoryTracker::record_snapshot_async` (`spawn_blocking`), so this never
 /// stalls a tokio worker.
 async fn sample_and_log_resource_budget(
     tracker: Arc<MemoryTracker>,
+    system_monitor: Arc<dyn SystemMonitor>,
     signal_state: &mut ResourceSignalState,
+    backpressure: &HostBackpressureState,
 ) {
-    let Some(snapshot) = MemoryTracker::record_snapshot_async(Arc::clone(&tracker)).await else {
-        // Unsupported platform or a failed measurement — nothing to assert.
-        return;
+    let host_pressure = match system_monitor.collect_host_pressure().await {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            debug!(error = %err, "host pressure sample unavailable; falling back to default");
+            HostPressureSnapshot::default()
+        }
     };
-    let analysis = tracker.analyze();
-    log_resource_signals(&snapshot, &analysis, signal_state);
+    let self_budget =
+        if let Some(snapshot) = MemoryTracker::record_snapshot_async(Arc::clone(&tracker)).await {
+            let analysis = tracker.analyze();
+            log_resource_signals(&snapshot, &analysis, signal_state)
+        } else {
+            SelfBudgetSignal::default()
+        };
+    let observation = backpressure.observe(&host_pressure, self_budget);
+    log_backpressure_transition(observation, signal_state);
 }
 
 #[derive(Debug, Default)]
@@ -51,6 +69,7 @@ struct ResourceSignalState {
     /// CI-asserted ceiling.
     rss_over_aspirational: bool,
     leak_suspected: bool,
+    last_cadence: BackpressureCadence,
 }
 
 /// #7947: spawn the periodic self-resource-budget sampling as its OWN loop.
@@ -64,10 +83,29 @@ struct ResourceSignalState {
 /// touching any server/llm/cli health-probe behavior (that stays in
 /// `spawn_health_check_loop`; the sampling is no longer duplicated there).
 ///
+/// #14406 (`MK-SYSOPT-01.2`): also polls [`SystemMonitor::collect_host_pressure`]
+/// on every tick and updates the process-global scheduler backpressure gate.
+///
 /// LOCAL diagnostics only — logs breaches/leaks, never egresses a value
 /// (ADR-016).
 pub(crate) fn spawn_resource_health_loop(
     interval: Duration,
+    shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> tokio::task::JoinHandle<()> {
+    let system_monitor: Arc<dyn SystemMonitor> =
+        Arc::new(maekon_monitor::system::SysInfoMonitor::new());
+    spawn_resource_health_loop_with_monitor(
+        interval,
+        system_monitor,
+        global_host_backpressure(),
+        shutdown_rx,
+    )
+}
+
+fn spawn_resource_health_loop_with_monitor(
+    interval: Duration,
+    system_monitor: Arc<dyn SystemMonitor>,
+    backpressure: &'static HostBackpressureState,
     mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
@@ -79,7 +117,13 @@ pub(crate) fn spawn_resource_health_loop(
         loop {
             tokio::select! {
                 _ = ticker.tick() => {
-                    sample_and_log_resource_budget(Arc::clone(&tracker), &mut signal_state).await;
+                    sample_and_log_resource_budget(
+                        Arc::clone(&tracker),
+                        Arc::clone(&system_monitor),
+                        &mut signal_state,
+                        backpressure,
+                    )
+                    .await;
                 }
                 _ = shutdown_rx.changed() => {
                     info!("resource health loop shutdown");
@@ -96,7 +140,7 @@ fn log_resource_signals(
     snapshot: &MemorySnapshot,
     analysis: &MemoryAnalysis,
     signal_state: &mut ResourceSignalState,
-) {
+) -> SelfBudgetSignal {
     let rss_mb = snapshot.rss_bytes as f64 / 1024.0 / 1024.0;
     let rss_over_budget = !resource_budget::rss_within_budget(snapshot.rss_bytes);
 
@@ -170,6 +214,43 @@ fn log_resource_signals(
             "self resource sample within budget"
         );
     }
+
+    SelfBudgetSignal {
+        rss_over_budget,
+        cpu_over_budget,
+        leak_suspected: analysis.leak_suspected,
+    }
+}
+
+/// Pure transition-edged logger + state update for host-pressure backpressure.
+fn log_backpressure_transition(
+    observation: BackpressureObservation,
+    signal_state: &mut ResourceSignalState,
+) {
+    if observation.cadence != signal_state.last_cadence {
+        match observation.cadence {
+            BackpressureCadence::FullCadence => info!(
+                regime = ?observation.regime,
+                "scheduler backpressure returned to full cadence"
+            ),
+            BackpressureCadence::ConservingCadence {
+                multiplier,
+                max_heavy_workers,
+            } => warn!(
+                regime = ?observation.regime,
+                multiplier,
+                max_heavy_workers,
+                recovery_ticks_remaining = observation.recovery_ticks_remaining,
+                "scheduler backpressure entered conserving cadence"
+            ),
+            BackpressureCadence::DeferHeavyKeepMetadata => warn!(
+                regime = ?observation.regime,
+                recovery_ticks_remaining = observation.recovery_ticks_remaining,
+                "scheduler backpressure deferring heavy vision/embedding/clustering work while preserving metadata"
+            ),
+        }
+        signal_state.last_cadence = observation.cadence;
+    }
 }
 
 #[cfg(test)]
@@ -208,11 +289,13 @@ mod tests {
         let over = snapshot(resource_budget::RSS_BUDGET_BYTES + 1, 10.0);
         assert!(!resource_budget::rss_within_budget(over.rss_bytes));
         let mut state = ResourceSignalState::default();
-        log_resource_signals(&over, &analysis(0.0, false), &mut state);
+        let over_sig = log_resource_signals(&over, &analysis(0.0, false), &mut state);
         assert!(state.rss_over_budget);
+        assert!(over_sig.rss_over_budget);
 
-        log_resource_signals(&snapshot(1024, 10.0), &analysis(0.0, false), &mut state);
+        let ok_sig = log_resource_signals(&snapshot(1024, 10.0), &analysis(0.0, false), &mut state);
         assert!(!state.rss_over_budget);
+        assert!(!ok_sig.rss_over_budget);
     }
 
     #[test]
@@ -223,8 +306,9 @@ mod tests {
         let baseline = snapshot(1024, 0.0);
         assert!(resource_budget::cpu_within_budget(baseline.cpu_percent));
         let mut state = ResourceSignalState::default();
-        log_resource_signals(&baseline, &analysis(0.0, false), &mut state);
+        let sig = log_resource_signals(&baseline, &analysis(0.0, false), &mut state);
         assert!(!state.cpu_over_budget);
+        assert!(!sig.cpu_over_budget);
     }
 
     #[test]
@@ -232,27 +316,31 @@ mod tests {
         let over = snapshot(1024, resource_budget::CPU_BUDGET_PERCENT + 1.0);
         assert!(!resource_budget::cpu_within_budget(over.cpu_percent));
         let mut state = ResourceSignalState::default();
-        log_resource_signals(&over, &analysis(0.0, false), &mut state);
+        let over_sig = log_resource_signals(&over, &analysis(0.0, false), &mut state);
         assert!(state.cpu_over_budget);
+        assert!(over_sig.cpu_over_budget);
 
-        log_resource_signals(&snapshot(1024, 1.0), &analysis(0.0, false), &mut state);
+        let ok_sig = log_resource_signals(&snapshot(1024, 1.0), &analysis(0.0, false), &mut state);
         assert!(!state.cpu_over_budget);
+        assert!(!ok_sig.cpu_over_budget);
     }
 
     #[test]
     fn leak_suspected_analysis_takes_the_warn_branch() {
         let healthy_rss = snapshot(1024, 1.0);
         let mut state = ResourceSignalState::default();
-        log_resource_signals(&healthy_rss, &analysis(50_000.0, true), &mut state);
+        let leak_sig = log_resource_signals(&healthy_rss, &analysis(50_000.0, true), &mut state);
         assert!(state.leak_suspected);
+        assert!(leak_sig.leak_suspected);
 
         // A persistent breach stays active and is not treated as a new warning
         // transition on every five-second sample.
         log_resource_signals(&healthy_rss, &analysis(50_000.0, true), &mut state);
         assert!(state.leak_suspected);
 
-        log_resource_signals(&healthy_rss, &analysis(0.0, false), &mut state);
+        let ok_sig = log_resource_signals(&healthy_rss, &analysis(0.0, false), &mut state);
         assert!(!state.leak_suspected);
+        assert!(!ok_sig.leak_suspected);
     }
 
     #[test]
@@ -261,9 +349,117 @@ mod tests {
         assert!(resource_budget::rss_within_budget(healthy.rss_bytes));
         assert!(resource_budget::cpu_within_budget(healthy.cpu_percent));
         let mut state = ResourceSignalState::default();
-        log_resource_signals(&healthy, &analysis(0.0, false), &mut state);
+        let signal = log_resource_signals(&healthy, &analysis(0.0, false), &mut state);
         assert!(!state.rss_over_budget);
         assert!(!state.cpu_over_budget);
         assert!(!state.leak_suspected);
+        assert_eq!(signal, SelfBudgetSignal::default());
+    }
+
+    #[test]
+    fn log_backpressure_transition_tracks_cadence_edges() {
+        use maekon_core::capture_gate::host_pressure::BackpressureConfig;
+        use maekon_core::models::system::HostPressureRegime;
+
+        let bp = HostBackpressureState::new(BackpressureConfig {
+            confirm_recovery_ticks: 2,
+            ..Default::default()
+        });
+        let mut signal_state = ResourceSignalState::default();
+
+        let warn_obs = bp.observe(
+            &HostPressureSnapshot {
+                regime: HostPressureRegime::StableWarning,
+                ..Default::default()
+            },
+            SelfBudgetSignal::default(),
+        );
+        log_backpressure_transition(warn_obs, &mut signal_state);
+        assert_eq!(
+            signal_state.last_cadence,
+            BackpressureCadence::ConservingCadence {
+                multiplier: 2,
+                max_heavy_workers: 1,
+            }
+        );
+
+        let crit_obs = bp.observe(
+            &HostPressureSnapshot {
+                regime: HostPressureRegime::Critical,
+                swapout_delta: 4,
+                ..Default::default()
+            },
+            SelfBudgetSignal::default(),
+        );
+        log_backpressure_transition(crit_obs, &mut signal_state);
+        assert_eq!(
+            signal_state.last_cadence,
+            BackpressureCadence::DeferHeavyKeepMetadata
+        );
+
+        // Two healthy ticks recover back to FullCadence.
+        let r1 = bp.observe(
+            &HostPressureSnapshot::default(),
+            SelfBudgetSignal::default(),
+        );
+        log_backpressure_transition(r1, &mut signal_state);
+        assert_eq!(
+            signal_state.last_cadence,
+            BackpressureCadence::DeferHeavyKeepMetadata
+        );
+        let r2 = bp.observe(
+            &HostPressureSnapshot::default(),
+            SelfBudgetSignal::default(),
+        );
+        log_backpressure_transition(r2, &mut signal_state);
+        assert_eq!(signal_state.last_cadence, BackpressureCadence::FullCadence);
+    }
+
+    #[tokio::test]
+    async fn sample_and_log_resource_budget_feeds_host_pressure_into_backpressure() {
+        use async_trait::async_trait;
+        use maekon_core::capture_gate::host_pressure::BackpressureConfig;
+        use maekon_core::error::CoreError;
+        use maekon_core::models::system::{HostPressureRegime, SystemMetrics};
+
+        struct FakeSystemMonitor {
+            pressure: HostPressureSnapshot,
+        }
+
+        #[async_trait]
+        impl SystemMonitor for FakeSystemMonitor {
+            async fn collect_metrics(&self) -> Result<SystemMetrics, CoreError> {
+                unreachable!("resource_health loop only polls collect_host_pressure")
+            }
+
+            async fn collect_host_pressure(&self) -> Result<HostPressureSnapshot, CoreError> {
+                Ok(self.pressure.clone())
+            }
+        }
+
+        let bp = HostBackpressureState::new(BackpressureConfig::default());
+        let tracker = Arc::new(MemoryTracker::new());
+        let mut signal_state = ResourceSignalState::default();
+        let monitor: Arc<dyn SystemMonitor> = Arc::new(FakeSystemMonitor {
+            pressure: HostPressureSnapshot {
+                regime: HostPressureRegime::Critical,
+                swapout_delta: 7,
+                ..Default::default()
+            },
+        });
+
+        sample_and_log_resource_budget(tracker, monitor, &mut signal_state, &bp).await;
+        assert_eq!(
+            bp.current_cadence(),
+            BackpressureCadence::DeferHeavyKeepMetadata
+        );
+        assert_eq!(
+            signal_state.last_cadence,
+            BackpressureCadence::DeferHeavyKeepMetadata
+        );
+        assert_eq!(
+            bp.diagnostics_snapshot().host_pressure_regime,
+            HostPressureRegime::Critical
+        );
     }
 }

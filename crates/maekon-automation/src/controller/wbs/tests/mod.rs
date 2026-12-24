@@ -345,7 +345,10 @@ impl maekon_core::ports::consent_manager::ConsentManagerPort for ConsentProbe {
 
 mod authorization;
 mod candidates;
+mod cell_write;
 mod execution;
+mod harness;
+mod operations;
 
 struct AuthorityFixture {
     _directory: tempfile::TempDir,

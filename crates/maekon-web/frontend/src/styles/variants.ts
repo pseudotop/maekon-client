@@ -1,13 +1,13 @@
 /**
- * Component variant tokens — backed by CSS custom properties via tokens.ts.
+ * Component variant tokens — backed by CSS custom properties via tokens.ts and lumina-tokens.css.
  */
 import { colors } from './tokens'
 
 export const buttonVariants = {
   variant: {
-    primary: `${colors.primary.DEFAULT} ${colors.primary.hover} ${colors.text.inverse} font-medium`,
-    secondary: 'bg-surface-muted hover:bg-active text-content font-medium',
-    ghost: `hover:bg-hover ${colors.text.secondary}`,
+    primary: `lumina-btn-primary ${colors.primary.DEFAULT} ${colors.primary.hover} text-cta-ink font-medium`,
+    secondary: 'lumina-btn-secondary bg-surface-elevated hover:bg-hover text-content font-medium',
+    ghost: `hover:bg-hover ${colors.text.secondary} hover:text-content`,
     danger: 'bg-semantic-error hover:bg-semantic-error-hover text-content-inverse font-medium',
     warning: 'bg-semantic-warning hover:bg-semantic-warning-hover text-content-inverse font-medium',
   },
@@ -21,12 +21,14 @@ export const buttonVariants = {
 
 export const cardVariants = {
   variant: {
-    default: colors.surface.elevated,
-    elevated: colors.surface.muted,
-    highlight: 'bg-brand-signal/10 border border-brand-signal/30',
-    interactive: 'bg-surface-elevated hover:bg-active cursor-pointer transition-colors',
-    danger: 'bg-surface-elevated border border-semantic-error/30',
-    accent: 'bg-surface-elevated border-brand-signal border-l-4',
+    default: `lumina-card ${colors.surface.elevated}`,
+    elevated: `lumina-card ${colors.surface.muted}`,
+    hero: `lumina-card-hero ${colors.surface.elevated}`,
+    well: 'lumina-well',
+    highlight: 'lumina-card bg-brand-signal/10 border border-brand-signal/30',
+    interactive: 'lumina-card bg-surface-elevated hover:bg-hover cursor-pointer transition-colors',
+    danger: 'lumina-card bg-surface-elevated border border-semantic-error/30',
+    accent: 'lumina-card bg-surface-elevated border-brand-signal border-l-4',
   },
   padding: {
     none: '',
@@ -38,8 +40,8 @@ export const cardVariants = {
 
 export const inputVariants = {
   variant: {
-    default: `${colors.surface.muted} border-DEFAULT`,
-    error: 'bg-surface-muted border-semantic-error',
+    default: 'lumina-well border-DEFAULT focus:bg-surface-elevated',
+    error: 'lumina-well border-semantic-error',
   },
   size: {
     sm: 'px-3 py-1.5 text-sm',
@@ -67,7 +69,7 @@ export const badgeVariants = {
 
 export const selectVariants = {
   variant: {
-    default: `${colors.surface.base} border-DEFAULT`,
+    default: `lumina-btn-secondary ${colors.surface.elevated} border-DEFAULT`,
   },
   size: {
     sm: 'px-3 py-1.5 text-sm',
@@ -77,11 +79,11 @@ export const selectVariants = {
 
 export const alertVariants = {
   variant: {
-    default: 'bg-surface-muted border border-DEFAULT text-content',
-    info: 'bg-semantic-info/10 border border-semantic-info/30 text-content',
-    success: 'bg-semantic-success/10 border border-semantic-success/30 text-content',
-    warning: 'bg-semantic-warning/10 border border-semantic-warning/30 text-content',
-    error: 'bg-semantic-error/10 border border-semantic-error/30 text-content',
+    default: 'lumina-well border border-DEFAULT text-content',
+    info: 'bg-semantic-info/10 border border-semantic-info/25 text-content',
+    success: 'bg-semantic-success/10 border border-semantic-success/25 text-content',
+    warning: 'bg-semantic-warning/10 border border-semantic-warning/25 text-content',
+    error: 'bg-semantic-error/10 border border-semantic-error/25 text-content',
   },
   iconColor: {
     default: 'text-content-secondary',

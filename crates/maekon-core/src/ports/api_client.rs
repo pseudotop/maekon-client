@@ -61,9 +61,11 @@ pub trait SseClient: Send + Sync {
     ///
     /// # Errors
     /// This method runs a connect/retry loop; transient failures are logged
-    /// and the loop reconnects with exponential backoff. The only `Err`
-    /// returned is `CoreError::Auth` (wire: `auth.failed`) when the session
-    /// token is rejected — re-auth required. All other failure classes
+    /// and the loop reconnects with exponential backoff. An `Err` means that
+    /// trying again the same way is pointless: `CoreError::Auth` (wire:
+    /// `auth.failed`) when the session token is rejected — re-auth required —
+    /// and `CoreError::NotFound` (wire: `not_found.resource_missing`) when the
+    /// server has no session with this id. All other failure classes
     /// (transport, 5xx, server restart) are handled internally via
     /// reconnect.
     async fn connect(

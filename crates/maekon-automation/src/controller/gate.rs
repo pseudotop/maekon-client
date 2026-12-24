@@ -1,23 +1,34 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tokio::sync::RwLock;
 
+use super::wbs::ValidatedWbsExecution;
 use crate::action_dispatcher::AutomationActionDispatcher;
-use crate::audit::AuditLogger;
+use crate::audit::{AuditError, AuditLogger};
 use crate::error::AutomationError;
 use crate::policy::{AuditLevel, PolicyClient};
 use crate::resolver;
 use maekon_core::config::SandboxConfig;
 use maekon_core::models::audit::AuditStatus;
+use maekon_core::models::automation::wbs::{
+    WbsAuditState, WbsDisposition, WbsExecutionView, WbsNativeOutcome, WbsReadbackState,
+};
 use maekon_core::models::automation::{
     AutomationAction, AutomationCommand, CommandOrigin, CommandResult,
 };
+use maekon_core::models::wbs_cell_apply::{WbsCellTargetError, WbsCellWriteOutcome};
 
 pub(super) const GUI_SESSION_POLICY_TOKEN: &str = "gui-session";
 pub(super) const INTENT_HINT_POLICY_TOKEN: &str = "intent-hint";
 pub(super) const SCENE_ACTION_POLICY_TOKEN: &str = "scene-action";
 pub(super) const WORKFLOW_STEP_POLICY_TOKEN: &str = "workflow-step";
+
+const WBS_APPLY: &str = "wbs_assignee_cell_apply";
+const WBS_APPLY_UNKNOWN: &str = "wbs_assignee_cell_apply_outcome_unknown";
+const WBS_IO_TIMEOUT: Duration = Duration::from_secs(7);
+/// Kept for the answer of a setter that began at the last allowed moment.
+const WBS_ANSWER_TIME: Duration = Duration::from_secs(2);
 
 // POLICY_TOKEN_VALIDATION_RESERVED_FOR_EXTERNAL_PRODUCERS:
 // The signed `PolicyClient::validate_command` path is intentionally reserved for
@@ -215,6 +226,169 @@ impl CommandExecutionGate {
         }
 
         Ok(result)
+    }
+}
+
+/// The typed path beside the generic one: one consumed WBS ticket, one literal
+/// cell update. It takes no command, changes no sandbox profile and builds no GUI
+/// action, so nothing but a validated ticket can reach the native setter.
+impl CommandExecutionGate {
+    pub(super) async fn execute_wbs(&self, input: &ValidatedWbsExecution) -> WbsExecutionView {
+        let started = Instant::now();
+        let view = |disposition, native, readback, audit| {
+            WbsExecutionView::new(
+                input.operation_id().clone(),
+                disposition,
+                native,
+                readback,
+                audit,
+            )
+        };
+        // Full audit is a hard precondition, so a refused start writes nothing.
+        let accepted = self.record_wbs(|audit| {
+            audit.try_log_start_if(
+                AuditLevel::Full,
+                input.operation_id().as_str(),
+                input.session_id().as_str(),
+                WBS_APPLY,
+            )
+        });
+        if !accepted.await {
+            return view(
+                WbsDisposition::Denied,
+                WbsNativeOutcome::NotStarted,
+                WbsReadbackState::NotRead,
+                WbsAuditState::NotStarted,
+            );
+        }
+        // Waiting for the audit may have outlived the ticket or the consent.
+        let native = match input.recheck().await {
+            Ok(()) => dispatch_wbs(input).await,
+            Err(_) => WbsNativeOutcome::NotStarted,
+        };
+        let readback = match native {
+            WbsNativeOutcome::WrittenUnverified
+            | WbsNativeOutcome::AlreadyAttempted
+            | WbsNativeOutcome::OutcomeUnknown => input.read_back().await,
+            WbsNativeOutcome::NotStarted
+            | WbsNativeOutcome::CancelledBeforeStart
+            | WbsNativeOutcome::Rejected => WbsReadbackState::NotRead,
+        };
+        let (disposition, action, status) = match (native, readback) {
+            (WbsNativeOutcome::WrittenUnverified, WbsReadbackState::Matches) => (
+                WbsDisposition::AppliedVerified,
+                WBS_APPLY,
+                AuditStatus::Completed,
+            ),
+            (WbsNativeOutcome::WrittenUnverified, _) => (
+                WbsDisposition::ReadbackMismatch,
+                WBS_APPLY,
+                AuditStatus::Failed,
+            ),
+            (WbsNativeOutcome::CancelledBeforeStart, _) => (
+                WbsDisposition::CancelledBeforeStart,
+                WBS_APPLY,
+                AuditStatus::Failed,
+            ),
+            (WbsNativeOutcome::NotStarted | WbsNativeOutcome::Rejected, _) => {
+                (WbsDisposition::Denied, WBS_APPLY, AuditStatus::Denied)
+            }
+            (WbsNativeOutcome::AlreadyAttempted, _) => (
+                WbsDisposition::AlreadyAttempted,
+                WBS_APPLY_UNKNOWN,
+                AuditStatus::Timeout,
+            ),
+            (WbsNativeOutcome::OutcomeUnknown, _) => (
+                WbsDisposition::OutcomeUnknown,
+                WBS_APPLY_UNKNOWN,
+                AuditStatus::Timeout,
+            ),
+        };
+        let completed = self.record_wbs(|audit| {
+            audit.try_log_with_status_and_time(
+                AuditLevel::Full,
+                input.operation_id().as_str(),
+                input.session_id().as_str(),
+                action,
+                status,
+                // The audit masks `name=Value` as a possible key, so keep them apart.
+                &format!("native: {native:?}, readback: {readback:?}"),
+                started.elapsed().as_millis() as u64,
+            )
+        });
+        // A lost terminal entry cannot undo the write, but it is not a success.
+        if completed.await {
+            view(
+                disposition,
+                native,
+                readback,
+                WbsAuditState::CompletionAccepted,
+            )
+        } else {
+            view(
+                WbsDisposition::AuditCompletionFailed,
+                native,
+                readback,
+                WbsAuditState::CompletionRejected,
+            )
+        }
+    }
+
+    /// Whether a durable sink accepted the entry within the bound.
+    async fn record_wbs(
+        &self,
+        entry: impl FnOnce(&mut AuditLogger) -> Result<(), AuditError>,
+    ) -> bool {
+        match tokio::time::timeout(WBS_IO_TIMEOUT, self.audit_logger.write()).await {
+            Ok(mut audit) => audit.has_persistence() && entry(&mut audit).is_ok(),
+            Err(_) => false,
+        }
+    }
+}
+
+/// Call the adapter once and wait for its answer. A wait that ends early does not
+/// prove that the queued native setter stopped, so it is unknown, never a refusal.
+/// The setter must begin early enough to answer within the wait, so a write still
+/// queued at its end comes too late. When the session ends sooner, dropping the call
+/// is all the adapter sees, and it has to withdraw the queued write by itself.
+async fn dispatch_wbs(input: &ValidatedWbsExecution) -> WbsNativeOutcome {
+    let end = Instant::now() + WBS_IO_TIMEOUT;
+    let apply = input.apply(end - WBS_ANSWER_TIME);
+    tokio::pin!(apply);
+    let limit = tokio::time::sleep_until(end.into());
+    tokio::pin!(limit);
+    let mut checks = tokio::time::interval(Duration::from_millis(50));
+    let result = loop {
+        tokio::select! {
+            biased;
+            result = &mut apply => break result,
+            _ = &mut limit => return WbsNativeOutcome::OutcomeUnknown,
+            _ = checks.tick() => if input.revalidate().is_err() {
+                return WbsNativeOutcome::OutcomeUnknown;
+            },
+        }
+    };
+    match result {
+        Ok(WbsCellWriteOutcome::WrittenUnverified) => WbsNativeOutcome::WrittenUnverified,
+        Ok(WbsCellWriteOutcome::AlreadyAttempted) => WbsNativeOutcome::AlreadyAttempted,
+        Err(WbsCellTargetError::CancelledBeforeStart) => WbsNativeOutcome::CancelledBeforeStart,
+        // The adapter lost track of a call that may have reached the cell.
+        Err(
+            WbsCellTargetError::OutcomeUnknown
+            | WbsCellTargetError::Unavailable
+            | WbsCellTargetError::ReadbackMismatch,
+        ) => WbsNativeOutcome::OutcomeUnknown,
+        // The port allows these only when the setter did not change the cell.
+        Err(
+            WbsCellTargetError::Unsupported
+            | WbsCellTargetError::InvalidInput
+            | WbsCellTargetError::StaleTarget
+            | WbsCellTargetError::ReadOnly
+            | WbsCellTargetError::Protected
+            | WbsCellTargetError::UnsupportedSelection
+            | WbsCellTargetError::FormulaCell
+            | WbsCellTargetError::WriteFailed,
+        ) => WbsNativeOutcome::Rejected,
     }
 }
 

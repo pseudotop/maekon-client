@@ -21,6 +21,19 @@ pub(in crate::scheduler) async fn run_periodic_regime_detection(
     ts: &mut AdaptiveTriggerState,
     now: DateTime<Utc>,
 ) {
+    run_periodic_regime_detection_with_backpressure(
+        ts,
+        now,
+        crate::scheduler::host_backpressure::global_host_backpressure(),
+    )
+    .await;
+}
+
+pub(in crate::scheduler) async fn run_periodic_regime_detection_with_backpressure(
+    ts: &mut AdaptiveTriggerState,
+    now: DateTime<Utc>,
+    backpressure: &crate::scheduler::host_backpressure::HostBackpressureState,
+) {
     let on_demand = ts
         .recluster_requested
         .load(std::sync::atomic::Ordering::Relaxed);
@@ -33,6 +46,12 @@ pub(in crate::scheduler) async fn run_periodic_regime_detection(
     let should_detect = on_demand || periodic_due;
 
     if !should_detect {
+        return;
+    }
+
+    if !backpressure.allows_heavy_work() {
+        backpressure.record_deferred_heavy_task();
+        debug!("regime detection deferred due to host pressure backpressure");
         return;
     }
 
@@ -104,16 +123,17 @@ pub(in crate::scheduler) async fn run_periodic_regime_detection(
             if has_strategy {
                 run_constrained_clustering(ts, &features, now).await;
             } else {
-                // Offload heavy k-means to blocking thread to avoid stalling monitor loop
+                // Offload heavy k-means to a utility-QoS blocking worker thread
                 let detector = ts.regime_detector.clone();
                 let features_owned = features;
-                let detected =
-                    tokio::task::spawn_blocking(move || detector.detect(&features_owned))
-                        .await
-                        .unwrap_or_else(|e| {
-                            warn!("regime detection task panicked: {e}");
-                            vec![]
-                        });
+                let detected = crate::scheduler::worker_qos::spawn_utility_blocking(move || {
+                    detector.detect(&features_owned)
+                })
+                .await
+                .unwrap_or_else(|e| {
+                    warn!("regime detection task panicked: {e}");
+                    vec![]
+                });
                 if !detected.is_empty() {
                     info!(
                         count = detected.len(),
@@ -259,9 +279,9 @@ async fn run_constrained_clustering(
         );
     }
 
-    // Offload heavy clustering to blocking thread to avoid stalling monitor loop
+    // Offload heavy clustering to a utility-QoS blocking worker thread
     let features_owned = features.to_vec();
-    let blocking_result = tokio::task::spawn_blocking(move || {
+    let blocking_result = crate::scheduler::worker_qos::spawn_utility_blocking(move || {
         recluster_with_panic_capture(facade, |facade| {
             facade.recluster_with_constraints(&features_owned, &constraints, now)
         })
@@ -302,13 +322,14 @@ async fn run_constrained_clustering(
             // Fallback to legacy k-means via RegimeDetector
             let detector_clone = ts.regime_detector.clone();
             let features_for_fallback = features.to_vec();
-            let detected =
-                tokio::task::spawn_blocking(move || detector_clone.detect(&features_for_fallback))
-                    .await
-                    .unwrap_or_else(|e| {
-                        warn!("fallback k-means task panicked: {e}");
-                        vec![]
-                    });
+            let detected = crate::scheduler::worker_qos::spawn_utility_blocking(move || {
+                detector_clone.detect(&features_for_fallback)
+            })
+            .await
+            .unwrap_or_else(|e| {
+                warn!("fallback k-means task panicked: {e}");
+                vec![]
+            });
             if !detected.is_empty() {
                 info!(
                     count = detected.len(),

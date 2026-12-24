@@ -514,6 +514,12 @@ pub struct AiSessionSettings {
     pub max_output_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<serde_json::Value>,
+    /// ACP execution mode for new CLI chat sessions; only modes that keep asking (#14325).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_mode: Option<String>,
+    /// ACP thinking level for new CLI chat sessions (#14325).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acp_thought_level: Option<String>,
 }
 
 mod optional_u64_decimal_string {
@@ -564,6 +570,8 @@ impl Default for AiSessionSettings {
             daily_token_budget: None,
             max_output_tokens: default_max_output_tokens(),
             thinking: None,
+            acp_mode: None,
+            acp_thought_level: None,
         }
     }
 }

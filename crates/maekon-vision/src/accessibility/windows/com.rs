@@ -1,4 +1,4 @@
-//! COM operations for Windows UIAutomation accessibility extraction.
+//! COM operations for Windows UIAutomation tree extraction.
 //!
 //! All functions in this module require COM to be initialized on the calling
 //! thread before invocation. They are intended to be called exclusively from
@@ -28,22 +28,17 @@
 
 use std::ptr;
 
-use zeroize::Zeroizing;
-
 use windows::core::BSTR;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-use windows::Win32::System::Variant::VT_BSTR;
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationCacheRequest, IUIAutomationElement,
     IUIAutomationTreeWalker, TreeScope, TreeScope_Children, TreeScope_Element,
     UIA_BoundingRectanglePropertyId, UIA_ControlTypePropertyId, UIA_NamePropertyId,
-    UIA_ValueValuePropertyId,
 };
 
 use maekon_core::models::focused_element::ElementRect;
 
 use super::roles::control_type_to_role;
-use super::types::RawFocusedElement;
 
 const UIA_WINDOW_CONTROL_TYPE_ID: i32 = 50032;
 const MAX_WINDOW_ROOT_ASCENT: usize = 32;
@@ -78,94 +73,6 @@ fn bstr_to_opt_string(bstr: &BSTR) -> Option<String> {
         None
     } else {
         Some(bstr.to_string())
-    }
-}
-
-// ── Focused element extraction ────────────────────────────────────────────────
-
-/// Extract focused element data via COM UIAutomation API.
-///
-/// Returns `None` if COM initialization fails, no element is focused,
-/// or any step in the extraction chain fails. Errors are logged at
-/// debug level to avoid noise under normal operation.
-///
-/// SAFETY: Performs COM calls that are `unsafe` in the `windows` crate.
-/// Must be called from `spawn_blocking` to avoid blocking the tokio runtime.
-pub(super) fn extract_via_uia() -> Option<RawFocusedElement> {
-    unsafe {
-        // Step 1: Initialize COM (COINIT_MULTITHREADED = 0x0)
-        let hr = windows_sys::Win32::System::Com::CoInitializeEx(
-            ptr::null(),
-            windows_sys::Win32::System::Com::COINIT_MULTITHREADED as u32,
-        );
-        // S_OK (0) or S_FALSE (1, already initialized) are both acceptable.
-        if hr < 0 {
-            tracing::debug!(hresult = hr, "CoInitializeEx failed");
-            return None;
-        }
-        let _com_guard = ComGuard;
-
-        // Step 2: Create IUIAutomation instance (type-safe)
-        let automation: IUIAutomation =
-            match CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
-                Ok(a) => a,
-                Err(e) => {
-                    tracing::debug!(error = %e, "CoCreateInstance(CUIAutomation) failed");
-                    return None;
-                }
-            };
-
-        // Step 3: GetFocusedElement
-        let element: IUIAutomationElement = match automation.GetFocusedElement() {
-            Ok(el) => el,
-            Err(e) => {
-                tracing::debug!(error = %e, "GetFocusedElement returned no element");
-                return None;
-            }
-        };
-
-        // Step 4a: CurrentControlType → role
-        let role = match element.CurrentControlType() {
-            Ok(ct) => control_type_to_role(ct.0).to_string(),
-            Err(_) => "Unknown".to_string(),
-        };
-
-        // Step 4b: CurrentName → label
-        let name = match element.CurrentName() {
-            Ok(bstr) => bstr_to_opt_string(&bstr).map(Zeroizing::new),
-            Err(_) => None,
-        };
-
-        // Step 4c: CurrentBoundingRectangle → position
-        let position = match element.CurrentBoundingRectangle() {
-            Ok(rect) => rect_to_element_rect(&rect),
-            Err(_) => None,
-        };
-
-        // Step 4d: GetCurrentPropertyValue(UIA_ValueValuePropertyId) → text value
-        let value = match element.GetCurrentPropertyValue(UIA_ValueValuePropertyId) {
-            Ok(variant) => {
-                if variant.vt() == VT_BSTR {
-                    // SAFETY: vt() confirmed VT_BSTR, so bstrVal is valid.
-                    // bstrVal is ManuallyDrop<BSTR> in windows 0.62 — clone to avoid double-free.
-                    let bstr = std::mem::ManuallyDrop::into_inner(
-                        variant.Anonymous.Anonymous.Anonymous.bstrVal.clone(),
-                    );
-                    bstr_to_opt_string(&bstr).map(Zeroizing::new)
-                } else {
-                    None
-                }
-            }
-            Err(_) => None,
-        };
-
-        // element, automation are dropped here — Release called automatically
-        Some(RawFocusedElement {
-            role,
-            name,
-            value,
-            position,
-        })
     }
 }
 

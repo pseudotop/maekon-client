@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 
-/** The native picker owns access to the files. Only an attempt ID crosses from the WebView. */
+/** The native picker owns the files. The WebView never supplies a price, path or digest. */
 const nativeReasons = [
   'unreadable',
   'too_large',
@@ -59,7 +59,7 @@ export type QuoteOutcome =
   | { outcome: 'cancelled' }
   | { outcome: 'superseded' }
   | { outcome: 'unverified'; reason: ReviewFailure }
-  | { outcome: 'reviewed'; review: QuoteReview }
+  | { outcome: 'reviewed'; review: QuoteReview; guidance?: { attemptId: string; durationMs: number } }
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -128,7 +128,10 @@ function reviewed(value: unknown): value is QuoteReview {
   )
 }
 
-export async function reviewPurchaseQuote(action: 'select' | 'cancel', attemptId: string): Promise<QuoteOutcome> {
+export async function reviewPurchaseQuote(
+  action: 'select' | 'select_for_guidance' | 'cancel',
+  attemptId: string,
+): Promise<QuoteOutcome> {
   let response: unknown
   try {
     response = await invoke<unknown>('review_purchase_quote', { request: { action, attempt_id: attemptId } })
@@ -141,8 +144,49 @@ export async function reviewPurchaseQuote(action: 'select' | 'cancel', attemptId
       const reason = nativeReasons.find((nativeReason) => nativeReason === response.reason)
       if (reason) return { outcome: 'unverified', reason }
     }
-    if (action === 'select' && response.outcome === 'reviewed' && reviewed(response.review))
+    if (action !== 'cancel' && response.outcome === 'reviewed' && reviewed(response.review)) {
+      if (action === 'select_for_guidance' && response.review.status === 'match') {
+        const durationMs = response.guidance_ms
+        if (!natural(durationMs) || durationMs === 0 || durationMs > 300_000) {
+          return { outcome: 'unverified', reason: 'invalid_response' }
+        }
+        return { outcome: 'reviewed', review: response.review, guidance: { attemptId, durationMs } }
+      }
       return { outcome: 'reviewed', review: response.review }
+    }
   }
   return { outcome: 'unverified', reason: 'invalid_response' }
+}
+
+const sourceIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i
+
+/** A source ID identifies one native row. It never authorizes external input. */
+export async function verifyUnitPrice(
+  attemptId: string,
+  rowIndex: number,
+  sourceId?: string,
+): Promise<{ sourceId: string } | 'changed' | null> {
+  if (!natural(rowIndex) || rowIndex > 0xffff_ffff) return null
+  if (sourceId !== undefined && !sourceIdPattern.test(sourceId)) return null
+  const request = sourceId
+    ? { action: 'recheck_price', attempt_id: attemptId, source_id: sourceId }
+    : { action: 'choose_price', attempt_id: attemptId, row_index: rowIndex }
+  try {
+    const reply = await invoke<unknown>('review_purchase_quote', { request })
+    if (record(reply) && reply.outcome === 'unverified' && reply.reason === 'saved_copy_changed') return 'changed'
+    if (
+      record(reply) &&
+      reply.outcome === 'price_ready' &&
+      reply.row_index === rowIndex &&
+      text(reply.source_id) &&
+      sourceIdPattern.test(reply.source_id) &&
+      (sourceId === undefined || reply.source_id === sourceId)
+    ) {
+      return { sourceId: reply.source_id }
+    }
+  } catch {
+    // A native error may contain sensitive file or workbook details.
+    return null
+  }
+  return null
 }

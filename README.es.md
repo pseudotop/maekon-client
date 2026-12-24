@@ -25,7 +25,7 @@ El canal público es un prerelease temprano para Global Alpha por invitación. N
 
 ## Inicio Rápido desde Source Build
 
-El repositorio público ya está disponible y este source snapshot apunta al release candidate `v0.0.1-rc.13`. Trátelo como publicado solo cuando existan el GitHub Release y sus artefactos correspondientes. Como el endpoint `latest` de GitHub excluye prereleases, use los comandos con versión fijada de la guía de instalación para validar binarios. Para desarrollo y builds de debug, ejecute Maekon desde un source checkout local.
+El repositorio público ya está disponible y este source snapshot apunta al release candidate `v0.0.1-rc.14`. Trátelo como publicado solo cuando existan el GitHub Release y sus artefactos correspondientes. Como el endpoint `latest` de GitHub excluye prereleases, use los comandos con versión fijada de la guía de instalación para validar binarios. Para desarrollo y builds de debug, ejecute Maekon desde un source checkout local.
 
 ```bash
 git clone https://github.com/pseudotop/maekon-client.git
@@ -137,7 +137,7 @@ Este repositorio es una **exportación de instantáneas verificadas** de la fuen
 ## Requisitos
 
 - Rust 1.95.0 o posterior
-- macOS 10.15+ / Windows 10+ / Linux x64 (se recomienda X11; en Wayland no están disponibles el panel de seguimiento, la superposición ni «Encontrar mi siguiente paso»)
+- macOS 10.15+ / Windows 10+ / Linux x64 (se recomienda X11; en Wayland no están disponibles la captura de pantalla, el panel de seguimiento, la superposición ni «Encontrar mi siguiente paso»)
 
 ### Limitaciones por plataforma
 
@@ -146,6 +146,7 @@ No todas las funciones están disponibles en todos los sistemas operativos. La t
 | Función | macOS | Windows | Linux (X11) | Linux (Wayland) |
 | --- | --- | --- | --- | --- |
 | Bandeja del sistema | Sí | Sí | No | No |
+| Captura de pantalla | Sí | Sí | Sí (sin verificar) | No |
 | Panel de seguimiento y «Encontrar mi siguiente paso» | Sí | Sí | Sí (sin verificar) | No |
 | Superposición | Sí | Sí | Sí (sin verificar) | No |
 | OCR local | Sí (Vision) | Sí (Windows OCR) | No | No |
@@ -209,6 +210,8 @@ MAEKON_TARGET_HARD_LIMIT_MB=6144 \
 ./scripts/cargo-cache.sh run -p maekon-app -- --offline
 ```
 
+En este modo la aplicación no busca actualizaciones; instale usted mismo las versiones nuevas.
+
 El modo conectado es solo de vista previa y está intencionalmente restringido tras una configuración explícita de servidor/autenticación.
 Use el modo autónomo como la ruta predeterminada de Global Alpha a menos que su entorno haya validado el modo conectado.
 
@@ -257,22 +260,22 @@ Guía de instalación completa:
 
 ### Instalación Rápida (Terminal)
 
-Ejecute los siguientes comandos fijados a `v0.0.1-rc.13` únicamente después de que el GitHub Release correspondiente publique sus artefactos.
+Ejecute los siguientes comandos fijados a `v0.0.1-rc.14` únicamente después de que el GitHub Release correspondiente publique sus artefactos.
 
 macOS / Linux:
 ```bash
 curl -fsSL -o /tmp/maekon-install.sh \
-  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.sh
-MAEKON_VERSION=v0.0.1-rc.13 bash /tmp/maekon-install.sh --require-signature
+  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.14/scripts/install.sh
+MAEKON_VERSION=v0.0.1-rc.14 bash /tmp/maekon-install.sh --require-signature
 ```
 
 Windows (PowerShell):
 ```powershell
 $tmp = Join-Path $env:TEMP "maekon-install.ps1"
 Invoke-WebRequest -UseBasicParsing `
-  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.ps1" `
+  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.14/scripts/install.ps1" `
   -OutFile $tmp
-powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.13 -RequireSignature
+powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.14 -RequireSignature
 ```
 
 ### Recursos de Lanzamiento

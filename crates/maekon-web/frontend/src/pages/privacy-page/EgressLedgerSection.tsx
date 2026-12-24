@@ -20,9 +20,21 @@ import { useTranslation } from 'react-i18next'
 import { fetchEgressLedger } from '../../api/client'
 import type { EgressLedgerEntry } from '../../api/contracts'
 import { SupportDetails } from '../../components/SupportDetails'
-import { Alert, Badge, type BadgeProps, Card, CardTitle, EmptyState, Select, Spinner } from '../../components/ui'
+import {
+  Alert,
+  Badge,
+  type BadgeProps,
+  Card,
+  CardTitle,
+  DuotoneIconTile,
+  EmptyState,
+  Select,
+  Spinner,
+  StatusIndicator,
+  TechnicalDetail,
+} from '../../components/ui'
 import { useErrorDisplay } from '../../i18n/errorDisplay'
-import { typography } from '../../styles/tokens'
+import { iconSize, machined, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
 import { formatBytes, formatDateTime, formatNumber } from '../../utils/formatters'
 import AiUsageCard from './AiUsageCard'
@@ -94,6 +106,24 @@ export default function EgressLedgerSection() {
   const ledgerLikelyEmpty = range === 'all' && disposition === 'all' && rawEntries.length === 0
   const loadError = isError ? describeError(error, t('errors.tryAgainLater')) : null
 
+  const shieldStats = useMemo(() => {
+    let captureBlocked = 0
+    let egressBlocked = 0
+    let uploaded = 0
+    let uploadedBytes = 0
+    const sinks = new Set<string>()
+    for (const entry of rawEntries) {
+      sinks.add(entry.destination)
+      if (entry.disposition === 'capture_blocked') captureBlocked += 1
+      else if (entry.disposition === 'blocked') egressBlocked += 1
+      else if (entry.disposition === 'uploaded') {
+        uploaded += 1
+        uploadedBytes += entry.byte_count
+      }
+    }
+    return { captureBlocked, egressBlocked, uploaded, uploadedBytes, uniqueSinks: sinks.size }
+  }, [rawEntries])
+
   return (
     <>
       {/* #9466: spend + egress are two faces of one trust surface. */}
@@ -101,6 +131,51 @@ export default function EgressLedgerSection() {
       <Card id="section-egress" variant="default" padding="lg">
         <CardTitle className="mb-1">{t('privacy.egress.title')}</CardTitle>
         <p className="mb-4 text-content-secondary text-sm">{t('privacy.egress.description')}</p>
+
+        {!isLoading && !isError && (
+          <div className={cn(machined.well, 'mb-4 space-y-3 p-4')} data-testid="shield-plain-summary">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <DuotoneIconTile size="sm" icon={<ShieldCheck className={iconSize.sm} aria-hidden="true" />} />
+                <div>
+                  <p className={cn(typography.label, 'text-content')}>
+                    {shieldStats.uploaded === 0
+                      ? t(
+                          'luminaHubs.shield.zeroUploadHeadline',
+                          'Zero bytes sent outside this PC in the selected period.',
+                        )
+                      : t('luminaHubs.shield.activeHeadline', {
+                          captureBlocked: shieldStats.captureBlocked,
+                          blocked: shieldStats.egressBlocked,
+                          uploaded: shieldStats.uploaded,
+                          bytes: formatBytes(shieldStats.uploadedBytes),
+                          defaultValue:
+                            'Sensitive apps skipped {{captureBlocked}} times · Blocked {{blocked}} · Approved transfers {{uploaded}} ({{bytes}})',
+                        })}
+                  </p>
+                  <p className={cn(typography.caption, 'text-content-secondary')}>
+                    {t(
+                      'luminaHubs.shield.plainReassurance',
+                      'Actual screen contents and personal text are never recorded in this transfer log.',
+                    )}
+                  </p>
+                </div>
+              </div>
+              <StatusIndicator
+                tone="connected"
+                label={t('luminaHubs.shield.guardActiveBadge', 'Local privacy gate active')}
+              />
+            </div>
+
+            <TechnicalDetail summary={t('luminaHubs.shield.technicalSummary')}>
+              <div className="grid gap-1 sm:grid-cols-3">
+                <div>{t('luminaHubs.shield.metaRange', { value: range })}</div>
+                <div>{t('luminaHubs.shield.metaRecords', { count: rawEntries.length })}</div>
+                <div>{t('luminaHubs.shield.metaDestinations', { count: shieldStats.uniqueSinks })}</div>
+              </div>
+            </TechnicalDetail>
+          </div>
+        )}
 
         {/* Filters */}
         <div className="mb-4 flex flex-wrap gap-4">

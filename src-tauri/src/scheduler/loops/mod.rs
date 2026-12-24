@@ -9,7 +9,7 @@ mod helpers;
 mod intelligence;
 mod intervals;
 mod monitor;
-mod monitor_phases;
+pub(super) mod monitor_phases;
 mod network;
 pub(crate) mod os_permission_helper;
 mod resource_health;

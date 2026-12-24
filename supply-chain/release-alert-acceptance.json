@@ -1,18 +1,11 @@
 {
   "dependabot": [
     {
-      "package": "pillow",
+      "advisory": "GHSA-rr9w-vmjp-9cg9",
       "manifest": "scripts/requirements-training.txt",
-      "accepted_until": "2026-10-31",
-      "accepted_at": "2026-07-23",
-      "reason": "Pillow < 12.3.0 advisories affect only the offline ML-training helper scripts (scripts/requirements-training.txt). The dependency is never installed into, bundled with, or executed by shipped client artifacts (DMG/MSI/DEB). Upgrading past the deliberate <12.0 cap requires separate training-pipeline validation; re-triage before 2026-10-31."
-    },
-    {
-      "package": "Pillow",
-      "manifest": "scripts/requirements-training.txt",
-      "accepted_until": "2026-10-31",
-      "accepted_at": "2026-07-23",
-      "reason": "Case-variant duplicate of the pillow entry above — Dependabot reports the same requirements-training.txt advisories under both spellings and the gate matches package names exactly."
+      "accepted_until": "2027-01-21",
+      "accepted_at": "2026-12-24",
+      "reason": "CVE-2026-137940: Pillow's ImageMath integer divide and modulo crash the process when INT32_MIN is divided by -1 on a mode-I image. No fixed release exists yet (checked 2026-12-24: PyPI latest is 13.0.0, which the advisory lists as last affected; the upstream fix, python-pillow/Pillow#10641, was merged on 2026-11-27 and the next scheduled release is 13.1.0 on 2027-01-02). In this repository only the offline ML-training script scripts/train_gui_classifier.py needs Pillow, through torchvision, which requires it. No code here uses ImageMath and no workflow installs scripts/requirements-training.txt, so Pillow is never installed into, bundled with, or executed by shipped client artifacts (DMG/PKG/MSI/DEB). Bound to this advisory so a future Pillow advisory re-blocks; the package key is left out because Dependabot reports the name as both pillow and Pillow and the gate matches names exactly. Re-open when a fixed Pillow is released: raise the <12.0 cap to it after validating the training script, then drop this entry; re-triage before 2027-01-21 (#14595)."
     },
     {
       "advisory": "GHSA-wrw7-89jp-8q8g",

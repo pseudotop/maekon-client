@@ -22,6 +22,12 @@ pub trait AudioCapturePort: Send + Sync {
     /// Stop capturing and return the accumulated audio buffer (16kHz mono).
     fn stop(&self) -> Result<AudioBuffer, CoreError>;
 
+    /// Immediately close an active capture stream and discard any buffered audio
+    /// without handing samples to speech recognition (#14446).
+    fn cancel_capture(&self) -> Result<(), CoreError> {
+        self.stop().map(|_| ())
+    }
+
     /// Whether currently capturing (PTT mode).
     fn is_capturing(&self) -> bool;
 
