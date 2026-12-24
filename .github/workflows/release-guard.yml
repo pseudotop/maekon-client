@@ -87,10 +87,12 @@ jobs:
 
       - name: Delete invalid manual release
         if: steps.release.outputs.valid != 'true'
+        env:
+          RESOLVED_RELEASE_ID: ${{ steps.release.outputs.release_id }}
         shell: bash
         run: |
           set -euo pipefail
-          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${{ steps.release.outputs.release_id }}"
+          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${RESOLVED_RELEASE_ID}"
           echo "::error::Deleted invalid release for ${TAG_NAME}. Only workflow-created releases with assets are allowed."
           exit 1
 
@@ -114,7 +116,7 @@ jobs:
             --pattern 'maekon-macos-universal.pkg*' \
             --pattern 'notarization-final-byte-manifest.json*'
 
-          python3 -m pip install --upgrade pynacl
+          python3 -m pip install --disable-pip-version-check "pynacl==1.5.0"
           python3 - <<'PY'
           import base64
           import hashlib
@@ -176,13 +178,17 @@ jobs:
 
       - name: Delete release with invalid macOS sidecars
         if: failure() && steps.release.outputs.valid == 'true'
+        env:
+          RESOLVED_RELEASE_ID: ${{ steps.release.outputs.release_id }}
         shell: bash
         run: |
           set -euo pipefail
-          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${{ steps.release.outputs.release_id }}"
+          gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${RESOLVED_RELEASE_ID}"
           echo "::error::Deleted invalid release for ${TAG_NAME}: final byte sidecar validation failed."
           exit 1
 
       - name: Confirm valid release
         if: steps.release.outputs.valid == 'true'
-        run: echo "Release ${TAG_NAME} is valid with ${{ steps.release.outputs.asset_count }} assets."
+        env:
+          ASSET_COUNT: ${{ steps.release.outputs.asset_count }}
+        run: echo "Release ${TAG_NAME} is valid with ${ASSET_COUNT} assets."

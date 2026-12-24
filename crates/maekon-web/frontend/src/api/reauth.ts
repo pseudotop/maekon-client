@@ -12,6 +12,7 @@
 
 import { isApiErrorCode } from './client'
 import type { ExportDataType } from './contracts'
+import { isIpcError } from './desktop'
 
 async function invokeDesktop<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const { invoke } = await import('@tauri-apps/api/core')
@@ -24,13 +25,15 @@ export type ReauthMethod = 'biometric' | 'pin'
 /**
  * Result of a re-authentication attempt (tagged union). Only `authenticated`
  * opens the gate. Matches the Rust `ReauthOutcome`'s
- * `#[serde(tag="outcome", content="detail")]` shape.
+ * `#[serde(tag="outcome", content="detail")]` shape. `locked_out` carries the
+ * seconds left before PIN attempts are accepted again (#14323).
  */
 export type ReauthOutcome =
   | { outcome: 'authenticated' }
   | { outcome: 'cancelled' }
   | { outcome: 'failed'; detail: string }
   | { outcome: 'unsupported' }
+  | { outcome: 'locked_out'; detail: number }
 
 /** Re-authentication status + platform capabilities + PIN enrollment state. */
 export interface ReauthStatus {
@@ -40,6 +43,8 @@ export interface ReauthStatus {
   readonly idle_timeout_secs: number
   /** Whether a currently-valid re-auth session exists (i.e. whether viewing is allowed right now). */
   readonly authenticated: boolean
+  /** Seconds until the current session expires (rounded up); `null` when disabled or locked. */
+  readonly expires_in_secs?: number | null
   /** Whether OS biometrics are currently available. */
   readonly biometric_available: boolean
   /** Biometric method name ("Touch ID" etc). `null` when unavailable. */
@@ -51,6 +56,16 @@ export interface ReauthStatus {
 /** Only capture metadata exports are protected by the capture-history gate. */
 export function requiresCaptureReauthForExport(dataType: ExportDataType, error: unknown): boolean {
   return dataType === 'frames' && isApiErrorCode(error, 'auth.reauth_required')
+}
+
+/**
+ * Whether a re-auth settings command refused a change that weakens the gate
+ * (PIN enroll/replace/remove, disabling, a longer idle timeout) because no
+ * re-authentication succeeded in the backend's step-up window (#14318). The
+ * settings UI then re-authenticates and retries the change once.
+ */
+export function requiresStepUpReauth(error: unknown): boolean {
+  return isIpcError(error) && error.code === 'auth.reauth_required'
 }
 
 /** Fetches the current re-authentication status. */
@@ -77,7 +92,7 @@ export function clearCaptureReauthPin(): Promise<void> {
   return invokeDesktop<void>('clear_capture_reauth_pin')
 }
 
-/** Immediately locks the re-auth session (app foreground re-entry / manual lock). */
+/** Immediately locks the re-auth session ("Lock now"). Hiding the app does not lock. */
 export function lockCaptureReauth(): Promise<void> {
   return invokeDesktop<void>('lock_capture_reauth')
 }

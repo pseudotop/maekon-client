@@ -16,15 +16,20 @@ mod migration;
 mod path_resolution;
 pub(crate) mod persistence;
 
-pub use path_resolution::{config_dir, data_dir, keychain_service_name, managed_config_dir};
+pub use path_resolution::{
+    app_dir_name, config_dir, data_dir, flavored_identifier, keychain_service_name,
+    managed_config_dir,
+};
 
 use crate::config::{load_managed_config, AppConfig, ManagedConfig};
 use crate::error::CoreError;
+use crate::models::storage_records::EgressLedgerRecord;
+use crate::ports::egress_ledger::EgressLedgerSink;
 use parking_lot::Mutex;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak};
 use tokio::sync::watch;
 use tracing::{debug, error, info, warn};
 
@@ -59,6 +64,114 @@ fn blocking_io<T>(f: impl FnOnce() -> T) -> T {
         }
         // current_thread runtime, or called outside any tokio runtime.
         _ => f(),
+    }
+}
+
+/// #14315: a desktop process has one immutable MDM policy. Bind it once, before
+/// starting any provider runtime. Looking up the policy at dispatch also covers
+/// short-lived clients created by discovery, fallbacks and interactive sessions.
+static AI_EGRESS: OnceLock<ManagedAiEgress> = OnceLock::new();
+
+struct ManagedAiEgress {
+    hosts: Vec<String>,
+    // The composition root supplies the HTTP transport's URL parser. The
+    // domain never splits endpoint strings or performs DNS lookups.
+    parse_host: fn(&str) -> Option<String>,
+    ledger: Weak<dyn EgressLedgerSink>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AiEgress {
+    Ocr,
+    Llm,
+    Stt,
+    Embedding,
+    ModelCatalog,
+    Probe,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiTransport {
+    Unmanaged,
+    Managed,
+}
+
+impl ManagedAiEgress {
+    fn allows(&self, endpoint: &str) -> bool {
+        (self.parse_host)(endpoint)
+            .is_some_and(|host| self.hosts.iter().any(|h| h.eq_ignore_ascii_case(&host)))
+    }
+
+    fn record_denial(&self, surface: AiEgress) {
+        // Only a closed set of categories can reach the ledger. URLs may
+        // include credentials, identifiable paths, query parameters or PII.
+        let record = EgressLedgerRecord {
+            record_id: uuid::Uuid::new_v4().to_string(),
+            event_type: "ManagedAiEgress".into(),
+            event_id: None,
+            byte_count: 0,
+            recipient_count: 0,
+            destination: match surface {
+                AiEgress::Ocr => "ai.ocr",
+                AiEgress::Llm => "ai.llm",
+                AiEgress::Stt => "ai.stt",
+                AiEgress::Embedding => "ai.embedding",
+                AiEgress::ModelCatalog => "ai.model_catalog",
+                AiEgress::Probe => "ai.probe",
+            }
+            .into(),
+            disposition: "blocked".into(),
+            consent_state: "provider_surfaces.allowed_hosts".into(),
+            occurred_at: chrono::Utc::now().to_rfc3339(),
+        };
+        let Some(ledger) = self.ledger.upgrade() else {
+            warn!(target: "managed_policy", ?surface, "AI egress ledger is unavailable");
+            return;
+        };
+        if blocking_io(|| ledger.record_egress(&record)).is_err() {
+            warn!(target: "managed_policy", ?surface, "Could not record blocked AI request");
+        }
+    }
+}
+
+impl AiEgress {
+    /// A read-only diagnostic must never create a fictitious audit record.
+    pub fn blocked(endpoint: &str) -> bool {
+        AI_EGRESS
+            .get()
+            .is_some_and(|policy| !policy.allows(endpoint))
+    }
+
+    /// CLI tools own their network stack. A host list can never attest a
+    /// subprocess destination, even if the user also configured an HTTP URL.
+    pub fn unverifiable_blocked() -> bool {
+        AI_EGRESS.get().is_some()
+    }
+
+    /// Check before spawning a provider or writing inputs to temporary files.
+    pub fn check_unverifiable(self) -> Result<(), CoreError> {
+        self.admit(None).map(drop)
+    }
+
+    /// Guard the resolved URL before credentials, probes, or request bodies
+    /// leave the device. The caller must prevent redirects in managed mode.
+    pub fn check(self, endpoint: &str) -> Result<AiTransport, CoreError> {
+        self.admit(Some(endpoint))
+    }
+
+    fn admit(self, endpoint: Option<&str>) -> Result<AiTransport, CoreError> {
+        let Some(policy) = AI_EGRESS.get() else {
+            return Ok(AiTransport::Unmanaged);
+        };
+        if endpoint.is_some_and(|url| policy.allows(url)) {
+            return Ok(AiTransport::Managed);
+        }
+        policy.record_denial(self);
+        Err(CoreError::PolicyDenied {
+            code: crate::error_codes::PolicyCode::Denied,
+            message: "AI endpoint blocked by the managed host allowlist".into(),
+        })
     }
 }
 
@@ -308,6 +421,43 @@ impl ConfigManager {
         })
     }
 
+    /// The runtime retains the ledger. A second installation cannot replace a
+    /// previously installed policy, even while requests are in flight.
+    pub fn install_managed_ai_egress(
+        &self,
+        ledger: Arc<dyn EgressLedgerSink>,
+        parse_host: fn(&str) -> Option<String>,
+    ) -> Result<(), CoreError> {
+        let Some(hosts) = self
+            .inner
+            .managed
+            .as_ref()
+            .and_then(|policy| policy.provider_surfaces.allowed_hosts.as_ref())
+        else {
+            return Ok(());
+        };
+        // Reject ambiguous noncanonical address literals (e.g. octal IPv4).
+        // The parser used for requests must recognize each complete host.
+        let mut canonical_hosts = Vec::with_capacity(hosts.len());
+        for host in hosts {
+            let canonical = parse_host(&format!("https://{host}/"))
+                .ok_or_else(|| map_bounds_error("Invalid managed AI host".into()))?;
+            // Bracketed literals already passed Ipv6Addr validation. The URL
+            // parser canonicalizes equivalent expanded and compressed forms.
+            if !host.starts_with('[') && !canonical.eq_ignore_ascii_case(host) {
+                return Err(map_bounds_error("Invalid managed AI host".into()));
+            }
+            canonical_hosts.push(canonical);
+        }
+        AI_EGRESS
+            .set(ManagedAiEgress {
+                hosts: canonical_hosts,
+                parse_host,
+                ledger: Arc::downgrade(&ledger),
+            })
+            .map_err(|_| map_bounds_error("Managed AI egress policy already installed".into()))
+    }
+
     /// Whether the config was reset to privacy-preserving defaults because the
     /// on-disk file was found corrupt at construction.
     ///
@@ -528,3 +678,214 @@ impl ConfigManager {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod ai_egress_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_v3_can_enable_an_exact_host_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("managed.json");
+        let load = |value: serde_json::Value| {
+            fs::write(&path, value.to_string()).unwrap();
+            load_managed_config(&path).map(Option::unwrap)
+        };
+        let unreadable = load_managed_config(dir.path()).unwrap_err();
+        assert!(unreadable.to_string().contains("unreadable (fail-closed)"));
+        let legacy = load(json!({})).unwrap();
+        assert_eq!(legacy.schema_version, 2);
+        assert!(legacy.provider_surfaces.allowed_hosts.is_none());
+        assert!(legacy.locked_fields().is_empty());
+        let invalid = |result: Result<ManagedConfig, CoreError>| {
+            let error = result.unwrap_err();
+            assert!(matches!(
+                error,
+                CoreError::Config {
+                    code: crate::error_codes::ConfigCode::Invalid,
+                    ..
+                }
+            ));
+            assert!(error.to_string().contains("fail-closed"));
+        };
+        invalid(load(json!({"provider_surfaces":{"allowed_hosts":[]}})));
+        for version in [1, 2, 4] {
+            invalid(load(
+                json!({"schema_version":version, "provider_surfaces":{"allowed_hosts":[]}}),
+            ));
+        }
+        let hosts =
+            |hosts| load(json!({"schema_version":3, "provider_surfaces":{"allowed_hosts":hosts}}));
+        let empty = hosts(json!([])).unwrap();
+        assert_eq!(empty.provider_surfaces.allowed_hosts, Some(vec![]));
+        assert_eq!(empty.locked_fields(), ["provider_surfaces.allowed_hosts"]);
+        let valid = json!(["eu-gw.example.org", "127.0.0.1", "[::1]", "LOCALHOST"]);
+        let policy = hosts(valid.clone()).unwrap();
+        assert_eq!(
+            serde_json::to_value(&policy).unwrap()["provider_surfaces"]["allowed_hosts"],
+            valid
+        );
+        assert!(policy.provider_surfaces.allows_surface(None));
+        let max_label = "a".repeat(63);
+        let max_host = format!("{max_label}.{max_label}.{max_label}.{}", "b".repeat(61));
+        let maximum = hosts(json!([max_host])).unwrap();
+        assert_eq!(
+            maximum.provider_surfaces.allowed_hosts.as_deref(),
+            Some(std::slice::from_ref(&max_host))
+        );
+        for bad in [
+            json!(null),
+            json!(false),
+            json!("host"),
+            json!([null]),
+            json!(["ok", 1]),
+            json!([""]),
+            json!(["a..b"]),
+            json!([".example"]),
+            json!(["a."]),
+            json!(["-invalid"]),
+            json!(["invalid-"]),
+            json!(["[::g]"]),
+            json!(["a_b"]),
+            json!(["*.example.org"]),
+            json!(["127.0.0.1:80"]),
+            json!(["a@b"]),
+            json!(["https://api.test"]),
+            json!(["a/other"]),
+            json!(["host name"]),
+            json!(["a".repeat(64)]),
+            json!([format!("{max_host}b")]),
+        ] {
+            invalid(hosts(bad));
+        }
+    }
+
+    #[derive(Default)]
+    struct Ledger(Mutex<Vec<EgressLedgerRecord>>);
+
+    impl EgressLedgerSink for Ledger {
+        fn record_egress(&self, row: &EgressLedgerRecord) -> Result<(), CoreError> {
+            self.0.lock().push(row.clone());
+            // Storage failure cannot change a policy decision.
+            Err(map_bounds_error("simulated write failure".into()))
+        }
+    }
+
+    #[test]
+    fn managed_policy_is_immutable_and_audits_concurrent_denials() {
+        // Isolate the real process-wide installation from every other test.
+        const SCENARIO: &str = "MAEKON_TEST_MANAGED_HOSTS";
+        let Ok(scenario) = std::env::var(SCENARIO) else {
+            for case in ["deny-all", "allow-one"] {
+                let output = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", std::thread::current().name().unwrap()])
+                    .env(SCENARIO, case)
+                    .output()
+                    .unwrap();
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                assert!(
+                    output.status.success() && stdout.contains("1 passed"),
+                    "{stdout}"
+                );
+            }
+            return;
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("managed.json");
+        let config_path = dir.path().join("config.json");
+        let ledger = Arc::new(Ledger::default());
+        let install = |hosts| {
+            let policy = json!({"schema_version":3, "provider_surfaces":{"allowed_hosts":hosts}});
+            fs::write(&path, policy.to_string()).unwrap();
+            ConfigManager::with_paths(config_path.clone(), Some(path.clone()))
+                .unwrap()
+                .install_managed_ai_egress(ledger.clone(), |url| match url {
+                    "https://ALLOWED.test/" | "https://allowed.test/v1" => {
+                        Some("allowed.test".into())
+                    }
+                    "https://127.1/" => Some("127.0.0.1".into()),
+                    "https://[0:0:0:0:0:0:0:1]/" | "http://[::1]/" => Some("[::1]".into()),
+                    "https://invalid.test/" => None,
+                    _ => Some("blocked.test".into()),
+                })
+        };
+        let consumer = ConfigManager::with_paths(config_path.clone(), None).unwrap();
+        consumer
+            .install_managed_ai_egress(ledger.clone(), |_| panic!("unmanaged"))
+            .unwrap();
+        assert_eq!(AiEgress::Ocr.check("???").unwrap(), AiTransport::Unmanaged);
+        assert!(!AiEgress::blocked("???"));
+        assert!(!AiEgress::unverifiable_blocked());
+        AiEgress::Llm.check_unverifiable().unwrap();
+        let error = install(json!(["invalid.test"])).unwrap_err();
+        assert!(error.to_string().contains("Invalid managed AI host"));
+        let error = install(json!(["127.1"])).unwrap_err();
+        assert!(error.to_string().contains("Invalid managed AI host"));
+        let deny_all = scenario == "deny-all";
+        install(if deny_all {
+            json!([])
+        } else {
+            json!(["ALLOWED.test", "[0:0:0:0:0:0:0:1]"])
+        })
+        .unwrap();
+        let error = install(json!(["blocked.test"])).unwrap_err();
+        assert!(error.to_string().contains("already installed"));
+        consumer.reload().unwrap();
+        let allowed = "https://allowed.test/v1";
+        let private = "https://blocked.test/patient?q=secret";
+        assert_eq!(AiEgress::blocked(allowed), deny_all);
+        assert!(AiEgress::blocked(private));
+        assert_eq!(AiEgress::blocked("http://[::1]/"), deny_all);
+        assert!(AiEgress::unverifiable_blocked());
+        assert!(ledger.0.lock().is_empty());
+        assert!(matches!(
+            AiEgress::Llm.check_unverifiable(),
+            Err(CoreError::PolicyDenied { .. })
+        ));
+        assert_eq!(ledger.0.lock().pop().unwrap().destination, "ai.llm");
+        if deny_all {
+            assert!(matches!(
+                AiEgress::Ocr.check(allowed),
+                Err(CoreError::PolicyDenied { .. })
+            ));
+            assert_eq!(ledger.0.lock().len(), 1);
+            return;
+        }
+        assert_eq!(AiEgress::Llm.check(allowed).unwrap(), AiTransport::Managed);
+        std::thread::scope(|scope| {
+            for surface in [
+                AiEgress::Ocr,
+                AiEgress::Llm,
+                AiEgress::Stt,
+                AiEgress::Embedding,
+            ] {
+                scope.spawn(move || {
+                    let error = surface.check(private).unwrap_err();
+                    assert!(matches!(error, CoreError::PolicyDenied { .. }));
+                    assert!(!error.to_string().contains("secret"));
+                });
+            }
+        });
+        let rows = ledger.0.lock().clone();
+        assert_eq!(rows.len(), 4);
+        let mut ids = std::collections::HashSet::new();
+        for row in &rows {
+            assert!(ids.insert(&row.record_id));
+            assert_eq!(row.disposition, "blocked");
+            assert_eq!(row.consent_state, "provider_surfaces.allowed_hosts");
+            assert_eq!((row.byte_count, row.recipient_count), (0, 0));
+            assert!(row.event_id.is_none());
+            let serialized = serde_json::to_string(row).unwrap();
+            for private_value in ["blocked.test", "patient", "secret"] {
+                assert!(!serialized.contains(private_value));
+            }
+        }
+        drop(ledger);
+        assert!(matches!(
+            AiEgress::Stt.check(private),
+            Err(CoreError::PolicyDenied { .. })
+        ));
+    }
+}

@@ -14,6 +14,7 @@ import GuiInteractionTrack from '../components/GuiInteractionTrack'
 import InsightCard from '../components/InsightCard'
 import PomodoroTimer from '../components/PomodoroTimer'
 import StatisticsPanel from '../components/StatisticsPanel'
+import { OVERVIEW_SIBLING_TABS, ResponsiveSubTabs } from '../components/shell/ResponsiveSubTabs'
 import TimelineView from '../components/TimelineView'
 import { Button, Card, Skeleton } from '../components/ui'
 import { defaultRegimeOptions } from '../features/activityLabels'
@@ -146,6 +147,8 @@ export default function DashboardDay() {
           </Button>
         </div>
       </div>
+
+      <ResponsiveSubTabs routePath="/" extraItems={OVERVIEW_SIBLING_TABS} className="mb-6" />
 
       {/* Display date */}
       <p className={cn('mb-6 text-sm', colors.text.secondary)}>{formatDisplayDate(date)}</p>

@@ -34,13 +34,35 @@
 //! diagnostics and CI evidence only (ADR-016 posture). Nothing in this module
 //! or its callers uploads a measured RSS/CPU value.
 
-/// Provisional RSS enforcement ceiling (bytes) — 200 MB.
+/// What macOS's text recognition may add to our RSS (bytes).
 ///
-/// Preserved verbatim from the #4829 `PROVISIONAL_RSS_BUDGET_BYTES` test
-/// constant. Deliberately loose versus the 100 MB aspirational target (see the
-/// module docs). Enforced by: the nightly budget test, the health-loop warning
-/// path, and the diagnostics IPC.
-pub const RSS_BUDGET_BYTES: u64 = 200 * 1024 * 1024;
+/// macOS runs it inside our process, and the level that reads Korean (#12196)
+/// keeps its model and working buffers in memory, the most on a Mac without a
+/// Neural Engine. Over the RSS ceiling the scheduler stops capturing the screen,
+/// so without this room a Mac would stop after its first readings.
+/// `maekon-vision`'s `macos_reading_memory` test holds it to this.
+pub const MACOS_TEXT_RECOGNITION_BYTES: u64 = 800 * 1024 * 1024;
+
+/// Provisional RSS enforcement ceiling (bytes) — 200 MB, and on macOS also
+/// [`MACOS_TEXT_RECOGNITION_BYTES`].
+///
+/// The 200 MB are preserved verbatim from the #4829
+/// `PROVISIONAL_RSS_BUDGET_BYTES` test constant. Deliberately loose versus the
+/// 100 MB aspirational target (see the module docs). Enforced by: the nightly
+/// budget test, the health loop (a warning, and heavy work waits), and the
+/// diagnostics IPC.
+pub const RSS_BUDGET_BYTES: u64 = rss_budget_bytes(cfg!(target_os = "macos"));
+
+/// Takes the platform as an argument so that the tests cover both values
+/// wherever they run.
+const fn rss_budget_bytes(on_macos: bool) -> u64 {
+    let ours = 200 * 1024 * 1024;
+    if on_macos {
+        ours + MACOS_TEXT_RECOGNITION_BYTES
+    } else {
+        ours
+    }
+}
 
 /// Provisional CPU enforcement ceiling (percent, multi-core aggregate) — 200%.
 ///
@@ -108,7 +130,8 @@ mod tests {
         // Regression guard: these are the numbers migrated out of
         // memory_profile.rs. If someone re-tunes the ceiling, they must do it
         // here (the SSOT), and this assertion documents the migrated values.
-        assert_eq!(RSS_BUDGET_BYTES, 200 * 1024 * 1024);
+        assert_eq!(rss_budget_bytes(false), 200 * 1024 * 1024);
+        assert_eq!(rss_budget_bytes(true), 1000 * 1024 * 1024);
         assert_eq!(CPU_BUDGET_PERCENT, 200.0);
     }
 }

@@ -1,18 +1,23 @@
-import { Search } from 'lucide-react'
+import { Search, SlidersHorizontal } from 'lucide-react'
 import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
+import { addToast } from '../../hooks/useToast'
 import { useCurrentRoute } from '../../routes'
 import { iconSize, interaction, layout, motion, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
 import { MOD_KEY } from '../../utils/platform'
 
+export const FIRST_CLOSE_GUIDE_STORAGE_KEY = 'maekon.lumina.firstCloseGuideShown'
+export const MAIN_HIDDEN_TO_TRAY_EVENT = 'shell:main-hidden-to-tray'
+
 const IS_MAC = typeof navigator !== 'undefined' && (/mac/i.test(navigator.platform) || /mac/i.test(navigator.userAgent))
 
 interface TitleBarProps {
   onSearchOpen: () => void
+  onQuickSettingsOpen?: () => void
 }
 
-export default function TitleBar({ onSearchOpen }: TitleBarProps) {
+export default function TitleBar({ onSearchOpen, onQuickSettingsOpen }: TitleBarProps) {
   const { t } = useTranslation()
   const { node, child } = useCurrentRoute()
 
@@ -50,11 +55,36 @@ export default function TitleBar({ onSearchOpen }: TitleBarProps) {
   const handleClose = useCallback(async () => {
     try {
       const { getCurrentWindow } = await import('@tauri-apps/api/window')
-      await getCurrentWindow().hide()
+      const win = getCurrentWindow() as {
+        close?: () => Promise<void>
+        hide: () => Promise<void>
+      }
+      if (typeof win.close === 'function') {
+        // Route through native CloseRequested so Linux Wayland gets MinimizeToTaskbar
+        // fallback and surviving Halo Pill receives shell:main-hidden-to-tray.
+        await win.close()
+        return
+      }
+      try {
+        const { emit } = await import('@tauri-apps/api/event')
+        await emit(MAIN_HIDDEN_TO_TRAY_EVENT)
+      } catch {
+        /* event bus unavailable in isolated test mocks */
+      }
+      await win.hide()
     } catch {
-      /* browser fallback */
+      /* Browser dashboard fallback (window remains visible): show one-time in-page guide toast */
+      try {
+        const alreadyShown = window.localStorage.getItem(FIRST_CLOSE_GUIDE_STORAGE_KEY) === '1'
+        if (!alreadyShown) {
+          window.localStorage.setItem(FIRST_CLOSE_GUIDE_STORAGE_KEY, '1')
+          addToast('info', t('luminaOnboarding.firstCloseToast'))
+        }
+      } catch {
+        /* storage restricted fallback */
+      }
     }
-  }, [])
+  }, [t])
 
   return (
     <div
@@ -86,11 +116,33 @@ export default function TitleBar({ onSearchOpen }: TitleBarProps) {
           motion.colors,
           'hover:bg-hover/50',
           interaction.focusRing,
-          'mr-2',
+          'mr-1',
         )}
       >
         <Search className={iconSize.sm} aria-hidden="true" />
         <span className={cn('hidden text-content-muted sm:inline', typography.micro)}>{MOD_KEY}K</span>
+      </button>
+
+      {/* Quick Settings trigger (Ctrl+,) */}
+      <button
+        type="button"
+        data-testid="titlebar-quick-settings"
+        onClick={onQuickSettingsOpen}
+        aria-label={t('luminaShell.quickSettingsShortcut', {
+          key: MOD_KEY,
+          defaultValue: `Quick Settings (${MOD_KEY},)`,
+        })}
+        className={cn(
+          'flex items-center gap-1.5 rounded px-2 py-1 text-xs',
+          'text-content-muted hover:text-content-strong',
+          motion.colors,
+          'hover:bg-hover/50',
+          interaction.focusRing,
+          'mr-2',
+        )}
+      >
+        <SlidersHorizontal className={iconSize.sm} aria-hidden="true" />
+        <span className={cn('hidden text-content-muted md:inline', typography.micro)}>{MOD_KEY},</span>
       </button>
 
       {/* Window controls — Windows/Linux only (macOS uses native traffic lights) */}

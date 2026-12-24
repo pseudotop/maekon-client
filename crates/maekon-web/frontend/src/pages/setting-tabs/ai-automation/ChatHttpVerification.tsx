@@ -1,6 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { requestAppRestart } from '../../../api/appLifecycle'
 import { verifyChatHttpProvider } from '../../../api/client'
 import type {
   AiReadinessReasonCode,
@@ -58,6 +59,8 @@ export default function ChatHttpVerification({
   const queryClient = useQueryClient()
   const [pending, setPending] = useState(false)
   const [outcome, setOutcome] = useState<VerificationOutcome | null>(null)
+  const [restarting, setRestarting] = useState(false)
+  const [restartFailed, setRestartFailed] = useState(false)
 
   const verifiable = VERIFIABLE_REASONS.has(aiCapabilityReadiness(snapshot, 'chat.http_api').reason_code)
   // A result stays visible after success hides the button, so it can report it.
@@ -80,6 +83,18 @@ export default function ChatHttpVerification({
     setOutcome(next)
     setPending(false)
     onOutcome?.(next)
+  }
+
+  // A saved provider applies at startup, so Maekon closes and opens again on its own (#14325).
+  const restart = async () => {
+    setRestarting(true)
+    setRestartFailed(false)
+    try {
+      await requestAppRestart()
+    } catch {
+      setRestartFailed(true)
+      setRestarting(false)
+    }
   }
 
   return (
@@ -122,6 +137,32 @@ export default function ChatHttpVerification({
           data-status={outcome}
         >
           {t(OUTCOMES[outcome].copyKey)}
+        </Alert>
+      )}
+      {outcome === 'restart_required' && (
+        <div className="flex flex-wrap items-center gap-3">
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            isLoading={restarting}
+            // Restarting reloads this page, so unsaved edits would be lost.
+            disabled={hasUnsavedChanges}
+            onClick={() => void restart()}
+            data-testid="settings-chat-http-restart"
+          >
+            {t('settingsAutomation.chatVerification.restartAction')}
+          </Button>
+          {hasUnsavedChanges && (
+            <p className="text-content-muted text-xs" data-testid="settings-chat-http-restart-save-first">
+              {t('settingsAutomation.chatVerification.restartSaveFirst')}
+            </p>
+          )}
+        </div>
+      )}
+      {restartFailed && (
+        <Alert variant="error" data-testid="settings-chat-http-restart-failed">
+          {t('settingsAutomation.chatVerification.restartFailed')}
         </Alert>
       )}
     </div>

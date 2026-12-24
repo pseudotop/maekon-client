@@ -4,14 +4,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '../../../__tests__/helpers/render-helpers'
 import CommandPalette from '../../../components/shell/CommandPalette'
 import i18n from '../../../i18n'
+import type { LiveQuoteKey } from '../../../i18n/liveQuote'
+import type { QuoteSourceKey } from '../../../i18n/quoteSource'
 import { routeTree } from '../../../routes/route-tree'
-import PurchaseQuoteReviewPage from '../PurchaseQuoteReviewPage'
+import GuidedQuoteReviewPage from '../GuidedQuoteReviewPage'
+import PurchaseQuoteReviewPage, { type QuoteGuidanceSource } from '../PurchaseQuoteReviewPage'
 
 const native = vi.hoisted(() => vi.fn())
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (command: string, args: unknown) =>
     command === 'review_purchase_quote' ? native(command, args) : Promise.resolve(undefined),
 }))
+
+const guideText = (key: LiveQuoteKey) => i18n.t(`liveQuote:${key}`)
+const sourceText = (key: QuoteSourceKey) => i18n.t(`quoteSource:${key}`)
 
 function reviewed(revision: 'R1' | 'R2') {
   const matched = revision === 'R2'
@@ -86,6 +92,42 @@ function deferred<T>() {
     resolve = settle
   })
   return { promise, resolve }
+}
+
+const sourceId = 'f88f4970-abd5-43ca-970b-c0f2894e641b'
+const selectedPrice = { outcome: 'price_ready', row_index: 0, source_id: sourceId }
+function guided(durationMs = 300_000) {
+  const { review } = reviewed('R2')
+  const row = review.lines[0]
+  return {
+    outcome: 'reviewed',
+    guidance_ms: durationMs,
+    review: {
+      ...review,
+      quote_revision: 'v3',
+      lines: [
+        {
+          ...row,
+          item_code: 'B-208',
+          quantity: 3,
+          unit_price: 14_800,
+          amount: 44_400,
+          quote_source: { ...row.quote_source, unit_price: 'H18' },
+        },
+      ],
+      subtotal: 44_400,
+      tax: 4_440,
+      request_total: 48_840,
+      total: 48_840,
+      claimed_total: 48_840,
+    },
+  }
+}
+
+async function optIn() {
+  agree()
+  fireEvent.click(screen.getByTestId('quote-select-for-guidance'))
+  return screen.findByTestId('quote-choose-unit-price')
 }
 
 describe('local purchase-quote review', () => {
@@ -331,5 +373,235 @@ describe('local purchase-quote review', () => {
     select()
     expect(await screen.findByRole('alert')).toHaveFocus()
     expect(native).not.toHaveBeenCalled()
+  })
+
+  it.each(['en', 'ko', 'ja', 'zh-CN', 'es'])('provides complete guidance copy in %s', async (locale) => {
+    await i18n.loadLanguages(locale)
+    const original = i18n.getResourceBundle('en', 'quoteSource')
+    const local = i18n.getResourceBundle(locale, 'quoteSource')
+    expect(local).toBeDefined()
+    expect(Object.keys(local).sort()).toEqual(Object.keys(original).sort())
+    for (const text of Object.values(local)) expect(text).toEqual(expect.stringMatching(/\S/u))
+  })
+
+  it.each([
+    ['en', 'Use this unit price', 'Verified unit price', 'Unsaved Excel changes'],
+    ['ko', '이 단가로 안내', '확인한 공급단가', '저장하지 않은 변경 사항'],
+  ])('selects only the matched saved supplier cell and clears it after the session (%s)', async (lang, label, title, note) => {
+    await i18n.changeLanguage(lang)
+    const user = userEvent.setup()
+    const renderGuidance = vi.fn((_source: QuoteGuidanceSource) => null)
+    native
+      .mockResolvedValueOnce(guided())
+      .mockResolvedValueOnce(selectedPrice)
+      .mockResolvedValue({ outcome: 'cancelled' })
+    renderWithProviders(<PurchaseQuoteReviewPage renderGuidance={renderGuidance} />)
+    expect(screen.getByTestId('quote-select-for-guidance')).toBeDisabled()
+    const button = await optIn()
+    const request = native.mock.calls[0][1].request
+    expect(request).toEqual({ action: 'select_for_guidance', attempt_id: expect.any(String) })
+    expect(renderGuidance).not.toHaveBeenCalled()
+    expect(button).toHaveTextContent(label)
+    button.focus()
+    await user.keyboard('[Enter]')
+    const summary = await screen.findByTestId('quote-selected-source')
+    expect(summary).toHaveFocus()
+    expect(summary).toHaveTextContent(title)
+    expect(summary).toHaveTextContent('B-208')
+    expect(summary).toHaveTextContent('14,800 KRW/EA')
+    expect(summary).toHaveTextContent('견적!H18')
+    expect(summary).toHaveTextContent('v3')
+    expect(summary).toHaveTextContent(note)
+    expect(summary).not.toHaveTextContent('44,400')
+    expect(summary).not.toHaveTextContent('48,840')
+    expect(native.mock.calls[1][1].request).toEqual({
+      action: 'choose_price',
+      attempt_id: request.attempt_id,
+      row_index: 0,
+    })
+    const source = renderGuidance.mock.calls[0][0]
+    const price = { item: 'B-208', amount: 14_800, currency: 'KRW', unit: 'EA', cell: '견적!H18' }
+    expect(source).toEqual({ attemptId: request.attempt_id, sourceId, price, clear: expect.any(Function) })
+    act(() => source.clear('ended'))
+    expect(screen.queryByTestId('quote-selected-source')).toBeNull()
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(sourceText('ended'))
+    expect(native.mock.calls[2][1].request).toEqual({ action: 'cancel', attempt_id: request.attempt_id })
+  })
+
+  it.each(['en', 'ko'])('runs the keyboard-only consent and stop flow from a verified row (%s)', async (lang) => {
+    await i18n.changeLanguage(lang)
+    const user = userEvent.setup()
+    const session = 'd946bf1e-d544-45cd-a54a-27a28ab591e4'
+    native
+      .mockResolvedValueOnce(guided())
+      .mockResolvedValueOnce(selectedPrice)
+      .mockResolvedValueOnce({
+        outcome: 'guidance',
+        session: { state: 'active', session_id: session, remaining_ms: 59_800 },
+      })
+      .mockResolvedValue({ outcome: 'cancelled' })
+    renderWithProviders(<GuidedQuoteReviewPage />)
+    screen.getByRole('checkbox').focus()
+    await user.keyboard('[Space]')
+    screen.getByTestId('quote-select-for-guidance').focus()
+    await user.keyboard('[Enter]')
+    const row = await screen.findByTestId('quote-choose-unit-price')
+    row.focus()
+    await user.keyboard('[Enter]')
+    const summary = await screen.findByTestId('quote-selected-source')
+    expect(native).toHaveBeenCalledTimes(2)
+    expect(within(summary).getByRole('status')).toHaveTextContent(guideText('offer'))
+    await user.tab()
+    expect(screen.getByRole('button', { name: guideText('deny') })).toHaveFocus()
+    await user.tab()
+    expect(screen.getByRole('button', { name: guideText('start') })).toHaveFocus()
+    await user.keyboard('[Enter]')
+    await waitFor(() => expect(within(summary).getAllByRole('status')[0]).toHaveTextContent(guideText('active')))
+    const attempt = native.mock.calls[0][1].request.attempt_id
+    expect(native.mock.calls[2][1].request).toEqual({
+      action: 'guidance',
+      command: { action: 'start', attempt_id: attempt, source_id: sourceId },
+    })
+    await user.keyboard('[Escape]')
+    expect(screen.queryByTestId('quote-selected-source')).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(sourceText('ended'))
+    expect(native.mock.calls.slice(-2).map(([, args]) => args.request)).toEqual([
+      { action: 'guidance', command: { action: 'stop', session_id: session } },
+      { action: 'cancel', attempt_id: attempt },
+    ])
+  })
+
+  it('offers no native source in a normal review or an opted-in total mismatch', async () => {
+    native.mockResolvedValueOnce(reviewed('R2')).mockResolvedValueOnce(reviewed('R1'))
+    renderPage()
+    agree()
+    select()
+    await expectResult('Claimed total matches')
+    expect(screen.queryByTestId('quote-choose-unit-price')).toBeNull()
+    fireEvent.click(screen.getAllByRole('button')[1])
+    fireEvent.click(screen.getByTestId('quote-select-for-guidance'))
+    await expectResult('Claimed total differs')
+    expect(screen.queryByTestId('quote-choose-unit-price')).toBeNull()
+    expect(screen.getByRole('table')).toBeVisible()
+    expect(native).toHaveBeenCalledTimes(2)
+  })
+
+  it('removes the source on changed file and only sends its opaque handle to recheck', async () => {
+    native
+      .mockResolvedValueOnce(guided())
+      .mockResolvedValueOnce(selectedPrice)
+      .mockResolvedValueOnce({ outcome: 'unverified', reason: 'saved_copy_changed' })
+      .mockResolvedValue({ outcome: 'cancelled' })
+    renderPage()
+    fireEvent.click(await optIn())
+    fireEvent.click(await screen.findByTestId('quote-recheck-source'))
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveFocus()
+    expect(alert).toHaveTextContent(sourceText('changed'))
+    expect(native.mock.calls[2][1].request).toEqual({
+      action: 'recheck_price',
+      attempt_id: native.mock.calls[0][1].request.attempt_id,
+      source_id: sourceId,
+    })
+    expect(screen.queryByText(/14,800/)).toBeNull()
+    expect(screen.queryByRole('table')).toBeNull()
+  })
+
+  it.each([
+    ['saved_copy_changed', 'changed'],
+    ['unreadable', 'unavailable'],
+  ])('clears the whole review before guidance if row selection fails (%s)', async (reason, message) => {
+    const open = vi.fn(() => null)
+    native
+      .mockResolvedValueOnce(guided())
+      .mockResolvedValueOnce({ outcome: 'unverified', reason })
+      .mockResolvedValue({ outcome: 'cancelled' })
+    renderWithProviders(<PurchaseQuoteReviewPage renderGuidance={open} />)
+    fireEvent.click(await optIn())
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent(i18n.t(`quoteSource:${message}`))
+    expect(alert).toHaveFocus()
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByText(/14,800/)).toBeNull()
+    expect(screen.getByTestId('quote-select-for-guidance')).toBeEnabled()
+    expect(open).not.toHaveBeenCalled()
+    expect(native.mock.calls[2][1].request).toEqual({
+      action: 'cancel',
+      attempt_id: native.mock.calls[0][1].request.attempt_id,
+    })
+  })
+
+  it.each([
+    'changed',
+    'blocked',
+    'unavailable',
+  ] as const)('retires a %s source once and ignores late session callbacks', async (reason) => {
+    const open = vi.fn((_source: QuoteGuidanceSource) => null)
+    native
+      .mockResolvedValueOnce(guided())
+      .mockResolvedValueOnce(selectedPrice)
+      .mockResolvedValueOnce({ outcome: 'cancelled' })
+      .mockResolvedValueOnce(guided())
+      .mockResolvedValueOnce(selectedPrice)
+      .mockResolvedValue({ outcome: 'cancelled' })
+    const page = renderWithProviders(<PurchaseQuoteReviewPage renderGuidance={open} />)
+    fireEvent.click(await optIn())
+    await screen.findByTestId('quote-selected-source')
+    const first = open.mock.calls[0][0]
+    act(() => first.clear(reason))
+    expect(screen.getByRole('alert')).toHaveTextContent(sourceText(reason))
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(screen.queryByTestId('quote-selected-source')).toBeNull()
+    fireEvent.click(screen.getByTestId('quote-select-for-guidance'))
+    fireEvent.click(await screen.findByTestId('quote-choose-unit-price'))
+    await screen.findByTestId('quote-selected-source')
+    const second = open.mock.lastCall?.[0]
+    expect(second?.attemptId).not.toBe(first.attemptId)
+    act(() => first.clear('ended'))
+    expect(screen.getByTestId('quote-selected-source')).toBeVisible()
+    expect(native).toHaveBeenCalledTimes(5)
+    page.unmount()
+    await waitFor(() => expect(native).toHaveBeenCalledTimes(6))
+    expect(native.mock.calls[5][1].request).toEqual({ action: 'cancel', attempt_id: second?.attemptId })
+  })
+
+  it('discards a delayed price check when consent has been withdrawn', async () => {
+    const checking = deferred<unknown>()
+    const open = vi.fn(() => null)
+    native
+      .mockResolvedValueOnce(guided())
+      .mockImplementationOnce(() => checking.promise)
+      .mockResolvedValue({ outcome: 'cancelled' })
+    renderWithProviders(<PurchaseQuoteReviewPage renderGuidance={open} />)
+    fireEvent.click(await optIn())
+    agree()
+    await act(() => checking.resolve(selectedPrice))
+    expect(open).not.toHaveBeenCalled()
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(native.mock.calls[2][1].request.action).toBe('cancel')
+  })
+
+  it('cancels an expired native review even when the user does not pick a row', async () => {
+    native.mockResolvedValueOnce(guided(5)).mockResolvedValue({ outcome: 'cancelled' })
+    renderPage()
+    agree()
+    fireEvent.click(screen.getByTestId('quote-select-for-guidance'))
+    expect(await screen.findByRole('alert')).toHaveTextContent(sourceText('expired'))
+    expect(native.mock.calls[1][1].request).toEqual({
+      action: 'cancel',
+      attempt_id: native.mock.calls[0][1].request.attempt_id,
+    })
+    expect(screen.queryByRole('table')).toBeNull()
+  })
+
+  it.each([0, -1, 300_001, Number.NaN])('rejects invalid guidance lifetimes (%s)', async (duration) => {
+    native.mockResolvedValueOnce(guided(duration)).mockResolvedValue({ outcome: 'cancelled' })
+    renderPage()
+    agree()
+    fireEvent.click(screen.getByTestId('quote-select-for-guidance'))
+    expect(await screen.findByRole('alert')).toHaveFocus()
+    expect(screen.queryByRole('table')).toBeNull()
+    expect(native.mock.calls[1][1].request.action).toBe('cancel')
   })
 })

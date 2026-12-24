@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use chrono::Utc;
 use maekon_api_contracts::support::{ResourceUsageSnapshotDto, RuntimeLogSnapshotDto};
-use maekon_core::config::PiiFilterLevel;
+use maekon_core::config::{AppConfig, PiiFilterLevel, SttProviderKind};
+use maekon_core::config_manager::AiEgress;
 use maekon_core::ports::consent_manager::ConsentGate;
 use maekon_core::ports::pii_sanitizer::PiiSanitizer;
 use maekon_core::resource_budget;
@@ -16,7 +17,7 @@ use crate::ai_readiness::{
     build_ai_readiness_snapshot_with_local_preflight, probe_local_chat_preflight,
 };
 use crate::feature_capabilities::{
-    build_feature_capability_snapshot,
+    build_feature_capability_snapshot_with_probes,
     probe_provider_surface_endpoint as probe_provider_surface_endpoint_impl,
     FeatureCapabilitySnapshot, FeatureCapabilityState, ProviderEndpointProbeResult,
 };
@@ -27,6 +28,7 @@ use crate::runtime_state::{
 };
 use crate::services::log_helpers;
 use crate::session_manager::SessionManagerImpl;
+use crate::window_state::main_window_on_screen;
 
 const DEFAULT_LOG_LINE_LIMIT: usize = 200;
 const MAX_LOG_LINE_LIMIT: usize = 500;
@@ -208,34 +210,191 @@ pub async fn get_secret_backend_capabilities(
     Ok(state.0.clone())
 }
 
+#[derive(serde::Serialize)]
+pub struct DesktopCapabilities {
+    #[serde(flatten)]
+    capabilities: Option<FeatureCapabilitySnapshot>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    managed_ai_blocked: Vec<AiEgress>,
+}
+
+impl DesktopCapabilities {
+    pub(crate) async fn collect(
+        managed_ai_only: Option<bool>,
+        config: &AppConfig,
+        inspect: impl std::future::Future<Output = FeatureCapabilitySnapshot>,
+    ) -> Self {
+        // Opening Support or Settings must not spawn a CLI, probe a provider,
+        // read credentials, or record a fictitious request in the ledger.
+        let capabilities = if managed_ai_only == Some(true) {
+            None
+        } else {
+            Some(inspect.await)
+        };
+        Self {
+            capabilities,
+            managed_ai_blocked: blocked_ai_surfaces(
+                config,
+                AiEgress::blocked,
+                AiEgress::unverifiable_blocked(),
+            ),
+        }
+    }
+}
+
+// Keep configured URLs, credentials and the organization's host list out of IPC.
+// STT has a default endpoint even when using on-device speech recognition.
+pub(crate) fn blocked_ai_surfaces(
+    config: &AppConfig,
+    blocked: impl Fn(&str) -> bool,
+    cli_blocked: bool,
+) -> Vec<AiEgress> {
+    use crate::ai_readiness::managed_oauth_transport_url;
+    use maekon_api_contracts::provider_specs::ProviderTransportKind;
+    use maekon_core::config::{
+        AiAccessMode, ExternalApiEndpoint, LlmProviderType, OcrProviderType,
+    };
+    use maekon_core::provider_surface::{provider_surface_spec, ProviderSurfaceTransport};
+
+    let ai = &config.ai_provider;
+    let mode = ai.access_mode.normalized_for_ai_surfaces();
+    let transport = |api: &ExternalApiEndpoint| {
+        api.surface_id
+            .as_deref()
+            .and_then(provider_surface_spec)
+            .map(|spec| spec.transport)
+    };
+    let oauth_blocked = |api: Option<&ExternalApiEndpoint>, kind| {
+        managed_oauth_transport_url(api, kind).is_some_and(&blocked)
+    };
+    let ocr =
+        ai.ocr_api
+            .as_ref()
+            .is_some_and(|api| match (mode, transport(api), ai.ocr_provider) {
+                (AiAccessMode::LocalModel, _, _) => false,
+                (
+                    AiAccessMode::ProviderSubscriptionCli,
+                    Some(ProviderSurfaceTransport::SubprocessCli),
+                    _,
+                ) => cli_blocked,
+                (AiAccessMode::ProviderOAuth, Some(ProviderSurfaceTransport::ManagedOAuth), _) => {
+                    oauth_blocked(Some(api), ProviderTransportKind::Ocr)
+                }
+                (_, _, OcrProviderType::Remote) => blocked(&api.endpoint),
+                _ => false,
+            });
+    let llm = match (
+        mode,
+        ai.llm_provider,
+        ai.llm_api.as_ref().and_then(transport),
+    ) {
+        (AiAccessMode::ProviderSubscriptionCli, _, _) => cli_blocked,
+        (AiAccessMode::LocalModel, _, _) | (_, LlmProviderType::Local, _) => {
+            blocked(&crate::session_manager::factory::resolve_local_llm_target(ai).base_url)
+        }
+        (AiAccessMode::ProviderOAuth, _, Some(ProviderSurfaceTransport::ManagedOAuth) | None) => {
+            oauth_blocked(ai.llm_api.as_ref(), ProviderTransportKind::Llm)
+        }
+        _ => ai
+            .llm_api
+            .as_ref()
+            .is_some_and(|api| blocked(&api.endpoint)),
+    };
+    // A Chat session can fall back to its catalog transport when saved
+    // provider metadata does not match the selected surface.
+    let chat = crate::ai_invocation_evidence::HttpChatTarget::resolve(ai)
+        .is_some_and(|target| blocked(&target.url));
+    // Analysis uses the saved primary and fallback even when Chat or
+    // automation resolves a different catalog URL.
+    #[cfg(feature = "analysis")]
+    let analysis = match (mode, &ai.llm_api) {
+        (AiAccessMode::ProviderSubscriptionCli, _) => false,
+        (_, Some(api))
+            if crate::ai_readiness::local_model_analysis_endpoints_are_runtime_compatible(ai) =>
+        {
+            std::iter::once(api)
+                .chain(&ai.llm_api_fallback)
+                .any(|api| blocked(&api.endpoint))
+        }
+        _ => false,
+    };
+    #[cfg(feature = "analysis")]
+    let llm = llm || analysis;
+    let mut surfaces = Vec::new();
+    if ocr {
+        surfaces.push(AiEgress::Ocr);
+    }
+    if llm || chat {
+        surfaces.push(AiEgress::Llm);
+    }
+    if matches!(config.audio.stt_provider, SttProviderKind::Cloud)
+        && blocked(&config.audio.cloud_stt_endpoint)
+    {
+        surfaces.push(AiEgress::Stt);
+    }
+    #[cfg(feature = "analysis")]
+    if config.analysis.embedding.enabled {
+        use crate::agent_runtime::embedding_setup::OLLAMA_LOOPBACK_ENDPOINT;
+        use maekon_core::config::EmbeddingProviderType;
+        let embedding = &config.analysis.embedding;
+        let url = match embedding.provider {
+            EmbeddingProviderType::Remote => Some(
+                embedding
+                    .remote_endpoint
+                    .as_deref()
+                    .unwrap_or(OLLAMA_LOOPBACK_ENDPOINT),
+            ),
+            #[cfg(not(feature = "embedding"))]
+            EmbeddingProviderType::Local => Some(OLLAMA_LOOPBACK_ENDPOINT),
+            #[cfg(feature = "embedding")]
+            EmbeddingProviderType::Local => None,
+        };
+        if url.is_some_and(blocked) {
+            surfaces.push(AiEgress::Embedding);
+        }
+    }
+    surfaces
+}
+
 /// Generic feature capability + maturity snapshot for desktop runtime surfaces.
 #[command]
 pub async fn get_feature_capabilities(
+    window: tauri::WebviewWindow,
+    managed_ai_only: Option<bool>,
     feature_state: tauri::State<'_, FeatureCapabilityState>,
     app_state: tauri::State<'_, AppState>,
     config_state: tauri::State<'_, ConfigRuntimeState>,
     ai_state: tauri::State<'_, AiSessionRuntimeState>,
-) -> Result<FeatureCapabilitySnapshot, IpcError> {
-    Ok(feature_capability_snapshot(
-        &feature_state,
-        &app_state,
-        &config_state,
-        ai_state.manager_impl(),
-    )
-    .await)
+) -> Result<DesktopCapabilities, IpcError> {
+    let inspect = async {
+        feature_capability_snapshot(
+            &feature_state,
+            &app_state,
+            &config_state,
+            ai_state.manager_impl(),
+            main_window_on_screen(&window),
+        )
+        .await
+    };
+    let config = config_state.config_manager().snapshot();
+    Ok(DesktopCapabilities::collect(managed_ai_only, &config, inspect).await)
 }
 
 /// The snapshot `get_feature_capabilities` returns. `session_manager` is the
 /// factory HTTP Chat sessions come from, so recorded invocation evidence is
-/// checked against the credential a session would send (#12530).
+/// checked against the credential a session would send (#12530). `in_use` tells
+/// whether AI CLIs may be started again to see if they are still signed in.
 pub(crate) async fn feature_capability_snapshot(
     feature_state: &FeatureCapabilityState,
     app_state: &AppState,
     config_state: &ConfigRuntimeState,
     session_manager: Option<Arc<SessionManagerImpl>>,
+    in_use: bool,
 ) -> FeatureCapabilitySnapshot {
-    let secret_backend = feature_state.0.clone();
-    let mut snapshot = build_feature_capability_snapshot(&secret_backend).await;
+    let detected = feature_state.cli_probes.surfaces(in_use).await;
+    let mut snapshot =
+        build_feature_capability_snapshot_with_probes(&feature_state.secret_backend, &detected)
+            .await;
     let current_config = config_state.config_manager().get();
     let evidence_path = evidence_path();
     let (local_chat_preflight, http_chat_verified) = tokio::join!(
@@ -309,31 +468,40 @@ pub async fn get_runtime_log_snapshot(
     .map_err(|msg| IpcError::new("internal.generic", msg))
 }
 
-/// #7918: local diagnostics snapshot of the desktop agent's OWN process
-/// RSS + CPU, plus whether each is within the provisional resource budget
-/// (the "<2% CPU, you won't notice it running" claim made measurable).
+/// Extended local diagnostics snapshot returned by `get_resource_usage_snapshot`
+/// (`MK-SYSOPT-01.2`, #14406).
 ///
-/// LOCAL ONLY: this samples the current process via sysinfo and returns the
-/// numbers to the local dashboard / bug-report surface. Nothing here egresses
-/// (ADR-016) — it is the resource-usage sibling of `get_runtime_log_snapshot`,
-/// and it reads the same budget SSOT (`maekon_core::resource_budget`) the
-/// nightly budget test and the scheduler health loop enforce against.
-#[command]
-pub async fn get_resource_usage_snapshot() -> Result<ResourceUsageSnapshotDto, IpcError> {
-    // sysinfo CPU sampling needs two refreshes separated by a short interval,
-    // so `sample_self_resource_usage` BLOCKS for that window — run it off the
-    // async executor so it never stalls a tokio worker.
-    let sample = tokio::task::spawn_blocking(crate::memory_profiler::sample_self_resource_usage)
-        .await
-        .map_err(|e| {
-            IpcError::new(
-                "internal.generic",
-                format!("resource sample task failed: {e}"),
-            )
-        })?;
+/// Flattens [`ResourceUsageSnapshotDto`] to stay wire-compatible with existing
+/// consumers while exposing current host-pressure regime, backpressure state,
+/// confirm-recovery hysteresis ticks remaining, deferred heavy task count, and
+/// active/deferred CLI subprocess counters with `#[serde(default)]`.
+///
+/// LOCAL ONLY (ADR-016): zero external egress.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ResourceUsageDiagnosticsSnapshot {
+    #[serde(flatten)]
+    pub base: ResourceUsageSnapshotDto,
+    #[serde(default)]
+    pub host_pressure_regime: maekon_core::models::system::HostPressureRegime,
+    #[serde(default)]
+    pub backpressure_state: maekon_core::capture_gate::host_pressure::BackpressureStateKind,
+    #[serde(default)]
+    pub recovery_hysteresis_remaining_ticks: u32,
+    #[serde(default)]
+    pub deferred_heavy_tasks: u64,
+    #[serde(default)]
+    pub active_subprocesses: u64,
+    #[serde(default)]
+    pub deferred_subprocesses: u64,
+}
 
-    let generated_at = Utc::now().to_rfc3339();
-    let snapshot = match sample {
+pub(crate) fn assemble_resource_usage_diagnostics(
+    generated_at: String,
+    sample: Option<crate::memory_profiler::ResourceUsageSample>,
+    backpressure: crate::scheduler::host_backpressure::HostBackpressureDiagnostics,
+    subprocess: crate::subprocess_provider::admission::SubprocessDiagnosticsSnapshot,
+) -> ResourceUsageDiagnosticsSnapshot {
+    let base = match sample {
         Some(sample) => ResourceUsageSnapshotDto {
             generated_at,
             rss_bytes: sample.rss_bytes,
@@ -358,7 +526,55 @@ pub async fn get_resource_usage_snapshot() -> Result<ResourceUsageSnapshotDto, I
         },
     };
 
-    Ok(snapshot)
+    ResourceUsageDiagnosticsSnapshot {
+        base,
+        host_pressure_regime: backpressure.host_pressure_regime,
+        backpressure_state: backpressure.backpressure_state,
+        recovery_hysteresis_remaining_ticks: backpressure.recovery_hysteresis_remaining_ticks,
+        deferred_heavy_tasks: backpressure.deferred_heavy_tasks,
+        active_subprocesses: subprocess.active_subprocesses,
+        deferred_subprocesses: subprocess.deferred_subprocesses,
+    }
+}
+
+/// #7918 / #14406: local diagnostics snapshot of the desktop agent's OWN
+/// process RSS + CPU, host memory pressure regime, backpressure hysteresis,
+/// and CLI subprocess admission counters.
+///
+/// LOCAL ONLY: this samples the current process via sysinfo and reads
+/// process-local backpressure/subprocess counters for the local dashboard /
+/// bug-report surface. Nothing here egresses (ADR-016).
+pub(crate) async fn get_resource_usage_snapshot_from(
+    backpressure: &crate::scheduler::host_backpressure::HostBackpressureState,
+    subprocess_gate: &crate::subprocess_provider::admission::SubprocessAdmissionGate,
+) -> Result<ResourceUsageDiagnosticsSnapshot, IpcError> {
+    // sysinfo CPU sampling needs two refreshes separated by a short interval,
+    // so `sample_self_resource_usage` BLOCKS for that window — run it off the
+    // async executor so it never stalls a tokio worker.
+    let sample = tokio::task::spawn_blocking(crate::memory_profiler::sample_self_resource_usage)
+        .await
+        .map_err(|e| {
+            IpcError::new(
+                "internal.generic",
+                format!("resource sample task failed: {e}"),
+            )
+        })?;
+
+    Ok(assemble_resource_usage_diagnostics(
+        Utc::now().to_rfc3339(),
+        sample,
+        backpressure.diagnostics_snapshot(),
+        subprocess_gate.diagnostics_snapshot(),
+    ))
+}
+
+#[command]
+pub async fn get_resource_usage_snapshot() -> Result<ResourceUsageDiagnosticsSnapshot, IpcError> {
+    get_resource_usage_snapshot_from(
+        crate::scheduler::host_backpressure::global_host_backpressure(),
+        crate::subprocess_provider::admission::global_subprocess_admission_gate(),
+    )
+    .await
 }
 
 #[command]
@@ -612,5 +828,71 @@ mod tests {
             "tracking-panel-main"
         );
         assert_eq!(sanitize_frontend_surface(""), "unknown");
+    }
+}
+
+#[cfg(test)]
+mod managed_host_tests {
+    #[cfg(feature = "analysis")]
+    #[test]
+    fn diagnostics_only_name_blocked_surfaces_and_cover_fallbacks() {
+        use super::*;
+        use maekon_core::config::{EmbeddingProviderType, LlmProviderType, OcrProviderType};
+        let mut config = AppConfig::default_config();
+        config.ai_provider.ocr_provider = OcrProviderType::Remote;
+        config.ai_provider.llm_provider = LlmProviderType::Remote;
+        assert!(blocked_ai_surfaces(&config, |_| true, true).is_empty());
+        let api = |url: &str| {
+            serde_json::from_value(serde_json::json!({
+                "endpoint": url, "api_key": "private"
+            }))
+            .unwrap()
+        };
+        config.ai_provider.llm_api_fallback = Some(api("https://fallback.test"));
+        assert!(blocked_ai_surfaces(&config, |_| true, true).is_empty());
+        config.ai_provider.ocr_api = Some(api("https://ocr.test"));
+        config.ai_provider.llm_api = Some(api("https://primary.test"));
+        config.audio.stt_provider = SttProviderKind::Cloud;
+        config.audio.cloud_stt_endpoint = "https://speech.test".into();
+        config.analysis.embedding.enabled = true;
+        config.analysis.embedding.provider = EmbeddingProviderType::Remote;
+        config.analysis.embedding.remote_endpoint = Some("https://embedding.test".into());
+        for (url, surface) in [
+            ("https://ocr.test", AiEgress::Ocr),
+            ("https://primary.test", AiEgress::Llm),
+            ("https://fallback.test", AiEgress::Llm),
+            ("https://speech.test", AiEgress::Stt),
+            ("https://embedding.test", AiEgress::Embedding),
+        ] {
+            assert_eq!(
+                blocked_ai_surfaces(&config, |value| value == url, false),
+                [surface]
+            );
+        }
+        let denied = blocked_ai_surfaces(&config, |_| true, true);
+        assert_eq!(
+            serde_json::to_string(&denied).unwrap(),
+            r#"["ocr","llm","stt","embedding"]"#
+        );
+        assert!(blocked_ai_surfaces(&config, |_| false, false).is_empty());
+        config.analysis.embedding.enabled = false;
+        assert!(blocked_ai_surfaces(&config, |u| u.contains("embedding"), true).is_empty());
+        config.analysis.embedding.enabled = true;
+        config.analysis.embedding.provider = EmbeddingProviderType::Local;
+        assert!(blocked_ai_surfaces(&config, |u| u.contains("embedding.test"), true).is_empty());
+        let at_loopback = |u: &str| u == "http://localhost:11434/v1/embeddings";
+        #[cfg(not(feature = "embedding"))]
+        assert_eq!(
+            blocked_ai_surfaces(&config, at_loopback, true),
+            [AiEgress::Embedding]
+        );
+        #[cfg(feature = "embedding")]
+        assert!(blocked_ai_surfaces(&config, at_loopback, true).is_empty());
+        config.analysis.embedding.provider = EmbeddingProviderType::Remote;
+        config.analysis.embedding.remote_endpoint = None;
+        assert_eq!(
+            blocked_ai_surfaces(&config, at_loopback, true),
+            [AiEgress::Embedding]
+        );
     }
 }

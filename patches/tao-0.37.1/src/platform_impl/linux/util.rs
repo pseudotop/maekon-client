@@ -5,11 +5,11 @@ use crate::{
 };
 use gtk::{
   gdk::{
-    prelude::{DeviceExt, DisplayExt, SeatExt},
+    prelude::{DeviceExt, DisplayExt, SeatExt, SurfaceExt},
     Display,
   },
   glib::{self},
-  prelude::{GtkWindowExt, WidgetExt},
+  prelude::{GtkWindowExt, NativeExt, WidgetExt},
 };
 use std::{cell::RefCell, rc::Rc};
 
@@ -28,6 +28,15 @@ pub fn cursor_position(is_wayland: bool) -> Result<PhysicalPosition<f64>, Extern
       })
       .map(|p| p.ok_or(ExternalError::Os(os_error!(super::OsError))))
       .ok_or(ExternalError::Os(os_error!(super::OsError)))?
+  }
+}
+
+/// Lets the pointer through to the windows below while the window ignores cursor events.
+/// `can_target` alone only steers events inside GTK: the surface still takes the pointer.
+pub fn update_input_region(window: &gtk::Window) {
+  if let Some(surface) = window.surface() {
+    let empty = gtk::cairo::Region::create();
+    surface.set_input_region((!window.can_target()).then_some(&empty));
   }
 }
 

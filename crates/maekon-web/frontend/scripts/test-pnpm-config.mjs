@@ -25,7 +25,7 @@ function readTopLevelMap(source, key) {
     const match = line.match(/^  (?:(['"])(.*?)\1|([^:]+)):\s*(.*?)\s*$/)
     if (!match) continue
     const entryKey = (match[2] || match[3]).trim()
-    const rawValue = match[4]
+    const rawValue = match[4].replace(/^(['"])(.*)\1$/, '$2')
     result[entryKey] = rawValue === 'true' ? true : rawValue === 'false' ? false : rawValue
   }
 
@@ -60,7 +60,8 @@ const expectedOverrides = {
   // #13264: bound indexed source-map offsets without pinning safe releases.
   'source-map-js@>=1.0.0 <1.2.2': '1.2.2',
   // #13584: preserve parser 6.x and the serializer's vulnerable-range floor.
-  'postcss-selector-parser@>=6.1.0 <6.1.5': '6.1.5',
+  // #14729: the 6.1.5 floor became vulnerable (GHSA-67xj-gfww-g738).
+  'postcss-selector-parser@>=6.1.0 <6.1.6': '6.1.6',
   'serialize-javascript@<7.1.3': '7.1.3',
   '@babel/core': '7.29.6',
   'form-data': '4.0.6',
@@ -83,6 +84,12 @@ const expectedOverrides = {
   'nanoid@<3.3.18': '3.3.18',
   'basic-ftp@<=6.2.0': '6.2.5',
   'deepmerge-ts@<8.0.0': '8.0.2',
+  // #14729: GHSA-rfgr-cjwv-66j6 on both semver lines, and GHSA-wp8c-jm64-5g84.
+  'semver@>=6.0.0 <6.3.2': '6.3.2',
+  'semver@>=7.0.0 <7.8.6': '7.8.6',
+  'parse5@>=7.0.0 <8.1.1': '8.1.1',
+  // #14729: '-' drops the only path to the vulnerable css-what and domutils.
+  'webdriverio>cheerio': '-',
 }
 
 for (const [packageName, expectedVersion] of Object.entries(expectedOverrides)) {
@@ -103,6 +110,8 @@ for (const packageName of [
   'postcss-selector-parser',
   'serialize-javascript',
   'ip-address',
+  'semver',
+  'parse5',
 ]) {
   if (Object.hasOwn(overrides, packageName)) {
     fail(`${packageName} must use a vulnerable-range override, not an unconditional pin.`)

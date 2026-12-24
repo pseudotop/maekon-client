@@ -60,12 +60,17 @@ use crate::error::StorageError;
 use rusqlite::Connection;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tracing::{info, warn};
 
 pub use guarded_connection::{GuardedConnection, ReadGuard, RetainedGuard, WriteGuard};
 
 use crate::migration;
+
+/// SQLite reports itself as initialized before SQLCipher has finished its own start-up, so a
+/// second thread that opens its first database at that moment cannot set the key. Opening one
+/// connection to the end first closes that gap.
+static SQLCIPHER_STARTED: LazyLock<()> = LazyLock::new(|| drop(Connection::open_in_memory()));
 
 /// Process-global flag indicating whether the `search_fts` FTS5 table exists.
 ///
@@ -170,6 +175,7 @@ impl SqliteStorage {
         encryption_key: Option<&EncryptionKey>,
         max_schema_version: Option<u32>,
     ) -> Result<Self, StorageError> {
+        LazyLock::force(&SQLCIPHER_STARTED);
         let conn = Connection::open(path)
             .map_err(|e| StorageError::Internal(format!("Failed to open SQLite database: {e}")))?;
 
@@ -197,6 +203,7 @@ impl SqliteStorage {
     }
 
     pub fn open_in_memory(retention_days: u32) -> Result<Self, StorageError> {
+        LazyLock::force(&SQLCIPHER_STARTED);
         let conn = Connection::open_in_memory().map_err(|e| {
             StorageError::Internal(format!("Failed to create in-memory SQLite database: {e}"))
         })?;

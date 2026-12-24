@@ -8,8 +8,9 @@ use reqwest::header::HeaderMap;
 use tokio::net::TcpStream;
 use tokio::sync::{Mutex, Notify};
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::Uri;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{Connector, MaybeTlsStream, WebSocketStream};
 use tracing::{debug, warn};
 
 use maekon_api_contracts::integration::IntegrationAckPayload;
@@ -45,6 +46,42 @@ fn capped_ws_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConf
     tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
         .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
         .max_frame_size(Some(MAX_WS_MESSAGE_BYTES))
+}
+
+/// TLS client config for `wss://` integration channels.
+///
+/// Matches the outbound HTTP client (`reqwest` with `rustls`, ADR-099 D2, #14207):
+/// the `aws-lc-rs` provider, which offers hybrid `X25519MLKEM768` first, and the
+/// OS verifier from `rustls-platform-verifier`. Without an explicit connector,
+/// `tokio-tungstenite` checks the chain against a snapshot of the OS root store
+/// instead. On Windows that snapshot misses roots the OS fetches on demand and
+/// skips the Disallowed store; on macOS it bypasses the system trust evaluation.
+/// Naming the provider also keeps the handshake independent of any process-wide
+/// default provider.
+fn websocket_tls_config() -> Result<Arc<rustls::ClientConfig>, CoreError> {
+    use rustls_platform_verifier::BuilderVerifierExt;
+
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .and_then(|builder| builder.with_platform_verifier())
+        .map_err(|err| CoreError::Network {
+            code: maekon_core::error_codes::NetworkCode::Generic,
+            message: format!("integration websocket TLS setup failed: {err}"),
+        })?
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+/// Connector for `connect_async_tls_with_config`: the explicit rustls config for
+/// `wss://` and nothing for `ws://`. Building the config reads the OS root store
+/// on Linux and fails when that store is empty, which must not break a
+/// plain-text `ws://` connection.
+fn websocket_tls_connector(uri: &Uri) -> Result<Option<Connector>, CoreError> {
+    if uri.scheme_str() != Some("wss") {
+        return Ok(None);
+    }
+    Ok(Some(Connector::Rustls(websocket_tls_config()?)))
 }
 
 #[derive(Default)]
@@ -83,13 +120,18 @@ impl WebSocketIntegrationSessionChannel {
             request.headers_mut().insert(name, value.clone());
         }
 
-        let (stream, _) =
-            tokio_tungstenite::connect_async_with_config(request, Some(capped_ws_config()), false)
-                .await
-                .map_err(|err| CoreError::Network {
-                    code: maekon_core::error_codes::NetworkCode::Generic,
-                    message: format!("integration websocket connect failed: {err}"),
-                })?;
+        let tls = websocket_tls_connector(request.uri())?;
+        let (stream, _) = tokio_tungstenite::connect_async_tls_with_config(
+            request,
+            Some(capped_ws_config()),
+            false,
+            tls,
+        )
+        .await
+        .map_err(|err| CoreError::Network {
+            code: maekon_core::error_codes::NetworkCode::Generic,
+            message: format!("integration websocket connect failed: {err}"),
+        })?;
         let (writer, reader) = stream.split();
         let inbound = Arc::new(Mutex::new(WebSocketIntegrationInboundState::default()));
         let ack_notify = Arc::new(Notify::new());
@@ -752,6 +794,99 @@ mod tests {
         assert!(
             matches!(err, CoreError::Network { .. }),
             "expected CoreError::Network from the disconnected fast-path, got: {err:?}"
+        );
+    }
+
+    /// `wss://` gets the explicit rustls connector; `ws://` gets none, so a
+    /// plain-text channel never depends on loading the OS root store.
+    #[test]
+    fn websocket_tls_connector_is_explicit_rustls_for_wss_only() {
+        let wss: Uri = "wss://integration.example/channel"
+            .parse()
+            .expect("wss URI");
+        assert!(
+            matches!(
+                websocket_tls_connector(&wss).expect("wss connector"),
+                Some(Connector::Rustls(_))
+            ),
+            "wss:// must use the explicit rustls connector"
+        );
+
+        let ws: Uri = "ws://127.0.0.1:9/channel".parse().expect("ws URI");
+        assert!(
+            websocket_tls_connector(&ws)
+                .expect("ws connector")
+                .is_none(),
+            "ws:// must not build a TLS connector"
+        );
+    }
+
+    /// The `wss://` config negotiates hybrid `X25519MLKEM768` and verifies the
+    /// server chain: an in-memory handshake against a self-signed server must
+    /// pick the hybrid group and then fail certificate verification. A config
+    /// that skipped verification would complete the handshake instead.
+    #[test]
+    fn websocket_tls_config_negotiates_hybrid_kx_and_rejects_untrusted_server() {
+        use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+        use rustls::{ClientConnection, Connection, ServerConnection};
+
+        // Moves every pending TLS record from `from` to `to`, then lets `to` process them.
+        fn transfer(from: &mut Connection, to: &mut Connection) -> Result<(), rustls::Error> {
+            let mut wire = Vec::new();
+            while from.wants_write() {
+                from.write_tls(&mut wire).expect("write TLS records");
+            }
+            to.read_tls(&mut wire.as_slice()).expect("read TLS records");
+            to.process_new_packets().map(|_| ())
+        }
+
+        let client_config = websocket_tls_config().expect("build websocket TLS config");
+        assert!(
+            client_config.alpn_protocols.is_empty(),
+            "the websocket upgrade must stay on HTTP/1.1, so no ALPN may be offered"
+        );
+
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()])
+            .expect("generate self-signed test certificate");
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(
+            certified.signing_key.serialize_der(),
+        ));
+        let server_config = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("server protocol versions")
+        .with_no_client_auth()
+        .with_single_cert(vec![certified.cert.der().clone()], key)
+        .expect("server certificate");
+
+        let server_name = ServerName::try_from("localhost").expect("server name");
+        let mut client = Connection::Client(
+            ClientConnection::new(client_config, server_name).expect("client connection"),
+        );
+        let mut server = Connection::Server(
+            ServerConnection::new(Arc::new(server_config)).expect("server connection"),
+        );
+        let mut client_error = None;
+        for _ in 0..8 {
+            transfer(&mut client, &mut server).expect("server processes the handshake");
+            if let Err(err) = transfer(&mut server, &mut client) {
+                client_error = Some(err);
+                break;
+            }
+        }
+
+        assert_eq!(
+            server
+                .negotiated_key_exchange_group()
+                .map(|group| group.name()),
+            Some(rustls::NamedGroup::X25519MLKEM768),
+            "the websocket TLS config must offer hybrid post-quantum key exchange first"
+        );
+        let err = client_error.expect("an untrusted server certificate must abort the handshake");
+        assert!(
+            matches!(err, rustls::Error::InvalidCertificate(_)),
+            "expected a certificate verification error, got: {err:?}"
         );
     }
 }

@@ -69,6 +69,18 @@ pub trait ReloadableModel: Send + Sync {
 
     /// Re-initialise the model in-place and return the new version.
     fn reload(&self) -> Result<u64, CoreError>;
+
+    /// Re-initialise the model using an updated configured model identifier
+    /// (#9853 config-driven hot-reload) and return the new version.
+    ///
+    /// Local ONNX adapters override this to validate that the new model shares
+    /// the active vector dimensionality, update the stored model name/id, and
+    /// drop any resident weights so the next `embed` lazily loads the newly
+    /// configured model. Implementors that do not track a mutable model name
+    /// fall back to [`Self::reload`].
+    fn reload_with_model(&self, _model_name: Option<&str>) -> Result<u64, CoreError> {
+        self.reload()
+    }
 }
 
 /// No-op embedding provider that returns zero vectors.
@@ -100,5 +112,37 @@ impl EmbeddingProvider for NoOpEmbeddingProvider {
 
     fn model_id(&self) -> &str {
         "noop"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    struct CountingReloadable {
+        version: AtomicU64,
+    }
+
+    impl ReloadableModel for CountingReloadable {
+        fn model_version(&self) -> u64 {
+            self.version.load(Ordering::SeqCst)
+        }
+
+        fn reload(&self) -> Result<u64, CoreError> {
+            Ok(self.version.fetch_add(1, Ordering::SeqCst) + 1)
+        }
+    }
+
+    #[test]
+    fn reload_with_model_defaults_to_reload_for_stateless_implementors() {
+        let model = CountingReloadable {
+            version: AtomicU64::new(1),
+        };
+        let next = model
+            .reload_with_model(Some("AllMiniLML12V2Q"))
+            .expect("default reload_with_model must delegate to reload");
+        assert_eq!(next, 2);
+        assert_eq!(model.model_version(), 2);
     }
 }

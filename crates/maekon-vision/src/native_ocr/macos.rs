@@ -10,10 +10,70 @@
 //! Vision `boundingBox` returns a CGRect normalized 0..1 with bottom-left
 //! origin; we convert to top-left pixel coordinates.
 
+use std::ffi::{c_char, c_int, c_void, CStr};
+
 use async_trait::async_trait;
 use maekon_core::error::CoreError;
 use maekon_core::ports::ocr_provider::{OcrProvider, OcrResult};
+use objc2::rc::{autoreleasepool, Allocated, Retained};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{msg_send, sel};
+use objc2_foundation::{NSArray, NSString};
 use tracing::debug;
+
+use super::macos_reads_at_the_accurate_level;
+
+/// `VNRequestTextRecognitionLevelAccurate` in `VNRecognizeTextRequest.h`.
+const RECOGNITION_LEVEL_ACCURATE: isize = 0;
+
+/// `VNRequestTextRecognitionLevelFast`. It has no Korean model, so Korean
+/// screen text comes back as Latin letters and digits (#12196).
+const RECOGNITION_LEVEL_FAST: isize = 1;
+
+// `AnyClass::get` finds a class only once its framework is loaded.
+#[link(name = "Vision", kind = "framework")]
+extern "C" {}
+
+extern "C" {
+    fn sysctlbyname(
+        name: *const c_char,
+        oldp: *mut c_void,
+        oldlenp: *mut usize,
+        newp: *const c_void,
+        newlen: usize,
+    ) -> c_int;
+}
+
+/// `kern.osrelease`, such as `25.2.0`. Empty when the kernel does not answer.
+fn kernel_release() -> String {
+    let mut buffer = [0_u8; 64];
+    let mut size = buffer.len();
+    // SAFETY: the name is NUL-terminated, `buffer` holds `size` writable bytes,
+    // and a NULL `newp` with length 0 makes this a read-only query.
+    let status = unsafe {
+        sysctlbyname(
+            c"kern.osrelease".as_ptr(),
+            buffer.as_mut_ptr().cast::<c_void>(),
+            &mut size,
+            std::ptr::null(),
+            0,
+        )
+    };
+    if status != 0 {
+        return String::new();
+    }
+    CStr::from_bytes_until_nul(&buffer)
+        .map(|release| release.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+fn recognition_level() -> isize {
+    if macos_reads_at_the_accurate_level(&kernel_release()) {
+        RECOGNITION_LEVEL_ACCURATE
+    } else {
+        RECOGNITION_LEVEL_FAST
+    }
+}
 
 /// macOS Vision.framework native OCR provider.
 ///
@@ -46,12 +106,16 @@ impl OcrProvider for MacOsNativeOcr {
     ) -> Result<Vec<OcrResult>, CoreError> {
         let data = image.to_vec();
         let languages = self.recognition_languages.clone();
-        tokio::task::spawn_blocking(move || recognize_text_blocking(&data, &languages))
-            .await
-            .map_err(|e| CoreError::Internal {
-                code: maekon_core::error_codes::InternalCode::Generic,
-                message: format!("Vision OCR task join error: {e}"),
-            })?
+        // The blocking threads stay between readings, so without a pool of its
+        // own every reading would leave Vision's temporary objects in memory.
+        tokio::task::spawn_blocking(move || {
+            autoreleasepool(|_| recognize_text_blocking(&data, &languages))
+        })
+        .await
+        .map_err(|e| CoreError::Internal {
+            code: maekon_core::error_codes::InternalCode::Generic,
+            message: format!("Vision OCR task join error: {e}"),
+        })?
     }
 
     fn provider_name(&self) -> &str {
@@ -63,6 +127,69 @@ impl OcrProvider for MacOsNativeOcr {
     }
 }
 
+/// Build the `VNRecognizeTextRequest` that [`recognize_text_blocking`] runs.
+///
+/// `recognition_languages` (BCP-47 identifiers) is forwarded to
+/// `setRecognitionLanguages:`; an empty slice leaves Vision's default (en-US).
+fn text_request(recognition_languages: &[String]) -> Result<Retained<AnyObject>, CoreError> {
+    let request_cls =
+        AnyClass::get(c"VNRecognizeTextRequest").ok_or_else(|| CoreError::Internal {
+            code: maekon_core::error_codes::InternalCode::Generic,
+            message: "VNRecognizeTextRequest class not found".into(),
+        })?;
+
+    // SAFETY: `request_cls` is the VNRecognizeTextRequest class resolved via
+    // AnyClass::get and checked non-null above. `alloc` yields a fresh
+    // allocation and `init` is its designated initializer, consuming that
+    // allocation and returning a Retained VNRecognizeTextRequest.
+    let request: Retained<AnyObject> = unsafe {
+        let alloc: Allocated<AnyObject> = msg_send![request_cls, alloc];
+        msg_send![alloc, init]
+    };
+
+    // SAFETY: `request` is the live VNRecognizeTextRequest created above and
+    // retained for this scope; `setRecognitionLevel:` is a valid setter taking
+    // a single NSInteger and returning void.
+    let _: () = unsafe { msg_send![&request, setRecognitionLevel: recognition_level()] };
+
+    // setUsesLanguageCorrection: YES
+    let yes: bool = true;
+    // SAFETY: `request` is the live VNRecognizeTextRequest from above;
+    // `setUsesLanguageCorrection:` is a valid setter taking a single BOOL
+    // (`yes`) and returning void.
+    let _: () = unsafe { msg_send![&request, setUsesLanguageCorrection: yes] };
+
+    // setRecognitionLanguages: — the #8054 fix. Without this the request
+    // recognizes en-US only, so Korean (and every non-English) screen text
+    // yields empty/garbled OCR. An empty list keeps Vision's default.
+    if !recognition_languages.is_empty() {
+        let lang_objs: Vec<Retained<NSString>> = recognition_languages
+            .iter()
+            .map(|lang| NSString::from_str(lang))
+            .collect();
+        let ns_langs: Retained<NSArray<NSString>> = NSArray::from_retained_slice(&lang_objs);
+        // SAFETY: `request` is the live VNRecognizeTextRequest; the selector
+        // takes an `NSArray<NSString>*` (`ns_langs`, alive for this scope) and
+        // returns void.
+        let _: () = unsafe { msg_send![&request, setRecognitionLanguages: &*ns_langs] };
+    }
+
+    // setAutomaticallyDetectsLanguage: YES — macOS 13+ only, so gate on
+    // `respondsToSelector:` to stay safe on older systems. With an explicit
+    // recognitionLanguages hint list above, Vision treats the list as a
+    // prioritized set while still auto-detecting per-observation script.
+    // SAFETY: `request` is live; `respondsToSelector:` takes a `SEL` and
+    // returns BOOL; the guarded setter takes a single BOOL and returns void.
+    let responds_auto_detect: bool =
+        unsafe { msg_send![&request, respondsToSelector: sel!(setAutomaticallyDetectsLanguage:)] };
+    if responds_auto_detect {
+        let auto_detect: bool = true;
+        let _: () = unsafe { msg_send![&request, setAutomaticallyDetectsLanguage: auto_detect] };
+    }
+
+    Ok(request)
+}
+
 /// Perform synchronous text recognition using Vision.framework.
 ///
 /// `recognition_languages` (BCP-47 identifiers) is forwarded to
@@ -71,14 +198,10 @@ fn recognize_text_blocking(
     data: &[u8],
     recognition_languages: &[String],
 ) -> Result<Vec<OcrResult>, CoreError> {
-    use std::ffi::CStr;
     use std::ptr;
 
-    use objc2::rc::{Allocated, Retained};
-    use objc2::runtime::{AnyClass, AnyObject};
-    use objc2::{msg_send, sel};
     use objc2_core_foundation::CGRect;
-    use objc2_foundation::{NSArray, NSData, NSDictionary, NSString};
+    use objc2_foundation::{NSData, NSDictionary};
 
     // --- Get image dimensions for coordinate conversion ---
     let (img_width, img_height) = image::load_from_memory(data)
@@ -119,63 +242,7 @@ fn recognize_text_blocking(
         msg_send![alloc, initWithData: &*ns_data, options: &*empty_dict]
     };
 
-    // --- Create VNRecognizeTextRequest ---
-    let request_cls =
-        AnyClass::get(c"VNRecognizeTextRequest").ok_or_else(|| CoreError::Internal {
-            code: maekon_core::error_codes::InternalCode::Generic,
-            message: "VNRecognizeTextRequest class not found".into(),
-        })?;
-
-    // SAFETY: `request_cls` is the VNRecognizeTextRequest class resolved via
-    // AnyClass::get and checked non-null above. `alloc` yields a fresh
-    // allocation and `init` is its designated initializer, consuming that
-    // allocation and returning a Retained VNRecognizeTextRequest.
-    let request: Retained<AnyObject> = unsafe {
-        let alloc: Allocated<AnyObject> = msg_send![request_cls, alloc];
-        msg_send![alloc, init]
-    };
-
-    // setRecognitionLevel: 1 = accurate (VNRequestTextRecognitionLevelAccurate)
-    let level: i64 = 1;
-    // SAFETY: `request` is the live VNRecognizeTextRequest created above and
-    // retained for this scope; `setRecognitionLevel:` is a valid setter taking
-    // a single NSInteger (`level`) and returning void.
-    let _: () = unsafe { msg_send![&request, setRecognitionLevel: level] };
-
-    // setUsesLanguageCorrection: YES
-    let yes: bool = true;
-    // SAFETY: `request` is the live VNRecognizeTextRequest from above;
-    // `setUsesLanguageCorrection:` is a valid setter taking a single BOOL
-    // (`yes`) and returning void.
-    let _: () = unsafe { msg_send![&request, setUsesLanguageCorrection: yes] };
-
-    // setRecognitionLanguages: — the #8054 fix. Without this the request
-    // recognizes en-US only, so Korean (and every non-English) screen text
-    // yields empty/garbled OCR. An empty list keeps Vision's default.
-    if !recognition_languages.is_empty() {
-        let lang_objs: Vec<Retained<NSString>> = recognition_languages
-            .iter()
-            .map(|lang| NSString::from_str(lang))
-            .collect();
-        let ns_langs: Retained<NSArray<NSString>> = NSArray::from_retained_slice(&lang_objs);
-        // SAFETY: `request` is the live VNRecognizeTextRequest; the selector
-        // takes an `NSArray<NSString>*` (`ns_langs`, alive for this scope) and
-        // returns void.
-        let _: () = unsafe { msg_send![&request, setRecognitionLanguages: &*ns_langs] };
-    }
-
-    // setAutomaticallyDetectsLanguage: YES — macOS 13+ only, so gate on
-    // `respondsToSelector:` to stay safe on older systems. With an explicit
-    // recognitionLanguages hint list above, Vision treats the list as a
-    // prioritized set while still auto-detecting per-observation script.
-    // SAFETY: `request` is live; `respondsToSelector:` takes a `SEL` and
-    // returns BOOL; the guarded setter takes a single BOOL and returns void.
-    let responds_auto_detect: bool =
-        unsafe { msg_send![&request, respondsToSelector: sel!(setAutomaticallyDetectsLanguage:)] };
-    if responds_auto_detect {
-        let auto_detect: bool = true;
-        let _: () = unsafe { msg_send![&request, setAutomaticallyDetectsLanguage: auto_detect] };
-    }
+    let request = text_request(recognition_languages)?;
 
     // --- Create NSArray with single request ---
     let nsarray_cls = AnyClass::get(c"NSArray").ok_or_else(|| CoreError::Internal {
@@ -316,6 +383,7 @@ fn recognize_text_blocking(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::native_ocr::default_ocr_languages;
 
     #[test]
     fn provider_metadata() {
@@ -328,5 +396,45 @@ mod tests {
     fn provider_retains_recognition_languages() {
         let provider = MacOsNativeOcr::new(vec!["ko-KR".to_string(), "en-US".to_string()]);
         assert_eq!(provider.recognition_languages, vec!["ko-KR", "en-US"]);
+    }
+
+    /// An unreadable release would keep every Mac at the fast level.
+    #[test]
+    fn kernel_release_starts_with_the_darwin_version() {
+        let release = kernel_release();
+        let major = release.split('.').next().map(str::parse::<u32>);
+        // Darwin 19 is macOS 10.15, the oldest that the app supports.
+        assert!(matches!(major, Some(Ok(19..))), "{release:?}");
+    }
+
+    /// The header values, not the constants: Accurate = 0, Fast = 1.
+    #[test]
+    fn text_request_asks_for_the_level_of_this_macos() {
+        let request = text_request(&default_ocr_languages()).expect("Vision text request");
+        // SAFETY: `request` is a live VNRecognizeTextRequest; `recognitionLevel`
+        // takes no argument and returns an NSInteger.
+        let level: isize = unsafe { msg_send![&request, recognitionLevel] };
+        let accurate = macos_reads_at_the_accurate_level(&kernel_release());
+        assert_eq!(level, if accurate { 0 } else { 1 });
+    }
+
+    /// Reads a picture for real. The fast level finds no Hangul in it, so this
+    /// fails for a wrong level, a missing language and a silent empty result.
+    #[test]
+    fn reads_korean_screen_text() {
+        if !macos_reads_at_the_accurate_level(&kernel_release()) {
+            return;
+        }
+        // Two lines in Wanted Sans at 28 px, dark on white.
+        let picture = include_bytes!("../../tests/fixtures/korean_screen_text.png");
+        let text = recognize_text_blocking(picture, &default_ocr_languages())
+            .expect("Vision reads the picture")
+            .into_iter()
+            .map(|element| element.text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        for word in ["한국어", "연락처"] {
+            assert!(text.contains(word), "{word} is not in {text:?}");
+        }
     }
 }

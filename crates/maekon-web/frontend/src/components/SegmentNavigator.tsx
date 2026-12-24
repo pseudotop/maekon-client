@@ -32,10 +32,19 @@ export interface SegmentNavigatorProps {
   onSelect: (segment: AppSegment | null) => void
 }
 
+const PRIVACY_GAP_THRESHOLD_MS = 2 * 60 * 1000
+
 interface Placed {
   segment: AppSegment
   leftPct: number
   widthPct: number
+}
+
+interface PrivacyGapBand {
+  key: string
+  leftPct: number
+  widthPct: number
+  durationMins: number
 }
 
 export function SegmentNavigator({ segments, selectedStart, onSelect }: SegmentNavigatorProps) {
@@ -46,8 +55,8 @@ export function SegmentNavigator({ segments, selectedStart, onSelect }: SegmentN
   // down — a navigation aid must not be able to break the page it sits on.
   const locale = i18n?.language ?? 'en'
 
-  const { placed, rangeLabel } = useMemo(() => {
-    if (segments.length === 0) return { placed: [] as Placed[], rangeLabel: '' }
+  const { placed, gaps, rangeLabel } = useMemo(() => {
+    if (segments.length === 0) return { placed: [] as Placed[], gaps: [] as PrivacyGapBand[], rangeLabel: '' }
 
     const starts = segments.map((s) => new Date(s.start).getTime())
     const ends = segments.map((s) => new Date(s.end).getTime())
@@ -68,8 +77,28 @@ export function SegmentNavigator({ segments, selectedStart, onSelect }: SegmentN
       }
     })
 
+    const gapBands: PrivacyGapBand[] = []
+    if (span > 0 && segments.length >= 2) {
+      const ordered = [...segments].sort((a, b) => new Date(a.start).getTime() - new Date(b.start).getTime())
+      let cursorEnd = new Date(ordered[0].end).getTime()
+      for (let idx = 1; idx < ordered.length; idx += 1) {
+        const nextStart = new Date(ordered[idx].start).getTime()
+        const nextEnd = new Date(ordered[idx].end).getTime()
+        const gapMs = nextStart - cursorEnd
+        if (gapMs >= PRIVACY_GAP_THRESHOLD_MS) {
+          gapBands.push({
+            key: `gap-${cursorEnd}-${nextStart}`,
+            leftPct: ((cursorEnd - from) / span) * 100,
+            widthPct: Math.max((gapMs / span) * 100, 0.5),
+            durationMins: Math.round(gapMs / 60_000),
+          })
+        }
+        if (nextEnd > cursorEnd) cursorEnd = nextEnd
+      }
+    }
+
     const fmt = (ms: number) => new Date(ms).toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit' })
-    return { placed: items, rangeLabel: span > 0 ? `${fmt(from)} – ${fmt(to)}` : fmt(from) }
+    return { placed: items, gaps: gapBands, rangeLabel: span > 0 ? `${fmt(from)} – ${fmt(to)}` : fmt(from) }
   }, [segments, locale])
 
   const handleSelect = useCallback(
@@ -114,6 +143,21 @@ export function SegmentNavigator({ segments, selectedStart, onSelect }: SegmentN
         className="relative flex h-10 w-full min-w-0 overflow-hidden rounded-lg border-0 bg-hover p-0"
         aria-label={t('timeline.segments.axis', 'Activity segments')}
       >
+        {gaps.map((gap) => (
+          <div
+            key={gap.key}
+            data-testid="segment-privacy-gap"
+            data-gap-minutes={gap.durationMins}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 h-full opacity-60"
+            style={{
+              left: `${gap.leftPct}%`,
+              width: `${gap.widthPct}%`,
+              backgroundImage:
+                'repeating-linear-gradient(-45deg, rgb(var(--content-muted)) 0px, rgb(var(--content-muted)) 3px, transparent 3px, transparent 8px)',
+            }}
+          />
+        ))}
         {placed.map(({ segment, leftPct, widthPct }) => {
           const active = segment.start === selectedStart
           return (
@@ -150,6 +194,21 @@ export function SegmentNavigator({ segments, selectedStart, onSelect }: SegmentN
             </span>
           )
         })}
+        {gaps.length > 0 && (
+          <span className="flex items-center gap-1.5" data-testid="segment-privacy-legend">
+            <span
+              aria-hidden="true"
+              className="h-2.5 w-3.5 rounded-sm border border-muted"
+              style={{
+                backgroundImage:
+                  'repeating-linear-gradient(-45deg, rgb(var(--content-muted)) 0px, rgb(var(--content-muted)) 2px, transparent 2px, transparent 5px)',
+              }}
+            />
+            <span className={`${typography.small} text-content-tertiary`}>
+              {t('timeline.segments.privacyGapLegend', 'Hatched: paused or privacy-excluded')}
+            </span>
+          </span>
+        )}
       </div>
 
       {selectedStart && (

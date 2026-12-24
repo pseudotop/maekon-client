@@ -8,11 +8,13 @@
  * `require_capture_reauth` (403 auth.reauth_required) is the
  * defense-in-depth backstop.
  *
- * Fail-closed: a failed/cancelled auth attempt never opens viewing. When the
- * app goes to background (visibilitychange hidden) the gate re-locks,
- * requiring re-auth on the next foreground entry.
+ * Fail-closed: a failed/cancelled auth attempt never opens viewing. Hiding
+ * the app does not lock the gate (#14323): the session runs out after the
+ * idle timeout, and the page locks itself at that moment — whether it is
+ * shown or comes back from the background later.
  */
 
+import { Lock, ShieldCheck } from 'lucide-react'
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
@@ -25,12 +27,43 @@ import {
   type ReauthStatus,
 } from '../api/reauth'
 import { isStandaloneModeEnabled } from '../api/standalone'
-import { typography } from '../styles/tokens'
+import { iconSize, machined, typography } from '../styles/tokens'
+import { minutesUpFromSeconds } from '../utils/formatters'
 import { isTauriRuntime } from '../utils/platform'
-import { Alert, Button, Card, CardContent, Dialog, DialogBody, DialogContent, DialogTitle, Input, Spinner } from './ui'
+import {
+  Alert,
+  Button,
+  Card,
+  CardContent,
+  Dialog,
+  DialogBody,
+  DialogContent,
+  DialogTitle,
+  DuotoneIconTile,
+  Input,
+  Spinner,
+  StatusIndicator,
+} from './ui'
 
 interface Props {
   children: ReactNode
+}
+
+/** Extra wait after the backend's expiry before re-checking, so the re-check lands past it. */
+const EXPIRY_RECHECK_SLACK_MS = 1_000
+
+/** Whole minutes for the "locks within N minutes" note (at least 1). */
+function lockMinutes(idleTimeoutSecs: number): number {
+  return Math.max(1, minutesUpFromSeconds(idleTimeoutSecs))
+}
+
+type TFunction = ReturnType<typeof useTranslation>['t']
+
+/** The wrong-PIN wait message, in seconds under a minute and in minutes above. */
+function pinLockedMessage(t: TFunction, seconds: number): string {
+  return seconds < 60
+    ? t('reauth.errors.pinLockedSeconds', { seconds })
+    : t('reauth.errors.pinLockedMinutes', { minutes: minutesUpFromSeconds(seconds) })
 }
 
 type CaptureMutationRetry = () => void | Promise<void>
@@ -58,6 +91,8 @@ interface CaptureReauthControlsProps {
   onAuthenticated: () => void | Promise<void>
   onCancel: () => void
   onGoToSettings: () => void
+  /** Localized reason for the OS biometric prompt. Defaults to viewing capture history. */
+  reason?: string
 }
 
 /**
@@ -72,12 +107,15 @@ export function CaptureReauthControls({
   onAuthenticated,
   onCancel,
   onGoToSettings,
+  reason,
 }: CaptureReauthControlsProps) {
   const { t } = useTranslation()
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pin, setPin] = useState('')
   const [pinMode, setPinMode] = useState(false)
+  // Set while PIN attempts are refused after too many wrong PINs (#14323).
+  const [pinLocked, setPinLocked] = useState<number | null>(null)
   const mounted = useRef(true)
 
   useEffect(
@@ -87,8 +125,18 @@ export function CaptureReauthControls({
     [],
   )
 
+  // Accept PIN attempts again once the wait is over.
+  useEffect(() => {
+    if (pinLocked === null) return
+    const timer = setTimeout(() => {
+      setPinLocked(null)
+      setError(null)
+    }, pinLocked * 1000)
+    return () => clearTimeout(timer)
+  }, [pinLocked])
+
   const applyOutcome = useCallback(
-    async (outcome: ReauthOutcome) => {
+    async (outcome: ReauthOutcome, method: 'biometric' | 'pin') => {
       switch (outcome.outcome) {
         case 'authenticated':
           setError(null)
@@ -103,7 +151,12 @@ export function CaptureReauthControls({
           setError(t('reauth.errors.biometricUnavailable'))
           break
         case 'failed':
-          setError(outcome.detail || t('reauth.errors.failed'))
+          // A PIN mismatch has one meaning; OS biometric failures carry the OS's own reason.
+          setError(method === 'pin' ? t('reauth.errors.wrongPin') : outcome.detail || t('reauth.errors.failed'))
+          break
+        case 'locked_out':
+          setPinLocked(outcome.detail)
+          setError(pinLockedMessage(t, outcome.detail))
           break
       }
     },
@@ -116,30 +169,30 @@ export function CaptureReauthControls({
     try {
       const outcome = await authenticateCaptureHistory({
         method: 'biometric',
-        reason: t('reauth.reason'),
+        reason: reason ?? t('reauth.reason'),
       })
-      await applyOutcome(outcome)
+      await applyOutcome(outcome, 'biometric')
     } catch {
       setError(t('reauth.errors.failed'))
     } finally {
       if (mounted.current) setSubmitting(false)
     }
-  }, [applyOutcome, t])
+  }, [applyOutcome, reason, t])
 
   const runPin = useCallback(async () => {
-    if (!pin.trim()) return
+    if (!pin.trim() || pinLocked !== null) return
     setSubmitting(true)
     setError(null)
     try {
       const outcome = await authenticateCaptureHistory({ method: 'pin', pin })
-      await applyOutcome(outcome)
+      await applyOutcome(outcome, 'pin')
       if (mounted.current) setPin('')
     } catch {
       setError(t('reauth.errors.failed'))
     } finally {
       if (mounted.current) setSubmitting(false)
     }
-  }, [applyOutcome, pin, t])
+  }, [applyOutcome, pin, pinLocked, t])
 
   const showBiometric = status.biometric_available && !pinMode
   const canPin = status.pin_enrolled
@@ -202,7 +255,7 @@ export function CaptureReauthControls({
             variant="primary"
             className="w-full"
             isLoading={submitting}
-            disabled={submitting || !pin.trim()}
+            disabled={submitting || !pin.trim() || pinLocked !== null}
           >
             {t('reauth.unlock')}
           </Button>
@@ -246,24 +299,40 @@ interface CaptureReauthDialogProps {
   onAuthenticated: () => void | Promise<void>
   onClose: () => void
   onGoToSettings: () => void
+  /** Copy for a purpose other than viewing capture history (defaults to that purpose). */
+  title?: string
+  description?: string
+  reason?: string
 }
 
-/** Action-scoped re-auth dialog used by protected exports. */
-export function CaptureReauthDialog({ status, onAuthenticated, onClose, onGoToSettings }: CaptureReauthDialogProps) {
+/**
+ * Action-scoped re-auth dialog used by protected exports and by re-auth
+ * settings changes that weaken the gate.
+ */
+export function CaptureReauthDialog({
+  status,
+  onAuthenticated,
+  onClose,
+  onGoToSettings,
+  title,
+  description,
+  reason,
+}: CaptureReauthDialogProps) {
   const { t } = useTranslation()
 
   return (
     <Dialog open={status !== null} onClose={onClose}>
       <DialogContent size="sm">
-        <DialogTitle>{t('reauth.title')}</DialogTitle>
+        <DialogTitle>{title ?? t('reauth.title')}</DialogTitle>
         <DialogBody className="space-y-4">
-          <p>{t('reauth.description')}</p>
+          <p>{description ?? t('reauth.description')}</p>
           {status && (
             <CaptureReauthControls
               status={status}
               onAuthenticated={onAuthenticated}
               onCancel={onClose}
               onGoToSettings={onGoToSettings}
+              reason={reason}
             />
           )}
         </DialogBody>
@@ -399,18 +468,44 @@ export function CaptureReauthGate({ children }: Props) {
     await retry?.()
   }, [])
 
-  // Re-lock when the app goes to background → require re-auth on re-entry (Recall-style).
+  // Hiding the app keeps the session (#14323); coming back re-checks it, so a
+  // session that ran out while hidden shows the lock screen on return.
   useEffect(() => {
     function onVisibility() {
-      if (document.hidden) {
-        void lockCaptureReauth().catch(() => {})
-      } else {
-        void refreshStatus()
-      }
+      if (!document.hidden) void refreshStatus()
     }
     document.addEventListener('visibilitychange', onVisibility)
     return () => document.removeEventListener('visibilitychange', onVisibility)
   }, [refreshStatus])
+
+  // Lock the page when the session runs out while it is shown, instead of
+  // waiting for the next request to be refused.
+  useEffect(() => {
+    if (!status?.enabled || !status.authenticated || status.expires_in_secs == null) return
+    const timer = setTimeout(
+      () => {
+        void refreshStatus()
+      },
+      status.expires_in_secs * 1000 + EXPIRY_RECHECK_SLACK_MS,
+    )
+    return () => clearTimeout(timer)
+  }, [status, refreshStatus])
+
+  const [locking, setLocking] = useState(false)
+
+  const handleLockNow = useCallback(async () => {
+    setLocking(true)
+    try {
+      await lockCaptureReauth()
+    } catch {
+      // Fail-closed locally even if the IPC lock acknowledgement fails.
+    } finally {
+      if (mounted.current) {
+        setStatus((current) => (current ? { ...current, authenticated: false } : current))
+        setLocking(false)
+      }
+    }
+  }, [])
 
   // Still loading.
   if (checking || status === null) {
@@ -425,6 +520,28 @@ export function CaptureReauthGate({ children }: Props) {
   if (!status.enabled || status.authenticated) {
     return (
       <CaptureReauthRecoveryContext.Provider value={recoveryContextValue}>
+        {status.enabled && status.authenticated && (
+          <div
+            data-testid="reauth-unlocked-strip"
+            className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-muted bg-surface-subtle px-3 py-1.5"
+          >
+            <StatusIndicator
+              tone="connected"
+              label={t('reauth.unlockedStatus', { minutes: lockMinutes(status.idle_timeout_secs) })}
+            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              disabled={locking}
+              onClick={() => void handleLockNow()}
+              data-testid="reauth-lock-now-btn"
+            >
+              <Lock className={`${iconSize.xs} mr-1`} aria-hidden="true" />
+              {t('reauth.lockNow')}
+            </Button>
+          </div>
+        )}
         {children}
         <CaptureReauthDialog
           status={recoveryStatus}
@@ -439,14 +556,23 @@ export function CaptureReauthGate({ children }: Props) {
     )
   }
 
-  // Re-auth required — the prompt panel (children stay unmounted to prevent early fetch).
+  // Re-auth required — the friendly personal vault card (children stay unmounted to prevent early fetch).
   return (
     <div className="flex h-full min-h-[320px] items-center justify-center p-6">
-      <Card className="w-full max-w-md">
+      <Card className="w-full max-w-md" data-testid="reauth-vault-card">
         <CardContent className="space-y-4 p-6">
-          <div className="space-y-1 text-center">
+          <div className="flex flex-col items-center space-y-2 text-center">
+            <DuotoneIconTile size="md" icon={<ShieldCheck className={iconSize.md} aria-hidden="true" />} />
+            <StatusIndicator tone="neutral" label={t('reauth.vaultBadge')} />
             <h2 className={typography.h3}>{t('reauth.title')}</h2>
             <p className="text-content-secondary text-sm">{t('reauth.description')}</p>
+          </div>
+
+          <div
+            data-testid="reauth-vault-reassurance"
+            className={`${machined.well} px-3 py-2 text-center text-content-secondary text-xs`}
+          >
+            {t('reauth.vaultReassurance')}
           </div>
 
           <CaptureReauthControls

@@ -110,9 +110,12 @@ export default function UpdatePanel({ compact = false, hideCheckNow = false }: U
     (status?.phase === 'PendingApproval' || status?.phase === 'ReadyToInstall') && !freshness.severelyStale
   const hasApprovalAction = status?.phase === 'PendingApproval' || status?.phase === 'ReadyToInstall'
   const isDownloading = status?.phase === 'Downloading'
+  // Nothing checks for updates in this run, so its state never changes and an action can only fail.
+  const isTurnedOff = status?.enabled === false
   const rawStatusMessage = status?.message?.trim() || null
   const statusError = status?.phase === 'Error' ? describeError(rawStatusMessage, t('updates.statusCheckFailed')) : null
-  const visibleStatusMessage = statusError?.text ?? rawStatusMessage ?? t('updates.statusUnavailable')
+  const visibleStatusMessage =
+    statusError?.text ?? rawStatusMessage ?? t(isTurnedOff ? 'updates.turnedOff' : 'updates.statusUnavailable')
   const actionError = actionMutation.isError ? describeError(actionMutation.error, t('updates.actionFailed')) : null
 
   const phaseLabel = useMemo(() => {
@@ -151,9 +154,11 @@ export default function UpdatePanel({ compact = false, hideCheckNow = false }: U
               state: stream.status === 'connected' ? t('updates.live') : t('updates.polling'),
             })}
           </Badge>
-          <Badge color="default" size="sm" title={t('updates.freshnessHint')}>
-            {t('updates.freshnessBadge', { state: freshness.stale ? t('updates.stale') : t('updates.fresh') })}
-          </Badge>
+          {!isTurnedOff && (
+            <Badge color="default" size="sm" title={t('updates.freshnessHint')}>
+              {t('updates.freshnessBadge', { state: freshness.stale ? t('updates.stale') : t('updates.fresh') })}
+            </Badge>
+          )}
           <Badge
             title={t('updates.phaseHint')}
             color={
@@ -178,11 +183,13 @@ export default function UpdatePanel({ compact = false, hideCheckNow = false }: U
 
       <SupportDetails detail={statusError?.detail} />
 
-      <p className={cn('mt-2 text-content-secondary', typography.caption)}>
-        {freshness.ageSec === null
-          ? t('updates.lastUpdateUnknown')
-          : t('updates.lastUpdateAge', { age: formatDuration(freshness.ageSec) })}
-      </p>
+      {!isTurnedOff && (
+        <p className={cn('mt-2 text-content-secondary', typography.caption)}>
+          {freshness.ageSec === null
+            ? t('updates.lastUpdateUnknown')
+            : t('updates.lastUpdateAge', { age: formatDuration(freshness.ageSec) })}
+        </p>
+      )}
 
       {hasApprovalAction && freshness.severelyStale && (
         <div className={cn('mt-2 text-semantic-warning', typography.caption)}>{t('updates.staleActionBlocked')}</div>
@@ -311,7 +318,7 @@ export default function UpdatePanel({ compact = false, hideCheckNow = false }: U
             variant="secondary"
             size="sm"
             isLoading={actionMutation.isPending}
-            disabled={isDownloading}
+            disabled={isDownloading || isTurnedOff}
             onClick={() => actionMutation.mutate('CheckNow')}
           >
             {t('updates.checkNow')}

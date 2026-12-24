@@ -14,11 +14,15 @@
  *     `mode=semantic` — never the silently-degrading default `mode=hybrid`.
  */
 
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '../__tests__/helpers/render-helpers'
 import en from '../i18n/locales/en.json'
 import Search from './Search'
+import { buildTimelineJumpUrl } from './search/SearchResultCards'
 
 const mockFetchTags = vi.fn().mockResolvedValue([])
 const mockSearch = vi.fn().mockResolvedValue({ query: '', total: 0, results: [] })
@@ -425,5 +429,143 @@ describe('Search page — trustworthy history clarification', () => {
     fireEvent.click(within(clarification).getByRole('button', { name: en.search.frames }))
 
     await waitFor(() => expect(mockSearch).toHaveBeenLastCalledWith(expect.objectContaining({ searchType: 'frames' })))
+  })
+})
+
+function LocationProbe() {
+  const location = useLocation()
+  return <output data-testid="timeline-location-probe">{`${location.pathname}${location.search}`}</output>
+}
+
+describe('Search page — memory recall flow (MK-LIFECYCLE-02.3)', () => {
+  beforeEach(() => {
+    mockFetchTags.mockClear().mockResolvedValue([])
+    mockSearch.mockClear()
+    mockFetchSemanticSearch.mockClear().mockResolvedValue([])
+    mockFetchSemanticSearchCapabilities.mockClear().mockResolvedValue({ semantic_available: false })
+  })
+
+  it('uses FrameImage rather than raw <img> tags in Search and SearchResultCards', () => {
+    const searchSrc = readFileSync(resolve(__dirname, 'Search.tsx'), 'utf8')
+    const cardsSrc = readFileSync(resolve(__dirname, 'search/SearchResultCards.tsx'), 'utf8')
+    expect(searchSrc).not.toMatch(/<img\b/)
+    expect(cardsSrc).not.toMatch(/<img\b/)
+    expect(cardsSrc).toContain('FrameImage')
+  })
+
+  it('opens Lightbox from a frame result, copies OCR text, and jumps to the timeline moment', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    mockSearch.mockResolvedValue({
+      query: 'invoice',
+      total: 1,
+      offset: 0,
+      limit: 20,
+      results: [
+        {
+          result_type: 'frame',
+          id: '42',
+          timestamp: '2026-07-20T08:49:00.000Z',
+          app_name: 'Excel',
+          window_title: 'Q3 Invoice Summary.xlsx',
+          matched_text: 'Invoice total 4200 USD',
+          image_url: '/api/frames/42/image',
+          importance: 0.91,
+          tags: [],
+        },
+      ],
+    })
+
+    renderWithProviders(
+      <Routes>
+        <Route path="/search" element={<Search />} />
+        <Route path="/timeline/all" element={<LocationProbe />} />
+      </Routes>,
+      { routerProps: { initialEntries: ['/search?q=invoice'] } },
+    )
+
+    // Authenticated thumbnail rendered via FrameImage
+    const thumb = await screen.findByTestId('search-result-image-42')
+    expect(thumb).toHaveAttribute('src', '/api/frames/42/image')
+
+    // Enlarge opens Lightbox dialog and Escape closes it
+    fireEvent.click(screen.getByTestId('search-result-enlarge-42'))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    // Copy OCR copies matched_text
+    fireEvent.click(screen.getByTestId('search-result-copy-ocr-42'))
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('Invoice total 4200 USD'))
+
+    // Jump to timeline navigates with day range, narrow segment window, and frame ID
+    fireEvent.click(screen.getByTestId('search-result-timeline-42'))
+    const probe = await screen.findByTestId('timeline-location-probe')
+    expect(probe.textContent).toContain('/timeline/all?')
+    expect(probe.textContent).toContain('frame=42')
+    expect(probe.textContent).toContain('seg=')
+    expect(probe.textContent).toContain('segEnd=')
+  })
+
+  it('builds deterministic timeline jump URLs for both frame timestamps and segment ranges', () => {
+    const frameUrl = buildTimelineJumpUrl({
+      timestamp: '2026-07-20T08:49:00.000Z',
+      frameId: '42',
+    })
+    const frameParams = new URLSearchParams(frameUrl.split('?')[1])
+    expect(frameUrl.startsWith('/timeline/all?')).toBe(true)
+    expect(frameParams.get('frame')).toBe('42')
+    expect(frameParams.get('seg')).toBe('2026-07-20T08:34:00.000Z')
+    expect(frameParams.get('segEnd')).toBe('2026-07-20T09:04:00.000Z')
+    expect(frameParams.get('from')).toBeTruthy()
+    expect(frameParams.get('to')).toBeTruthy()
+
+    const segUrl = buildTimelineJumpUrl({
+      segmentStart: '2026-07-20T09:00:00.000Z',
+      segmentEnd: '2026-07-20T09:20:00.000Z',
+    })
+    const segParams = new URLSearchParams(segUrl.split('?')[1])
+    expect(segParams.get('seg')).toBe('2026-07-20T09:00:00.000Z')
+    expect(segParams.get('segEnd')).toBe('2026-07-20T09:20:00.000Z')
+    expect(segParams.get('frame')).toBeNull()
+  })
+
+  it('clears the active lightbox when switching search modes or submitting a new search', async () => {
+    mockSearch.mockResolvedValue({
+      query: 'invoice',
+      total: 1,
+      offset: 0,
+      limit: 20,
+      results: [
+        {
+          result_type: 'frame',
+          id: '42',
+          timestamp: '2026-07-20T08:49:00.000Z',
+          app_name: 'Excel',
+          window_title: 'Q3 Invoice Summary.xlsx',
+          matched_text: 'Invoice total 4200 USD',
+          image_url: '/api/frames/42/image',
+          importance: 0.91,
+          tags: [],
+        },
+      ],
+    })
+
+    renderWithProviders(<Search />, { routerProps: { initialEntries: ['/search?q=invoice'] } })
+
+    fireEvent.click(await screen.findByTestId('search-result-enlarge-42'))
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+
+    // Switching mode clears lightboxFrameId so returning to text mode does not resurrect the old lightbox
+    fireEvent.click(screen.getByTestId('mode-keyword'))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('mode-text'))
+    await screen.findByTestId('search-result-enlarge-42')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 })

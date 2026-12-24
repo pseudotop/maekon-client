@@ -1,8 +1,8 @@
-import { Lock, Play, ShieldCheck } from 'lucide-react'
-import { memo, useState } from 'react'
+import { ArrowUpRight, FileEdit, Lock, Play, ShieldCheck } from 'lucide-react'
+import { memo, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useErrorDisplay } from '../../i18n/errorDisplay'
-import { iconSize, motion, typography } from '../../styles/tokens'
+import { iconSize, interaction, machined, motion, radius, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
 import type { SuggestionViewDto } from '../types'
 import { SnoozePopover } from './SnoozePopover'
@@ -10,9 +10,16 @@ import { showToast } from './Toast'
 
 interface SuggestionItemProps {
   item: SuggestionViewDto
-  onAction: (id: string, action: 'accept' | 'reject' | 'defer' | 'explain', snoozeMinutes?: number) => void
+  onAction: (
+    id: string,
+    action: 'accept' | 'reject' | 'defer' | 'explain',
+    snoozeMinutes?: number,
+    editedText?: string,
+  ) => void
   /** Called after a successful one-click run so the parent can refresh the list. */
   onRan?: () => void | Promise<void>
+  /** Optional Deep-Focus Handoff callback to continue editing in Maekon Studio. */
+  onHandoff?: (item: SuggestionViewDto, draftText: string) => void | Promise<void>
 }
 
 const priorityClasses: Record<string, string> = {
@@ -28,15 +35,24 @@ const secondaryActionClass =
 const primaryActionClass =
   'inline-flex min-w-0 items-center justify-center whitespace-nowrap rounded-md bg-brand px-2 py-1.5 text-content-inverse text-xs hover:bg-brand-hover'
 
-export const SuggestionItem = memo(function SuggestionItem({ item, onAction, onRan }: SuggestionItemProps) {
+export const SuggestionItem = memo(function SuggestionItem({ item, onAction, onRan, onHandoff }: SuggestionItemProps) {
   const { t, i18n } = useTranslation()
   const describeError = useErrorDisplay()
   const [showSnooze, setShowSnooze] = useState(false)
   const [running, setRunning] = useState(false)
+  const [previewExpanded, setPreviewExpanded] = useState(false)
+  const [draftText, setDraftText] = useState(item.body)
+
+  useEffect(() => {
+    setDraftText(item.body)
+  }, [item.body])
+
   const badgeClass = priorityClasses[item.priority] ?? priorityClasses.low
   const requiresClarification = item.category === 'clarification-required'
   // #7917: present only on bound, live pending items (never on history/unbound).
   const action = item.action ?? null
+  const isDraftEdited = draftText.trim() !== item.body.trim()
+  const editedPayload = isDraftEdited && draftText.trim().length > 0 ? draftText.trim() : undefined
   const sourceLabel =
     item.source === 'server'
       ? t('suggestions.sourceServer')
@@ -59,8 +75,12 @@ export const SuggestionItem = memo(function SuggestionItem({ item, onAction, onR
     try {
       const { invoke } = await import('@tauri-apps/api/core')
       // The command re-derives the preset server-side from the suggestion id —
-      // the client never supplies a preset id (ADR-027).
-      await invoke('run_suggestion_action', { suggestionId: item.id })
+      // the client never supplies a preset id (ADR-027). Any inline draft edit
+      // is recorded only on post-run acceptance feedback/history.
+      await invoke(
+        'run_suggestion_action',
+        editedPayload ? { suggestionId: item.id, editedText: editedPayload } : { suggestionId: item.id },
+      )
       showToast(t('suggestions.toastActionRan', 'Action ran'), 'success')
       await Promise.resolve(onRan?.())
     } catch (e) {
@@ -80,7 +100,7 @@ export const SuggestionItem = memo(function SuggestionItem({ item, onAction, onR
   return (
     <li
       aria-label={t('suggestions.suggestionLabel', { title: item.title })}
-      className="list-none border-content-inverse/5 border-b px-4 py-4"
+      className="list-none border-muted border-b px-4 py-4"
     >
       <div className="flex items-start justify-between gap-2">
         <span className={cn('text-content text-sm leading-tight', typography.weight.medium)}>{item.title}</span>
@@ -95,6 +115,78 @@ export const SuggestionItem = memo(function SuggestionItem({ item, onAction, onR
         </span>
       </div>
       <p className="mt-1 line-clamp-2 text-content-secondary text-xs">{item.body}</p>
+
+      {/* Stage 2: Inline Preview / Diff & Studio Deep-Focus Handoff */}
+      <div className="mt-2">
+        <button
+          type="button"
+          data-testid="suggestion-inline-preview-toggle"
+          aria-expanded={previewExpanded}
+          onClick={() => setPreviewExpanded((prev) => !prev)}
+          className={cn(
+            'inline-flex items-center gap-1 px-1.5 py-0.5 text-content-tertiary hover:text-content',
+            typography.micro,
+            typography.weight.medium,
+            radius.sm,
+            motion.colors,
+            interaction.focusRing,
+          )}
+        >
+          <FileEdit className={iconSize.xs} aria-hidden="true" />
+          <span>
+            {previewExpanded
+              ? t('luminaOverlay.hideInlinePreview', 'Hide inline preview')
+              : t('luminaOverlay.showInlinePreview', 'Preview & refine note')}
+          </span>
+        </button>
+
+        {previewExpanded && (
+          <div data-testid="suggestion-inline-diff" className={cn('mt-2 space-y-2 p-2.5', machined.well)}>
+            {isDraftEdited && (
+              <div className="rounded bg-surface-elevated/80 px-2 py-1 text-[11px] text-content-tertiary line-through">
+                {item.body}
+              </div>
+            )}
+            <textarea
+              data-testid="suggestion-inline-editor"
+              rows={2}
+              value={draftText}
+              onChange={(event) => setDraftText(event.target.value)}
+              aria-label={t('luminaOverlay.inlineEditorLabel', 'Edit suggestion note')}
+              className={cn(
+                'w-full resize-y rounded border border-muted bg-surface-elevated p-2 text-content text-xs outline-none',
+                interaction.focusRing,
+              )}
+            />
+            {onHandoff && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] text-content-tertiary">
+                  {isDraftEdited
+                    ? t('luminaOverlay.inlineDiffModified', 'Modified locally')
+                    : t('luminaOverlay.inlineDiffOriginal', 'Original suggestion')}
+                </span>
+                <button
+                  type="button"
+                  data-testid="suggestion-handoff-studio"
+                  onClick={() => void onHandoff(item, draftText)}
+                  className={cn(
+                    'inline-flex items-center gap-1 px-2 py-1 text-brand-text hover:bg-hover',
+                    radius.sm,
+                    typography.micro,
+                    typography.weight.semibold,
+                    motion.colors,
+                    interaction.focusRing,
+                  )}
+                >
+                  <span>{t('luminaOverlay.refineInStudio', 'Open in Studio')}</span>
+                  <ArrowUpRight className={iconSize.xs} aria-hidden="true" />
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
       {action ? (
         // Bound item: policy-neutral gate copy — never promises a prompt, since
         // the user's confirmation policy (Auto/Confirm/Block) governs the run.
@@ -136,7 +228,7 @@ export const SuggestionItem = memo(function SuggestionItem({ item, onAction, onR
           {!requiresClarification && (
             <button
               type="button"
-              onClick={() => onAction(item.id, 'accept')}
+              onClick={() => onAction(item.id, 'accept', undefined, editedPayload)}
               className={cn(action ? secondaryActionClass : primaryActionClass, motion.colors)}
             >
               {t('suggestions.accept')}
@@ -161,7 +253,7 @@ export const SuggestionItem = memo(function SuggestionItem({ item, onAction, onR
               {showSnooze && (
                 <SnoozePopover
                   onSelect={(minutes) => {
-                    onAction(item.id, 'defer', minutes)
+                    onAction(item.id, 'defer', minutes, editedPayload)
                     setShowSnooze(false)
                   }}
                   onCancel={() => setShowSnooze(false)}

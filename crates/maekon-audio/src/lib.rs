@@ -19,6 +19,8 @@
 #![cfg_attr(test, allow(clippy::significant_drop_tightening))]
 
 mod capture;
+pub mod korean_live_correction;
+pub mod live_ptt;
 pub mod vad;
 
 #[cfg(feature = "whisper")]

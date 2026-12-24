@@ -21,6 +21,38 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
+/// Keep the built-in Windows reader typed so context OCR can use the original
+/// pixels. An injected provider always uses its normal encoded-image contract.
+#[cfg(not(feature = "ocr"))]
+#[derive(Clone)]
+pub(crate) enum FrameOcr {
+    #[cfg(target_os = "windows")]
+    Windows(windows::WindowsNativeOcr),
+    Provider(Arc<dyn OcrProvider>),
+}
+
+#[cfg(not(feature = "ocr"))]
+impl FrameOcr {
+    pub(crate) fn platform(languages: &[String]) -> Option<Self> {
+        #[cfg(target_os = "windows")]
+        {
+            Some(Self::Windows(windows::WindowsNativeOcr::new(languages)))
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            create_native_ocr_with_languages(languages).map(Self::Provider)
+        }
+    }
+
+    pub(crate) fn as_provider(&self) -> &dyn OcrProvider {
+        match self {
+            #[cfg(target_os = "windows")]
+            Self::Windows(ocr) => ocr,
+            Self::Provider(provider) => provider.as_ref(),
+        }
+    }
+}
+
 /// Default OCR recognition languages (BCP-47) for platform-native providers.
 ///
 /// ONESHIM targets Korean-speaking users, so Korean is prioritized ahead of
@@ -61,8 +93,7 @@ pub fn create_native_ocr_with_languages(languages: &[String]) -> Option<Arc<dyn 
 
     #[cfg(target_os = "windows")]
     {
-        let _ = languages;
-        Some(Arc::new(windows::WindowsNativeOcr))
+        Some(Arc::new(windows::WindowsNativeOcr::new(languages)))
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -70,6 +101,25 @@ pub fn create_native_ocr_with_languages(languages: &[String]) -> Option<Arc<dyn 
         let _ = languages;
         None
     }
+}
+
+/// Whether to read at Vision's accurate level, the only one with a Korean model,
+/// on the macOS with this kernel release (`kern.osrelease`).
+///
+/// Not from macOS 27 on: there an accurate `VNRecognizeTextRequest` can stall
+/// for half a minute and then fail, or find no text without an error. The
+/// capture pipeline stores a screen without text unmasked, so these Macs keep
+/// the fast level (#12196).
+///
+/// macOS 26 is Darwin 25 and macOS 27 is Darwin 27. The product version would
+/// not do: macOS reports an older one to a binary built with an older SDK.
+#[cfg(any(target_os = "macos", test))]
+fn macos_reads_at_the_accurate_level(kernel_release: &str) -> bool {
+    kernel_release
+        .split('.')
+        .next()
+        .and_then(|major| major.parse::<u32>().ok())
+        .is_some_and(|major| major <= 25)
 }
 
 /// Whether a platform-native OCR engine CAN be constructed on the OS this
@@ -90,6 +140,25 @@ pub fn create_native_ocr_with_languages(languages: &[String]) -> Option<Arc<dyn 
 #[must_use]
 pub const fn native_ocr_platform_supported() -> bool {
     cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+#[cfg(test)]
+mod macos_level_tests {
+    use super::macos_reads_at_the_accurate_level;
+
+    #[test]
+    fn macos_up_to_26_reads_at_the_accurate_level() {
+        for release in ["19.6.0", "24.6.0", "25.0.0", "25.4.0"] {
+            assert!(macos_reads_at_the_accurate_level(release), "{release}");
+        }
+    }
+
+    #[test]
+    fn macos_27_and_unknown_releases_keep_the_fast_level() {
+        for release in ["26.0.0", "27.0.0", "27.3.0", "28.0.0", "", "beta"] {
+            assert!(!macos_reads_at_the_accurate_level(release), "{release}");
+        }
+    }
 }
 
 #[cfg(test)]

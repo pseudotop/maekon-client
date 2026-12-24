@@ -265,3 +265,32 @@ fn assessment_model_approval_validates_exact_boundaries_and_digest_alphabet() {
         Err(DecisionUnavailable::ApprovalMissing)
     );
 }
+
+#[test]
+fn assessment_cli_attempt_variant_serializes_kind_and_uncertainty() {
+    use super::candidate_cli::{
+        CliAssessmentAttempt, CliCandidateSurface, CliCostUncertainty, CliSendState,
+    };
+    let id = Uuid::new_v4();
+    let attempt = AssessmentAttempt::Cli(CliAssessmentAttempt {
+        id,
+        surface: CliCandidateSurface::CodexCli,
+        request_hash: Some("f".repeat(64)),
+        send_state: CliSendState::Spawned,
+        elapsed_ms: 42,
+        observed_model: None,
+        usage: None,
+        cost_uncertainty: CliCostUncertainty::UnknownUsageAndQuota,
+        failure: Some(DecisionUnavailable::Timeout),
+    });
+    let value = serde_json::to_value(&attempt).unwrap();
+    assert_eq!(value["kind"], "cli");
+    assert_eq!(value["record"]["surface"], "codex_cli");
+    assert_eq!(value["record"]["send_state"], "spawned");
+    assert_eq!(
+        value["record"]["cost_uncertainty"],
+        "unknown_usage_and_quota"
+    );
+    assert_eq!(value["record"]["failure"], "timeout");
+    assert_eq!(value["record"]["usage"], serde_json::Value::Null);
+}

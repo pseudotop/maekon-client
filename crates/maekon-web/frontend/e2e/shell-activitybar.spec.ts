@@ -1,6 +1,10 @@
 import { i18nRegex } from './helpers/i18n'
 import { expect, test } from './helpers/test'
 
+// The hub bar above the page is a nav with buttons too (#14175).  The counts
+// below are about the 48px rail alone.
+const RAIL = '[data-shell-left-rail="activity-bar"]'
+
 test.describe('ActivityBar Actions', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/')
@@ -29,7 +33,7 @@ test.describe('ActivityBar Actions', () => {
 
   test('P011: only one button has aria-current="page"', async ({ page }) => {
     await page.getByTestId('nav-group-main').click()
-    const activeButtons = page.locator('nav button[aria-current="page"]')
+    const activeButtons = page.locator(`${RAIL} button[aria-current="page"]`)
     await expect(activeButtons).toHaveCount(1)
   })
 
@@ -45,7 +49,7 @@ test.describe('ActivityBar Actions', () => {
     // /automation/policies sits in the Tools bundle one level back, and the
     // main group icon is still the active one.
     await page.goto('/automation/policies')
-    const active = page.locator('nav button[aria-current="page"]')
+    const active = page.locator(`${RAIL} button[aria-current="page"]`)
     await expect(active).toHaveCount(1)
     await expect(active).toHaveAttribute('data-testid', 'nav-group-main')
   })
@@ -54,8 +58,7 @@ test.describe('ActivityBar Actions', () => {
     // 1 group icon + 2 bottom direct icons (settings, privacy) = 3 total.
     // Support moved into the System bundle (#13736).  Guards against
     // accidental re-introduction of per-route icons in the 48px rail.
-    const nav = page.locator('nav[aria-label]')
-    const buttons = nav.locator('button[data-testid]')
+    const buttons = page.locator(`${RAIL} button[data-testid]`)
     await expect(buttons).toHaveCount(3)
   })
 

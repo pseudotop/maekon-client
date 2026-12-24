@@ -2,6 +2,7 @@ import { Cpu } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import SupportToolsCard from '../../components/SupportToolsCard'
+import { ResponsiveSubTabs, SYSTEM_SIBLING_TABS } from '../../components/shell/ResponsiveSubTabs'
 import { Button, Card, CardTitle } from '../../components/ui'
 import { colors, iconSize, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
@@ -19,6 +20,8 @@ export default function SupportPage() {
         <h1 className={cn(typography.h1, colors.text.pageTitle)}>{t('support.pageTitle')}</h1>
         <p className={cn(typography.body, colors.text.secondary)}>{t('support.pageDescription')}</p>
       </div>
+
+      <ResponsiveSubTabs routePath="/updates" extraItems={SYSTEM_SIBLING_TABS} />
 
       <SupportToolsCard />
 

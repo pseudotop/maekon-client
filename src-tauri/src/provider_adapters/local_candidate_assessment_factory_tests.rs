@@ -75,7 +75,11 @@ async fn local_assessment_factory_isolates_off_local_and_unsupported_providers_f
                 #[cfg(feature = "analysis")]
                 Some(CandidateProvider::LocalModel) => DecisionUnavailable::Transport,
                 #[cfg(feature = "analysis")]
-                Some(CandidateProvider::JevDirect) => DecisionUnavailable::LocalOnly,
+                Some(
+                    CandidateProvider::JevDirect
+                    | CandidateProvider::CodexCli
+                    | CandidateProvider::ClaudeCli,
+                ) => DecisionUnavailable::LocalOnly,
                 _ => DecisionUnavailable::Rejected,
             };
             unavailable(&built.provider.assess(&f.request).await, expected);

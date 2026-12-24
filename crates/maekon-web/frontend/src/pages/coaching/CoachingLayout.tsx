@@ -6,6 +6,7 @@ import { fetchSettings, updateSettings } from '../../api/client'
 import type { CoachingEvent, GoalProgress } from '../../api/coaching'
 import type { AppSettings } from '../../api/contracts'
 import HabitTrackerWidget from '../../components/HabitTrackerWidget'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { Alert, Button, Card, CardContent, CardHeader, CardTitle, Select, Skeleton } from '../../components/ui'
 import { useCoachingHistory, useGoalProgress } from '../../hooks/useCoaching'
 import { colors, typography } from '../../styles/tokens'
@@ -94,6 +95,8 @@ export default function CoachingLayout() {
   return (
     <div className="min-h-full p-6">
       <h1 className={cn(typography.h1, colors.text.pageTitle, 'mb-6')}>{t('coaching.title', 'Coaching History')}</h1>
+
+      <ResponsiveSubTabs routePath="/coaching" className="mb-6" />
 
       {/* #5707: Self-healing empty state — shown when coaching.enabled === false.
           Inline Enable button reuses the updateSettings mutation to avoid a full page

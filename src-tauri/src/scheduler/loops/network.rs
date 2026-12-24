@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, info, warn};
 
+use super::super::egress_policy::PlatformEgressPolicy;
 use super::super::Scheduler;
-use crate::scheduler::egress_policy::PlatformEgressPolicy;
 // Only referenced by the #[cfg(test)] helper/ctors below (SchedulerRequiredDeps
 // is a test-construction payload type, never touched by the loop-spawning code
 // in this file's non-test scope) — gate the import to avoid an unused-import
@@ -13,63 +13,13 @@ use crate::scheduler::egress_policy::PlatformEgressPolicy;
 #[cfg(test)]
 use super::super::SchedulerRequiredDeps;
 
+pub(super) mod recovery;
+use recovery::{reprime_pending_uploads, retire_blocked_uploads};
+
 /// Fixed, code-defined upload-channel authority label for the batch-upload
 /// metrics (E20-43 #4835). Cardinality = 1 and contains NO user-identifying
 /// data; it names the upload channel, never a user/host derived from input.
 const BATCH_UPLOAD_AUTHORITY: &str = "batch-sink";
-
-/// Upper bound on events re-primed into the upload queue per startup (#7946).
-/// Keeps a pathological backlog from stalling loop start; the remainder is
-/// picked up by subsequent restarts (or ages out via retention).
-const REPRIME_LIMIT: usize = 1_000;
-
-/// Re-prime persisted-but-unsent events into the upload queue at sync-loop
-/// start (#7946). Applies the egress policy to each pending event exactly like
-/// the live producers do; events the policy blocks NOW are retired via
-/// `mark_as_sent` (the `is_sent` column's only consumer is the pending query,
-/// their egress disposition was already ledgered at the original attempt, and
-/// leaving them pending would re-prime them forever). Returns (enqueued,
-/// retired).
-async fn reprime_pending_uploads(
-    storage: &std::sync::Arc<dyn maekon_core::ports::storage::StorageService>,
-    sink: &std::sync::Arc<dyn maekon_core::ports::batch_sink::BatchSink>,
-    egress: &PlatformEgressPolicy,
-) -> (usize, usize) {
-    let pending = match storage.get_pending_events(REPRIME_LIMIT).await {
-        Ok(pending) => pending,
-        Err(e) => {
-            warn!(err.code = %e.code(), "re-prime: pending-event load failed: {e}");
-            return (0, 0);
-        }
-    };
-    if pending.is_empty() {
-        return (0, 0);
-    }
-
-    let mut enqueued = 0usize;
-    let mut retired: Vec<String> = Vec::new();
-    for event in pending {
-        // The storage id MUST come from the original persisted event —
-        // egress filtering can change id-relevant fields (#7946).
-        let storage_id = maekon_storage::sqlite::storage_event_id(&event);
-        match egress.prepare_event_for_upload(event) {
-            Some(upload_event) => {
-                sink.enqueue(maekon_core::ports::batch_sink::QueuedUpload {
-                    storage_id,
-                    event: upload_event,
-                });
-                enqueued += 1;
-            }
-            None => retired.push(storage_id),
-        }
-    }
-    if !retired.is_empty() {
-        if let Err(e) = storage.mark_as_sent(&retired).await {
-            warn!(err.code = %e.code(), "re-prime: retire of policy-blocked events failed: {e}");
-        }
-    }
-    (enqueued, retired.len())
-}
 
 impl Scheduler {
     #[tracing::instrument(skip_all)]
@@ -81,6 +31,7 @@ impl Scheduler {
     ) -> tokio::task::JoinHandle<()> {
         let uploader4 = self.batch_sink.clone();
         let storage4 = self.storage.clone();
+        let sqlite4 = self.sqlite_storage.clone();
         let frame_storage4 = self.frame_storage.clone();
         let egress4 = egress_policy;
         // #8050: a successful batch upload definitively proves the server is
@@ -95,54 +46,31 @@ impl Scheduler {
         tokio::spawn(async move {
             let mut interval = super::intervals::coalescing_interval(sync_interval);
 
-            // #7946: re-prime persisted-but-unsent events into the upload queue.
-            // Events dropped from the in-memory queue (drop-oldest) or left
-            // unflushed at last shutdown keep is_sent=0 in storage; without
-            // this they were silently lost (the old time-based bulk stamp
-            // marked them sent without ever uploading them).
-            if let Some(ref sink) = uploader4 {
-                if egress4.is_enabled() {
-                    let (enqueued, retired) =
-                        reprime_pending_uploads(&storage4, sink, &egress4).await;
-                    if enqueued > 0 || retired > 0 {
-                        info!(enqueued, retired, "upload spool re-primed from storage");
-                    }
-                }
-            }
-
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
                         if let Some(ref sink) = uploader4 {
                             if egress4.is_enabled() {
+                                // #7946, #13404: recover persisted unsent backlog on every
+                                // enabled tick (including startup t=0) before flushing.
+                                let (enqueued, retired) =
+                                    reprime_pending_uploads(&storage4, &sqlite4, sink, &egress4)
+                                        .await;
+                                debug!(enqueued, retired, "upload spool recovery check completed");
                                 match sink.flush().await {
                                     Ok(sent_ids) => {
                                         if !sent_ids.is_empty() {
                                             let count = sent_ids.len();
                                             debug!("batch: {count}items sent");
-                                            // #8050: a non-empty upload confirms
-                                            // the server is reachable — positive
-                                            // health confirmation only (see the
-                                            // `server_health_flag` note at the top
-                                            // of this loop for why failures are
-                                            // left to the heartbeat).
                                             if let Some(ref flag) = server_health_flag {
                                                 flag.store(
                                                     true,
                                                     std::sync::atomic::Ordering::Relaxed,
                                                 );
                                             }
-                                            // E20-43 #4835: NON-PII upload outcome. Label is the
-                                            // bounded, code-defined upload-channel authority only —
-                                            // no per-user/per-event data. The `BatchSink` port does
-                                            // not surface the concrete server host, so we record the
-                                            // fixed channel authority (cardinality = 1) here.
                                             crate::telemetry::metrics::record_batch_upload_success(
                                                 BATCH_UPLOAD_AUTHORITY,
                                             );
-                                            // #7946: mark EXACTLY the uploaded rows as sent —
-                                            // never a time-based bulk stamp (it falsely retired
-                                            // dropped/unflushed events).
                                             if let Err(e) = storage4.mark_as_sent(&sent_ids).await {
                                                 warn!(err.code = %e.code(), "mark sent failure: {e}");
                                             }
@@ -156,6 +84,7 @@ impl Scheduler {
                                     }
                                 }
                             }
+                            retire_blocked_uploads(&storage4, &sqlite4, sink, &egress4, "sync").await;
                         }
 
                         // Log events dropped during this flush cycle
@@ -180,27 +109,39 @@ impl Scheduler {
                         }
                     }
                     _ = shutdown_rx.changed() => {
-                        // Flush remaining events before shutdown
+                        // Flush remaining events before shutdown, continuing past
+                        // blocked-only batches so trailing items also drain.
                         if let Some(ref sink) = uploader4 {
                             if egress4.is_enabled() {
                                 loop {
                                     match sink.flush().await {
-                                        Ok(sent_ids) if sent_ids.is_empty() => break,
                                         Ok(sent_ids) => {
-                                            info!("shutdown flush: {} events sent", sent_ids.len());
-                                            // #7946: precise marking on the shutdown path too —
-                                            // unmarked-but-uploaded events would re-prime next
-                                            // start (accepted at-least-once duplicate).
-                                            if let Err(e) = storage4.mark_as_sent(&sent_ids).await {
-                                                warn!(err.code = %e.code(), "shutdown mark sent failure: {e}");
+                                            let blocked = retire_blocked_uploads(
+                                                &storage4, &sqlite4, sink, &egress4, "shutdown",
+                                            ).await;
+                                            if !sent_ids.is_empty() {
+                                                info!("shutdown flush: {} events sent", sent_ids.len());
+                                                if let Err(e) = storage4.mark_as_sent(&sent_ids).await {
+                                                    warn!(err.code = %e.code(), "shutdown mark sent failure: {e}");
+                                                }
+                                            }
+                                            if sent_ids.is_empty() && blocked == 0 {
+                                                break;
                                             }
                                         }
                                         Err(e) => {
+                                            retire_blocked_uploads(
+                                                &storage4, &sqlite4, sink, &egress4, "shutdown",
+                                            ).await;
                                             warn!(err.code = %e.code(), "shutdown flush failed: {e}");
                                             break;
                                         }
                                     }
                                 }
+                            } else {
+                                retire_blocked_uploads(
+                                    &storage4, &sqlite4, sink, &egress4, "shutdown",
+                                ).await;
                             }
                         }
                         info!("ended");
@@ -295,6 +236,7 @@ mod tests {
     use maekon_core::ports::batch_sink::BatchSink;
     use maekon_core::ports::monitor::{ActivityMonitor, ProcessMonitor, SystemMonitor};
     use maekon_core::ports::regime_storage::RegimeStoragePort;
+    use maekon_core::ports::scheduler_storage::SchedulerStorage;
     use maekon_core::ports::vision::{CaptureRequest, CaptureTrigger, FrameProcessor};
     use maekon_storage::sqlite::SqliteStorage;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -392,6 +334,10 @@ mod tests {
         async fn flush(&self) -> Result<Vec<String>, CoreError> {
             self.flushes.fetch_add(1, Ordering::SeqCst);
             Ok(vec!["counting-sink-evt".to_string()])
+        }
+
+        fn take_blocked_since_last(&self) -> Vec<String> {
+            Vec::new()
         }
     }
 
@@ -642,314 +588,9 @@ mod tests {
         .with_required_deps(deps)
     }
 
-    fn weekday_from_chrono(day: chrono::Weekday) -> Weekday {
-        match day {
-            chrono::Weekday::Mon => Weekday::Mon,
-            chrono::Weekday::Tue => Weekday::Tue,
-            chrono::Weekday::Wed => Weekday::Wed,
-            chrono::Weekday::Thu => Weekday::Thu,
-            chrono::Weekday::Fri => Weekday::Fri,
-            chrono::Weekday::Sat => Weekday::Sat,
-            chrono::Weekday::Sun => Weekday::Sun,
-        }
-    }
-
-    fn config_manager_with_current_tracking_mute() -> (ConfigManager, tempfile::TempDir) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let mgr = ConfigManager::with_path(dir.path().join("config.json")).expect("ConfigManager");
-        let now = chrono::Local::now();
-        let start = now - ChronoDuration::minutes(30);
-        let end = now + ChronoDuration::minutes(30);
-        mgr.update_with(|cfg| {
-            cfg.tracking_schedule = TrackingScheduleConfig {
-                enabled: true,
-                windows: vec![TrackingWindow {
-                    start: start.format("%H:%M").to_string(),
-                    end: end.format("%H:%M").to_string(),
-                    days_of_week: vec![weekday_from_chrono(start.weekday())],
-                    label: "test mute".to_string(),
-                }],
-                timezone: "Local".to_string(),
-            };
-            Ok(())
-        })
-        .expect("update config");
-        (mgr, dir)
-    }
-
-    fn upload_policy_with_telemetry_consent(
-        consent_manager: Arc<ConsentManager>,
-    ) -> Arc<PlatformEgressPolicy> {
-        let config = SchedulerConfig {
-            upload_enabled: true,
-            external_data_policy: ExternalDataPolicy::PiiFilterStrict,
-            ..Default::default()
-        };
-        Arc::new(PlatformEgressPolicy::new(&config).with_consent_manager(Some(consent_manager)))
-    }
-
-    fn upload_policy_with_tracking_schedule(
-        consent_manager: Arc<ConsentManager>,
-        config_manager: ConfigManager,
-    ) -> Arc<PlatformEgressPolicy> {
-        let config = SchedulerConfig {
-            upload_enabled: true,
-            external_data_policy: ExternalDataPolicy::PiiFilterStrict,
-            ..Default::default()
-        };
-        Arc::new(
-            PlatformEgressPolicy::new(&config)
-                .with_consent_manager(Some(consent_manager))
-                .with_config_manager(Some(config_manager)),
-        )
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn batch_flush_respects_tracking_schedule_mute() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let consent_manager = Arc::new(ConsentManager::new(dir.path().join("consent.json")));
-        consent_manager
-            .grant_consent(
-                ConsentPermissions {
-                    telemetry: true,
-                    ..Default::default()
-                },
-                30,
-            )
-            .expect("grant telemetry consent");
-
-        let (config_manager, _config_dir) = config_manager_with_current_tracking_mute();
-        let batch_sink = Arc::new(CountingBatchSink::default());
-        let scheduler = scheduler_with_batch_sink(batch_sink.clone());
-        let (shutdown_tx, shutdown_rx) = watch::channel(false);
-        let handle = scheduler.spawn_sync_loop(
-            Duration::from_secs(30),
-            upload_policy_with_tracking_schedule(consent_manager, config_manager),
-            shutdown_rx,
-        );
-
-        tokio::task::yield_now().await;
-        assert_eq!(
-            batch_sink.flushes.load(Ordering::SeqCst),
-            0,
-            "batch upload flush must not leave the device during tracking-schedule mute"
-        );
-
-        shutdown_tx.send(true).expect("send shutdown");
-        handle.await.expect("sync loop join");
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn heartbeat_loop_picks_up_telemetry_consent_grant_and_revoke_per_tick() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let consent_manager = Arc::new(ConsentManager::new(dir.path().join("consent.json")));
-        consent_manager
-            .grant_consent(
-                ConsentPermissions {
-                    telemetry: false,
-                    ..Default::default()
-                },
-                30,
-            )
-            .expect("seed telemetry consent off");
-
-        let api_client = Arc::new(CountingApiClient::default());
-        let scheduler = scheduler_with_api(api_client.clone());
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        let handle = scheduler.spawn_heartbeat_loop(
-            Duration::from_secs(30),
-            "session-test".to_string(),
-            upload_policy_with_telemetry_consent(consent_manager.clone()),
-            shutdown_rx,
-        );
-
-        tokio::task::yield_now().await;
-        assert_eq!(
-            api_client.heartbeats.load(Ordering::SeqCst),
-            0,
-            "startup telemetry=false must not emit a heartbeat"
-        );
-
-        consent_manager
-            .grant_consent(
-                ConsentPermissions {
-                    telemetry: true,
-                    ..Default::default()
-                },
-                30,
-            )
-            .expect("grant telemetry consent");
-        tokio::time::advance(Duration::from_secs(30)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(
-            api_client.heartbeats.load(Ordering::SeqCst),
-            1,
-            "heartbeat loop must keep running and observe telemetry grant on a later tick"
-        );
-
-        consent_manager
-            .revoke_consent()
-            .expect("revoke telemetry consent");
-        tokio::time::advance(Duration::from_secs(30)).await;
-        tokio::task::yield_now().await;
-        assert_eq!(
-            api_client.heartbeats.load(Ordering::SeqCst),
-            1,
-            "heartbeat loop must observe telemetry revoke on a later tick"
-        );
-
-        handle.abort();
-    }
-
-    /// Drive the heartbeat interval under the paused clock until at least
-    /// `target` heartbeats have been sent, then return. Robust against executor
-    /// scheduling: each iteration advances one full interval and yields so the
-    /// spawned loop can process the due tick.
-    async fn advance_until_heartbeats(api: &CountingApiClient, target: usize) {
-        for _ in 0..100 {
-            if api.heartbeats.load(Ordering::SeqCst) >= target {
-                return;
-            }
-            tokio::time::advance(Duration::from_secs(30)).await;
-            tokio::task::yield_now().await;
-        }
-        panic!(
-            "heartbeat count never reached {target} (stuck at {})",
-            api.heartbeats.load(Ordering::SeqCst)
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn heartbeat_writes_server_health_flag_both_directions() {
-        // #8050: the heartbeat is the authoritative server-connectivity writer.
-        // A success flips the flag healthy, a failure flips it unhealthy, and a
-        // recovery flips it back — proving the adapter is no longer a dead writer.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let consent_manager = Arc::new(ConsentManager::new(dir.path().join("consent.json")));
-        consent_manager
-            .grant_consent(
-                ConsentPermissions {
-                    telemetry: true,
-                    ..Default::default()
-                },
-                30,
-            )
-            .expect("grant telemetry consent");
-
-        let api_client = Arc::new(CountingApiClient::default());
-        // Start the flag DELIBERATELY unhealthy so the first successful heartbeat
-        // must actively flip it true — a dead writer would leave it false.
-        let server = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let llm = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let cli = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let scheduler = scheduler_with_api(api_client.clone()).with_health_flags(
-            server.clone(),
-            llm.clone(),
-            cli.clone(),
-        );
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        let handle = scheduler.spawn_heartbeat_loop(
-            Duration::from_secs(30),
-            "session-test".to_string(),
-            upload_policy_with_telemetry_consent(consent_manager.clone()),
-            shutdown_rx,
-        );
-
-        advance_until_heartbeats(&api_client, 1).await;
-        assert!(
-            server.load(std::sync::atomic::Ordering::Relaxed),
-            "a successful heartbeat must flip server health healthy"
-        );
-
-        // Inject a failure — the next heartbeat must flip the flag unhealthy.
-        api_client.fail_heartbeat.store(true, Ordering::SeqCst);
-        let before = api_client.heartbeats.load(Ordering::SeqCst);
-        advance_until_heartbeats(&api_client, before + 1).await;
-        assert!(
-            !server.load(std::sync::atomic::Ordering::Relaxed),
-            "a failed heartbeat must flip server health unhealthy"
-        );
-
-        // Recover — a subsequent success must flip it healthy again.
-        api_client.fail_heartbeat.store(false, Ordering::SeqCst);
-        let before = api_client.heartbeats.load(Ordering::SeqCst);
-        advance_until_heartbeats(&api_client, before + 1).await;
-        assert!(
-            server.load(std::sync::atomic::Ordering::Relaxed),
-            "a recovered heartbeat must flip server health healthy again"
-        );
-
-        // The heartbeat writer is scoped to server health only.
-        assert!(
-            llm.load(std::sync::atomic::Ordering::Relaxed),
-            "heartbeat must not touch the llm flag"
-        );
-        assert!(
-            cli.load(std::sync::atomic::Ordering::Relaxed),
-            "heartbeat must not touch the cli flag"
-        );
-
-        handle.abort();
-    }
-
-    #[tokio::test]
-    async fn successful_batch_upload_confirms_server_health() {
-        // #8050: a successful batch upload is a positive server-reachability
-        // confirmation, so it flips the server flag healthy even when no
-        // heartbeat has run yet.
-        let dir = tempfile::tempdir().expect("tempdir");
-        let consent_manager = Arc::new(ConsentManager::new(dir.path().join("consent.json")));
-        consent_manager
-            .grant_consent(
-                ConsentPermissions {
-                    telemetry: true,
-                    ..Default::default()
-                },
-                30,
-            )
-            .expect("grant telemetry consent");
-
-        let batch_sink = Arc::new(CountingBatchSink::default());
-        // Start unhealthy so a successful flush must actively flip it true.
-        let server = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let llm = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let cli = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let scheduler = scheduler_with_batch_sink(batch_sink.clone()).with_health_flags(
-            server.clone(),
-            llm.clone(),
-            cli.clone(),
-        );
-        // NOTE: no shutdown path here — `CountingBatchSink::flush` always returns a
-        // non-empty id vec, so the sync loop's shutdown drain (flush-until-empty)
-        // would never terminate against this test double. `handle.abort()` stops
-        // the loop after the assertion, mirroring the heartbeat test.
-        let (_shutdown_tx, shutdown_rx) = watch::channel(false);
-        let handle = scheduler.spawn_sync_loop(
-            Duration::from_millis(10),
-            upload_policy_with_telemetry_consent(consent_manager.clone()),
-            shutdown_rx,
-        );
-
-        // Under full-suite parallel load, the preceding SQLite spawn_blocking
-        // work can finish after a paused-clock advance. Use a short real interval
-        // and wait within an explicit timeout instead of assuming task order.
-        let flush_observed = tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                if batch_sink.flushes.load(Ordering::SeqCst) >= 1 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await;
-        flush_observed.expect("sync loop must flush at least once under granted telemetry consent");
-        assert!(
-            server.load(std::sync::atomic::Ordering::Relaxed),
-            "a successful batch upload must confirm the server reachable"
-        );
-
-        handle.abort();
-    }
+    mod clock;
+    mod live_policy;
+    mod recovery;
 
     // ── #7574 regression: regime checkpoint sub-tick timer ─────────────────
     //
@@ -1120,10 +761,15 @@ mod tests {
         async fn flush(&self) -> Result<Vec<String>, CoreError> {
             Ok(Vec::new())
         }
+
+        fn take_blocked_since_last(&self) -> Vec<String> {
+            Vec::new()
+        }
     }
 
     fn reprime_egress_policy(
         dir: &tempfile::TempDir,
+        auto_exclude_sensitive: bool,
     ) -> crate::scheduler::egress_policy::PlatformEgressPolicy {
         let cm = Arc::new(ConsentManager::new(dir.path().join("consent.json")));
         cm.grant_consent(
@@ -1134,21 +780,23 @@ mod tests {
             30,
         )
         .expect("grant_consent");
-        let config = SchedulerConfig {
+        let mut config = SchedulerConfig {
             upload_enabled: true,
             ..Default::default()
         };
+        config.privacy_config.auto_exclude_sensitive = auto_exclude_sensitive;
         crate::scheduler::egress_policy::PlatformEgressPolicy::new(&config)
             .with_consent_manager(Some(cm))
     }
 
-    /// Pending (persisted, unsent) uploadable events are re-primed into the
-    /// sink with the ORIGINAL storage ids, and stay pending until a flush
-    /// actually confirms them (re-prime itself never marks sent).
+    /// Pending (persisted, unsent) uploadable events with bound provenance are
+    /// re-primed into the sink with the ORIGINAL storage ids, and stay pending
+    /// until a flush actually confirms them (re-prime itself never marks sent).
     #[tokio::test]
     async fn reprime_enqueues_pending_events_with_storage_ids() {
         let dir = tempfile::tempdir().expect("tempdir");
         let storage = Arc::new(SqliteStorage::open_in_memory(30).expect("in-memory sqlite"));
+        let egress = reprime_egress_policy(&dir, true);
         let event = Event::Context(maekon_core::models::event::ContextEvent {
             app_name: "reprime-app".to_string(),
             window_title: "Reprime".to_string(),
@@ -1157,33 +805,94 @@ mod tests {
             ..Default::default()
         });
         let expected_id = maekon_storage::sqlite::storage_event_id(&event);
-        StorageService::save_event(storage.as_ref(), &event)
-            .await
-            .expect("save_event");
+        let evidence = egress.capture_title_evidence(None, Some("Reprime"), "Reprime");
+        let proof = egress
+            .bind_source_title(&expected_id, &event, evidence.as_ref())
+            .expect("bound provenance");
+        assert!(StorageService::save_event_with_upload_provenance(
+            storage.as_ref(),
+            &event,
+            Some(&proof),
+        )
+        .await
+        .expect("save_event_with_upload_provenance"));
 
         let sink = Arc::new(RecordingSink {
             items: parking_lot::Mutex::new(Vec::new()),
         });
-        let egress = reprime_egress_policy(&dir);
 
         let storage_dyn: Arc<dyn StorageService> = storage.clone();
+        let sqlite_dyn: Arc<dyn SchedulerStorage> = storage.clone();
         let sink_dyn: Arc<dyn BatchSink> = sink.clone();
         let (enqueued, retired) =
-            super::reprime_pending_uploads(&storage_dyn, &sink_dyn, &egress).await;
+            super::reprime_pending_uploads(&storage_dyn, &sqlite_dyn, &sink_dyn, &egress).await;
 
         assert_eq!((enqueued, retired), (1, 0));
-        // Scope the parking_lot guard in a block so it is provably dropped
-        // before the next `.await` (clippy::await_holding_lock does not treat
-        // an explicit `drop()` as releasing the guard for its analysis).
         {
             let items = sink.items.lock();
             assert_eq!(items.len(), 1);
             assert_eq!(items[0].storage_id, expected_id);
+            assert!(items[0]
+                .provenance
+                .as_ref()
+                .expect("re-primed item keeps bound provenance")
+                .is_bound_to(&items[0].storage_id, &items[0].event));
         }
 
         // Not yet marked sent — only a confirmed flush marks rows.
         let still_pending = storage.get_pending_events(10).await.expect("pending");
         assert_eq!(still_pending.len(), 1);
+    }
+
+    /// A legacy window key must survive restart and acknowledgement (#14530).
+    #[tokio::test]
+    async fn reprime_acknowledges_the_persisted_legacy_window_id() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("legacy.db");
+        let bounds = maekon_core::models::context::WindowBounds {
+            x: 0,
+            y: 0,
+            width: 1280,
+            height: 800,
+        };
+        let layout = maekon_monitor::window_layout::WindowLayoutTracker::new()
+            .update("Editor", "Synthetic", Some(bounds))
+            .expect("first focus");
+        let legacy = format!("win_{}_Focus", layout.timestamp.timestamp_millis());
+        let event = Event::Window(layout);
+        assert_ne!(legacy, maekon_storage::sqlite::storage_event_id(&event));
+        {
+            let db = SqliteStorage::open(&path, 30, None).unwrap();
+            db.save_event(&event).await.unwrap();
+        }
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        assert_eq!(
+            conn.execute("UPDATE events SET event_id = ?1", [&legacy])
+                .unwrap(),
+            1
+        );
+        drop(conn);
+
+        let sqlite = Arc::new(SqliteStorage::open(&path, 30, None).unwrap());
+        let storage: Arc<dyn StorageService> = sqlite.clone();
+        let sqlite_dyn: Arc<dyn SchedulerStorage> = sqlite;
+        let sink = Arc::new(RecordingSink {
+            items: parking_lot::Mutex::new(Vec::new()),
+        });
+        let sink_dyn: Arc<dyn BatchSink> = sink.clone();
+        let result = super::reprime_pending_uploads(
+            &storage,
+            &sqlite_dyn,
+            &sink_dyn,
+            &reprime_egress_policy(&dir, false),
+        )
+        .await;
+        assert_eq!(result, (1, 0));
+        let queued = sink.items.lock()[0].storage_id.clone();
+        assert_eq!(queued, legacy);
+        assert!(sink.items.lock()[0].provenance.is_none());
+        storage.mark_as_sent(&[queued]).await.unwrap();
+        assert!(storage.get_pending_events(10).await.unwrap().is_empty());
     }
 
     /// Events the egress policy blocks (clipboard is fail-closed) are RETIRED
@@ -1206,12 +915,13 @@ mod tests {
         let sink = Arc::new(RecordingSink {
             items: parking_lot::Mutex::new(Vec::new()),
         });
-        let egress = reprime_egress_policy(&dir);
+        let egress = reprime_egress_policy(&dir, true);
 
         let storage_dyn: Arc<dyn StorageService> = storage.clone();
+        let sqlite_dyn: Arc<dyn SchedulerStorage> = storage.clone();
         let sink_dyn: Arc<dyn BatchSink> = sink.clone();
         let (enqueued, retired) =
-            super::reprime_pending_uploads(&storage_dyn, &sink_dyn, &egress).await;
+            super::reprime_pending_uploads(&storage_dyn, &sqlite_dyn, &sink_dyn, &egress).await;
 
         assert_eq!((enqueued, retired), (0, 1));
         assert_eq!(sink.items.lock().len(), 0);
@@ -1219,5 +929,187 @@ mod tests {
         // Retired: no longer pending, so it will not re-prime next start.
         let still_pending = storage.get_pending_events(10).await.expect("pending");
         assert_eq!(still_pending.len(), 0);
+    }
+
+    pub(super) struct FixedProcessMonitor {
+        pub(super) process_name: String,
+        pub(super) sampled: Option<Arc<tokio::sync::Notify>>,
+    }
+
+    #[async_trait]
+    impl ProcessMonitor for FixedProcessMonitor {
+        async fn get_active_window(&self) -> Result<Option<WindowInfo>, CoreError> {
+            Ok(None)
+        }
+        async fn get_top_processes(&self, _limit: usize) -> Result<Vec<ProcessInfo>, CoreError> {
+            Ok(Vec::new())
+        }
+        async fn get_detailed_processes(
+            &self,
+            _fg: Option<u32>,
+            _n: usize,
+        ) -> Result<Vec<ProcessDetail>, CoreError> {
+            if let Some(ref notify) = self.sampled {
+                notify.notify_one();
+            }
+            Ok(vec![ProcessDetail {
+                name: self.process_name.clone(),
+                pid: 101,
+                cpu_percent: 1.0,
+                memory_mb: 32.0,
+                window_count: 1,
+                is_foreground: true,
+                running_secs: 10,
+                executable_path: None,
+            }])
+        }
+    }
+
+    #[tokio::test]
+    async fn events_producer_duplicate_erasure_and_storage_error_create_no_queue_work() {
+        use maekon_monitor::input_activity::InputActivityCollector;
+
+        #[derive(Clone, Copy)]
+        enum Mode {
+            Duplicate,
+            Erasing,
+            StorageError,
+        }
+        for mode in [Mode::Duplicate, Mode::Erasing, Mode::StorageError] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let cm = ConfigManager::with_path(dir.path().join("config.json")).expect("cfg");
+            cm.update_with(|cfg| {
+                cfg.vision.capture_enabled = true;
+                cfg.schedule.active_hours_enabled = false;
+                cfg.schedule.pause_on_battery_saver = false;
+                cfg.monitor.upload_enabled = true;
+                cfg.tracking_schedule.enabled = false;
+                cfg.privacy.auto_exclude_sensitive = false;
+                cfg.privacy.excluded_apps.clear();
+                cfg.privacy.excluded_title_patterns.clear();
+                Ok(())
+            })
+            .expect("update cfg");
+            let consent = Arc::new(ConsentManager::new(dir.path().join("consent.json")));
+            consent
+                .grant_consent(
+                    ConsentPermissions {
+                        screen_capture: true,
+                        process_monitoring: true,
+                        telemetry: true,
+                        ..Default::default()
+                    },
+                    30,
+                )
+                .expect("grant consent");
+            let policy = Arc::new(
+                PlatformEgressPolicy::new(&SchedulerConfig {
+                    upload_enabled: true,
+                    ..Default::default()
+                })
+                .with_config_manager(Some(cm.clone()))
+                .with_consent_manager(Some(consent.clone())),
+            );
+            let sqlite = Arc::new(
+                SqliteStorage::open(&dir.path().join("events_edge.db"), 30, None).expect("open db"),
+            );
+            match mode {
+                Mode::Duplicate => sqlite
+                    .connection_arc()
+                    .write_lock()
+                    .run((), |c| {
+                        c.execute_batch(
+                            "PRAGMA recursive_triggers=ON;
+                            CREATE TEMP TABLE dup_seen(id TEXT PRIMARY KEY);
+                            CREATE TEMP TRIGGER dup_proc BEFORE INSERT ON events
+                            WHEN NEW.event_type='process_snapshot'
+                            AND NOT EXISTS(SELECT 1 FROM dup_seen WHERE id=NEW.event_id)
+                            BEGIN
+                                INSERT INTO dup_seen VALUES(NEW.event_id);
+                                INSERT INTO events(event_id,event_type,timestamp,data,upload_provenance)
+                                VALUES(NEW.event_id,NEW.event_type,NEW.timestamp,NEW.data,NULL);
+                            END;",
+                        )
+                    })
+                    .expect("duplicate trigger"),
+                Mode::Erasing => sqlite.erasing().store(true, Ordering::SeqCst),
+                Mode::StorageError => sqlite
+                    .connection_arc()
+                    .write_lock()
+                    .run((), |c| {
+                        c.execute_batch(
+                            "CREATE TEMP TRIGGER fail_proc BEFORE INSERT ON events
+                            WHEN NEW.event_type='process_snapshot'
+                            BEGIN SELECT RAISE(ABORT, 'injected process insert error'); END;",
+                        )
+                    })
+                    .expect("error trigger"),
+            }
+
+            let sink = Arc::new(RecordingSink {
+                items: parking_lot::Mutex::new(Vec::new()),
+            });
+            let sampled = Arc::new(tokio::sync::Notify::new());
+            let mut deps = minimal_required_deps(&sqlite);
+            deps.config_manager = cm;
+            let scheduler = Scheduler::new(
+                SchedulerConfig::default(),
+                Arc::new(NoopSystemMonitor),
+                Arc::new(NoopActivityMonitor),
+                Arc::new(FixedProcessMonitor {
+                    process_name: "EditorProc".into(),
+                    sampled: Some(sampled.clone()),
+                }),
+                Arc::new(NoopCaptureTrigger),
+                Arc::new(NoopFrameProcessor),
+                sqlite.clone(),
+                sqlite.clone(),
+                Some(sink.clone()),
+                None,
+            )
+            .with_required_deps(deps)
+            .with_consent_manager(consent);
+
+            let (tx, rx) = watch::channel(false);
+            let handle = scheduler.spawn_event_snapshot_loop(
+                Duration::from_secs(3600),
+                Duration::from_secs(3600),
+                policy,
+                Arc::new(InputActivityCollector::new()),
+                rx,
+            );
+            tokio::time::timeout(Duration::from_secs(2), sampled.notified())
+                .await
+                .expect("process tick must run");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let _ = tx.send(true);
+            handle.await.expect("events loop join");
+
+            sqlite.erasing().store(false, Ordering::SeqCst);
+            assert!(sink.items.lock().is_empty());
+            assert_eq!(
+                sqlite
+                    .recent_egress(50)
+                    .into_iter()
+                    .filter(|r| r.disposition == "blocked")
+                    .count(),
+                0
+            );
+            if matches!(mode, Mode::Duplicate) {
+                let rows = sqlite
+                    .get_pending_events_with_upload_provenance(10)
+                    .await
+                    .expect("pending");
+                assert_eq!(rows.len(), 1);
+                assert!(rows[0].provenance.is_none());
+            } else {
+                let count: i64 = sqlite
+                    .connection_arc()
+                    .read_lock()
+                    .run(|c| c.query_row("SELECT COUNT(*) FROM events", [], |r| r.get(0)))
+                    .expect("count");
+                assert_eq!(count, 0);
+            }
+        }
     }
 }

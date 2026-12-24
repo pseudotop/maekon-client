@@ -454,11 +454,21 @@ mod tests {
         // observe HalfOpen, the rest are turned away with Open.
         use std::sync::atomic::{AtomicUsize, Ordering};
 
-        let cb = std::sync::Arc::new(CircuitBreaker::new(fast_config())); // budget = 1
+        // An unresolved probe window reopens after one cooldown. A long cooldown
+        // keeps it closed while a busy machine is still starting the threads.
+        let cooldown = Duration::from_secs(60);
+        let cb = std::sync::Arc::new(CircuitBreaker::new(CircuitBreakerConfig {
+            initial_cooldown: cooldown,
+            max_cooldown: cooldown,
+            ..fast_config() // budget = 1
+        }));
         for _ in 0..3 {
             cb.record_failure();
         }
-        std::thread::sleep(Duration::from_millis(60));
+        // End the cooldown without sleeping through it.
+        cb.state.lock().status = CircuitState::Open {
+            until: Instant::now(),
+        };
 
         let admitted = std::sync::Arc::new(AtomicUsize::new(0));
         let handles: Vec<_> = (0..32)

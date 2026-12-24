@@ -34,6 +34,8 @@ chrono = { workspace = true }
 futures = { workspace = true }
 rand = { workspace = true }
 reqwest = { workspace = true }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
@@ -56,6 +58,8 @@ mockito = { workspace = true }
 # couple the shipped artifact).
 maekon-storage = { workspace = true }
 parking_lot = { workspace = true }
+# Self-signed certificate for the in-memory TLS handshake test in live_channel.
+rcgen = { workspace = true }
 tempfile = { workspace = true }
 tracing-subscriber = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "test-util"] }

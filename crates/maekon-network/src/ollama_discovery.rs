@@ -47,9 +47,8 @@ pub enum OllamaProbe {
 /// One-time cost per session creation; bounded by `timeout` (default 2 s).
 pub async fn probe_ollama(base_url: &str, timeout: Duration) -> OllamaProbe {
     let url = format!("{}/api/version", base_url.trim_end_matches('/'));
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
-        Ok(c) => c,
-        Err(_) => return OllamaProbe::Unreachable,
+    let Some(client) = discovery_client(&url, timeout) else {
+        return OllamaProbe::Unreachable;
     };
     let response = match client.get(&url).send().await {
         Ok(r) => r,
@@ -92,7 +91,7 @@ pub async fn probe_ollama(base_url: &str, timeout: Duration) -> OllamaProbe {
 /// closed before accepting user content.
 pub async fn list_installed_models(base_url: &str, timeout: Duration) -> Option<Vec<String>> {
     let url = format!("{}/api/tags", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::builder().timeout(timeout).build().ok()?;
+    let client = discovery_client(&url, timeout)?;
     let response = client.get(&url).send().await.ok()?;
     if !response.status().is_success() {
         return None;
@@ -118,6 +117,17 @@ pub async fn list_installed_models(base_url: &str, timeout: Duration) -> Option<
 //
 // All HTTP calls use mockito OS-allocated ports.  No real Ollama daemon is
 // contacted.
+
+fn discovery_client(url: &str, timeout: Duration) -> Option<reqwest::Client> {
+    use maekon_core::config_manager::{AiEgress, AiTransport};
+    let builder = reqwest::Client::builder().timeout(timeout);
+    match AiEgress::ModelCatalog.check(url).ok()? {
+        AiTransport::Managed => builder.redirect(reqwest::redirect::Policy::none()),
+        AiTransport::Unmanaged => builder,
+    }
+    .build()
+    .ok()
+}
 
 #[cfg(test)]
 mod tests {

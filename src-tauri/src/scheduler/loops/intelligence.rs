@@ -7,6 +7,7 @@ use tracing::{debug, info, warn};
 
 use super::super::shared_regime_state::SharedRegimeState;
 use super::super::Scheduler;
+use super::analysis_invocation_guard::{guarded_effect, PeriodicPublication, PublicationGuard};
 
 #[cfg(feature = "local-suggestions")]
 use crate::local_analysis_status::record_periodic_status;
@@ -38,6 +39,7 @@ impl Scheduler {
         // D13: 4-term privacy gate DI.
         let consent_mgr_a = self.consent_manager.clone();
         let capture_paused_a = self.capture_paused.clone();
+        let pause_state = self.capture_pause_state.clone();
         // #5069: feature-perf recorder (None ⇒ pass-through). Wraps the real
         // analyze() wall-clock as the `local-suggestions` feature execution time.
         #[cfg(feature = "analysis")]
@@ -83,16 +85,8 @@ impl Scheduler {
         let _ = &shared_regime;
 
         tokio::spawn(async move {
-            // #7652: builds WITHOUT the `analysis` feature never populate the
-            // shared slot (`build_context_analyzer` is a `None`-returning stub
-            // in that build) and have no rebuild factory either, so an empty
-            // slot here can never change — park exactly like the pre-#7652
-            // code did. `analysis` builds always carry a rebuild factory
-            // (installed by the composition root regardless of the
-            // startup-time enabled/provider state — see
-            // `AgentSupportContextBuilder::build`), so this loop keeps
-            // ticking below and reconciles the slot against the LIVE config
-            // every interval instead of exiting early.
+            // #7652: only analysis builds have a factory that can repopulate
+            // the slot after startup. Other builds can park indefinitely.
             #[cfg(not(feature = "analysis"))]
             if analyzer_slot.read().is_none() {
                 let _ = shutdown_rx.changed().await;
@@ -117,7 +111,7 @@ impl Scheduler {
             let full_interval = Duration::from_secs(config.full_interval_secs.max(1));
             let mut last_full = std::time::Instant::now();
 
-            loop {
+            'ticks: loop {
                 tokio::select! {
                     _ = interval.tick() => {
                         // Read the live analysis flag first so an explicitly
@@ -251,65 +245,60 @@ impl Scheduler {
                             let _ = block;
                             continue;
                         }
+                        // AX/history has no OCR scene. Bind its own invocation so
+                        // a new consent or pause epoch cannot publish an old result.
+                        let Some(publication) = PeriodicPublication::bind(
+                            config_manager.clone(), consent_mgr_a.clone(), &pause_state,
+                        ) else {
+                            continue;
+                        };
                         let force_full = last_full.elapsed() >= full_interval;
                         // Wrap the actual analyze() call in a wall-clock span so the
                         // sample reflects real feature execution time (§4 anti-theater),
                         // not the gate checks above.
                         use maekon_core::models::feature_performance::feature_keys::LOCAL_SUGGESTIONS;
                         use maekon_core::ports::feature_perf::time_feature;
-                        let result = if force_full {
-                            last_full = std::time::Instant::now();
-                            time_feature(
-                                perf_recorder.as_ref(),
-                                LOCAL_SUGGESTIONS,
-                                analyzer.analyze_with_outcome(),
-                            )
-                            .await
-                        } else {
-                            time_feature(
-                                perf_recorder.as_ref(),
-                                LOCAL_SUGGESTIONS,
-                                analyzer.analyze_if_changed_with_outcome(),
-                            )
-                            .await
+                        // A pending AX/history read must not resume into a
+                        // provider call after the invocation lost authority.
+                        let analysis = async {
+                            if force_full {
+                                last_full = std::time::Instant::now();
+                                time_feature(
+                                    perf_recorder.as_ref(),
+                                    LOCAL_SUGGESTIONS,
+                                    analyzer.analyze_with_outcome(),
+                                )
+                                .await
+                            } else {
+                                time_feature(
+                                    perf_recorder.as_ref(),
+                                    LOCAL_SUGGESTIONS,
+                                    analyzer.analyze_if_changed_with_outcome(),
+                                )
+                                .await
+                            }
                         };
+                        let Ok(result) = guarded_effect(Some(&publication), analysis).await else { continue };
+                        if publication.check_publication().is_err() {
+                            continue;
+                        }
                         match result {
                             Ok(maekon_analysis::AnalysisRunOutcome::Generated(suggestions)) => {
                                 #[cfg(feature = "local-suggestions")]
                                 let candidate_count = suggestions.len();
-                                if !suggestions.is_empty() {
-                                    info!(
-                                        count = suggestions.len(),
-                                        "LLM analysis produced suggestions"
-                                    );
-                                }
                                 for suggestion in &suggestions {
-                                    info!(
-                                        id = %suggestion.suggestion_id,
-                                        priority = ?suggestion.priority,
-                                        content = %maekon_monitor::log_privacy::content_digest(
-                                            &suggestion.content
-                                        ),
-                                        "suggestion produced"
-                                    );
-                                    if let Err(e) = storage_ref.save_suggestion(suggestion).await {
-                                        warn!(err.code = %e.code(), "suggestion save failure: {e}");
+                                    match guarded_effect(Some(&publication), storage_ref.save_suggestion(suggestion)).await {
+                                        Err(_) => continue 'ticks,
+                                        Ok(Err(e)) => warn!(err.code = %e.code(), "suggestion save failure"),
+                                        Ok(Ok(())) => {}
                                     }
                                 }
                                 // E20-24 (#4816): enqueue for live review (dedup via
                                 // queue fingerprint; push returns false on duplicate).
                                 #[cfg(feature = "local-suggestions")]
                                 if let Some(ref q) = suggestion_queue {
-                                    // #7914: regime Deep-Focus filter + learned per-regime
-                                    // acceptance + FeedbackScorer now ALL apply inside
-                                    // `enqueue_and_surface` (the ONE seam every LOCAL
-                                    // producer shares). The periodic-LLM path previously
-                                    // applied only the static regime filter; it now runs
-                                    // the SAME decision function. The learned acceptance
-                                    // rate lives on `adaptive_trigger_state`, owned by the
-                                    // monitor loop and not reachable here, so that gate
-                                    // stays pass-through (`None`) on this path — the
-                                    // scorer (the headline signal) applies fully.
+                                    // #7914: shared scorer + Deep-Focus gates. Learned
+                                    // regime acceptance is owned by the monitor loop.
                                     let regime = shared_regime_for_filter.snapshot().regime;
                                     let gates = super::helpers::relevance_gates(
                                         scorer_a.as_ref(),
@@ -326,15 +315,19 @@ impl Scheduler {
                                         on_changed
                                             .as_ref()
                                             .map(|f| f as &(dyn Fn(usize) + Send + Sync));
-                                    let admitted = super::helpers::enqueue_and_surface(
+                                    let Ok(admitted) = super::helpers::enqueue_and_surface_with_capture_origin(
                                         q,
-                                        suggestions.clone(),
+                                        suggestions,
                                         gates,
                                         on_changed_ref,
                                         notif_a.as_ref(),
                                         focus_a.is_active(),
+                                        Some(&publication),
                                     )
-                                    .await;
+                                    .await else { continue };
+                                    if publication.check_publication().is_err() {
+                                        continue;
+                                    }
                                     if let Some(manager) = local_analysis_manager.as_ref() {
                                         let (status, reason) = if admitted == 0 {
                                             (

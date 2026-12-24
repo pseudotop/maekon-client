@@ -39,6 +39,16 @@ pub struct OcrPolicy {
 }
 
 impl OcrPolicy {
+    /// The preview cadence is normally five seconds. Charge unsuccessful attempts
+    /// too, and never reuse event context past thirty seconds of sample age.
+    pub const fn event_context() -> Self {
+        Self {
+            min_interval_ms: 5_000,
+            max_context_age_ms: 30_000,
+            change_threshold: ChangeBasisPoints(100),
+        }
+    }
+
     /// Require a positive interval, an age at least that interval, and a
     /// positive change threshold. An ROI change independently requests refresh.
     pub fn new(

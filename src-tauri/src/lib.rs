@@ -603,6 +603,7 @@ fn run_debug_runtime_smoke_cli_command(app_handle: &tauri::AppHandle) -> i32 {
 /// Composition-root entry point invoked by the thin `src/main.rs` binary
 /// shim. Builds the Tauri app (DI wiring, IPC command registration, tray,
 /// window lifecycle) and runs it to completion.
+#[mutants::skip]
 pub fn run() {
     #[cfg(debug_assertions)]
     runtime_flavor::configure();
@@ -1088,9 +1089,7 @@ pub fn run() {
                     crate::window_state::persist_main_window_state(window);
                 }
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    crate::window_state::persist_main_window_state(window);
-                    window.hide().unwrap_or_default();
-                    api.prevent_close();
+                    crate::window_state::handle_window_close_requested(window, api);
                 }
                 _ => {}
             }
@@ -1214,6 +1213,7 @@ pub fn run() {
             commands::error_report::report_frontend_error,
             commands::tray::get_tray_state,
             commands::tray::request_app_quit,
+            commands::tray::request_app_restart,
             commands::tray::get_tray_geometry,
             commands::tray::simulate_tray_action,
             commands::consent::get_consent,
@@ -1268,7 +1268,7 @@ pub fn run() {
             commands::tmd_xlsx::generate_tmd_xlsx,
             commands::purchase_quote_review::review_purchase_quote,
         ])
-        .build(tauri::generate_context!())
+        .build(bootstrap_runtime::app_context(tauri::generate_context!()))
         .unwrap_or_else(|error| panic!("error while building Maekon: {error}"));
 
     app.run(move |app_handle, event| match event {

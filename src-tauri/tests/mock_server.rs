@@ -82,11 +82,8 @@ pub struct LoginResponse {
 
 #[derive(Debug, Deserialize)]
 pub struct SessionCreateRequest {
+    pub user_id: String,
     pub client_id: String,
-    // Mirrors the real session-create request wire shape (shared fixture,
-    // see TokenInfo); the mock server does not branch on metadata.
-    #[allow(dead_code)]
-    pub metadata: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -97,15 +94,26 @@ pub struct SessionCreateResponse {
     pub permissions: Vec<String>,
 }
 
+// The server requires every field here; the mock reads only the number of events.
+#[allow(dead_code)]
+#[derive(Debug, Deserialize)]
+pub struct UploadedEvent {
+    pub event_type: String,
+    pub timestamp: chrono::DateTime<chrono::Utc>,
+}
+
+#[allow(dead_code)]
 #[derive(Debug, Deserialize)]
 pub struct BatchSyncRequest {
-    pub events: Vec<serde_json::Value>,
+    pub session_id: String,
+    pub client_id: String,
+    pub events: Vec<UploadedEvent>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct BatchSyncResponse {
-    pub synced_count: usize,
-    pub failed_count: usize,
+    pub status: String,
+    pub processed_events: usize,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -195,20 +203,27 @@ fn create_router(state: Arc<MockServerState>) -> Router {
     Router::new()
         .route("/api/v1/auth/tokens", post(handle_login)) // login
         .route("/api/v1/auth/tokens/refresh", post(handle_refresh)) // token refresh
-        .route("/user_context/sessions/", post(handle_create_session))
         .route(
-            "/user_context/sessions/{session_id}/heartbeat",
+            "/api/v1/user-context/sessions/",
+            post(handle_create_session),
+        )
+        .route(
+            "/api/v1/user-context/sessions/{session_id}/heartbeat",
             post(handle_health),
         )
-        .route("/user_context/batches", post(handle_batch_sync))
-        .route("/user_context/suggestions/feedback", post(handle_feedback))
-        .route("/user_context/suggestions/stream", get(handle_sse_stream))
+        .route("/api/v1/user-context/batches/", post(handle_batch_sync))
+        .route(
+            "/api/v1/user-context/suggestions/feedback",
+            post(handle_feedback),
+        )
+        .route(
+            "/api/v1/user-context/suggestions/stream",
+            get(handle_sse_stream),
+        )
         // U2-sse-e2e: the path production `SseStreamClient::stream_url` actually GETs.
-        // (`crates/maekon-network/src/sse_client.rs::stream_url` calls
-        //  `{base_url}/user_context/sessions/stream?session_id=...`.)
         // Streams real `suggestion` SSE events to drive the receiver→queue→notifier chain.
         .route(
-            "/user_context/sessions/stream",
+            "/api/v1/user-context/sessions/stream",
             get(handle_suggestion_sse_stream),
         )
         .with_state(state)
@@ -280,11 +295,10 @@ async fn handle_create_session(
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
     let session_id = format!("session_{}", uuid::Uuid::new_v4());
-    let user_id = format!("user_{}", uuid::Uuid::new_v4());
 
     let session = SessionInfo {
         session_id: session_id.clone(),
-        user_id: user_id.clone(),
+        user_id: req.user_id.clone(),
         client_id: req.client_id.clone(),
         created_at: chrono::Utc::now().to_rfc3339(),
     };
@@ -293,7 +307,7 @@ async fn handle_create_session(
 
     Json(SessionCreateResponse {
         session_id,
-        user_id,
+        user_id: req.user_id,
         client_id: req.client_id,
         permissions: vec!["read".to_string(), "write".to_string()],
     })
@@ -318,11 +332,9 @@ async fn handle_batch_sync(
         .request_count
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
-    let count = req.events.len();
-
     Json(BatchSyncResponse {
-        synced_count: count,
-        failed_count: 0,
+        status: "success".to_string(),
+        processed_events: req.events.len(),
     })
 }
 
@@ -438,8 +450,9 @@ mod tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/user_context/sessions/", server.url()))
+            .post(format!("{}/api/v1/user-context/sessions/", server.url()))
             .json(&serde_json::json!({
+                "user_id": "user_1",
                 "client_id": "test_client_123"
             }))
             .send()
@@ -460,11 +473,13 @@ mod tests {
 
         let client = reqwest::Client::new();
         let resp = client
-            .post(format!("{}/user_context/batches", server.url()))
+            .post(format!("{}/api/v1/user-context/batches/", server.url()))
             .json(&serde_json::json!({
+                "session_id": "session_1",
+                "client_id": "test_client_123",
                 "events": [
-                    {"type": "window_change", "app": "Chrome"},
-                    {"type": "window_change", "app": "Slack"}
+                    {"event_type": "Window", "timestamp": "2026-06-03T10:00:00Z"},
+                    {"event_type": "Window", "timestamp": "2026-06-03T10:00:01Z"}
                 ]
             }))
             .send()
@@ -474,8 +489,7 @@ mod tests {
         assert_eq!(resp.status(), 200);
 
         let body: BatchSyncResponse = resp.json().await.unwrap();
-        assert_eq!(body.synced_count, 2);
-        assert_eq!(body.failed_count, 0);
+        assert_eq!(body.processed_events, 2);
     }
 
     #[tokio::test]
@@ -485,7 +499,7 @@ mod tests {
         let client = reqwest::Client::new();
         let resp = client
             .post(format!(
-                "{}/user_context/sessions/test_session_1/heartbeat",
+                "{}/api/v1/user-context/sessions/test_session_1/heartbeat",
                 server.url()
             ))
             .send()
@@ -508,21 +522,21 @@ mod tests {
 
         let _ = client
             .post(format!(
-                "{}/user_context/sessions/s1/heartbeat",
+                "{}/api/v1/user-context/sessions/s1/heartbeat",
                 server.url()
             ))
             .send()
             .await;
         let _ = client
             .post(format!(
-                "{}/user_context/sessions/s2/heartbeat",
+                "{}/api/v1/user-context/sessions/s2/heartbeat",
                 server.url()
             ))
             .send()
             .await;
         let _ = client
             .post(format!(
-                "{}/user_context/sessions/s3/heartbeat",
+                "{}/api/v1/user-context/sessions/s3/heartbeat",
                 server.url()
             ))
             .send()

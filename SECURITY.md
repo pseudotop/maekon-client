@@ -4,17 +4,16 @@ We take the security of Maekon seriously. If you discover a vulnerability, pleas
 
 General Global Alpha feedback, privacy requests, and participation withdrawal
 use `https://maekon.dev/alpha-feedback`. Do not put vulnerability details in
-that form or in a public issue; vulnerabilities use only the private channels
-below.
+that form or in a public issue; vulnerabilities use only the private GitHub
+report described below.
 
 ## Reporting a Security Vulnerability
 
-**Do not report security vulnerabilities as public issues.** Please use the private channels listed below.
+**Do not report security vulnerabilities as public issues.** Please report them privately through GitHub.
 
 ### How to Report
 
-1. **Email**: Send an email to `security@maekon.dev`. Please use PGP encryption if possible.
-2. **GitHub Security Advisory**: You can report privately by selecting "Report a vulnerability" under the "Security" tab in the repository.
+Open a [private vulnerability report](https://github.com/pseudotop/maekon-client/security/advisories/new) on GitHub. You can also reach the same form by selecting "Report a vulnerability" under the "Security" tab in the repository. This is the only channel for vulnerability reports.
 
 Compatibility note: some crate names, package names, config paths, and release
 artifacts still use `maekon` as a stable technical identifier. Please include
@@ -50,7 +49,7 @@ Security updates are provided for the following versions.
 | Version | Support Status |
 |---------|---------------|
 | Latest `main` branch | Supported for source builds and unreleased fixes |
-| Current public prerelease (`v0.0.1-rc.6`) | Supported |
+| Current public prerelease (`v0.0.1-rc.14`) | Supported |
 | Latest stable release tag | Supported after the first stable release |
 | Previous prereleases/releases | Not supported |
 
@@ -68,7 +67,7 @@ Upon receiving a security report, we aim to respond according to the following t
 | Patch release | Within 90 days |
 | Reporter notification and disclosure schedule | Immediately after patch release |
 
-For urgent security issues (high-severity vulnerabilities such as remote code execution or complete authentication bypass), please include `[URGENT]` in the email subject line to receive priority handling.
+For urgent security issues (high-severity vulnerabilities such as remote code execution or complete authentication bypass), please start the report title with `[URGENT]` to receive priority handling.
 
 ## Responsible Disclosure Policy
 
@@ -91,8 +90,7 @@ Maekon follows a **Responsible Disclosure** policy.
 
 | Channel | Contact |
 |---------|---------|
-| Security Email | `security@maekon.dev` |
-| GitHub Security Advisory | Repository Security tab |
+| GitHub private vulnerability report | <https://github.com/pseudotop/maekon-client/security/advisories/new> |
 
 ## Security Update Notifications
 

@@ -17,6 +17,8 @@ use maekon_network::batch_uploader::BatchUploader;
 use maekon_network::grpc::{GrpcApiAdapter, GrpcConfig, GrpcSseAdapter, UnifiedClient};
 #[cfg(feature = "server")]
 use maekon_network::http_client::HttpApiClient;
+#[cfg(feature = "server")]
+use maekon_network::server_session::{ServerSession, SessionStream};
 // #7668: needed in both the grpc and non-grpc `feature = "server"` builds — the
 // grpc-feature branch of `build_server_transports` now falls back to the REST
 // SSE client when `use_grpc_context` is disabled (the shipped default).
@@ -426,13 +428,17 @@ impl<'a> AgentSupportContextBuilder<'a> {
         let notifier_config_manager = config_manager.clone();
         #[cfg(feature = "server")]
         let (batch_sink_opt, api_client_opt, sse_client_opt, feature_perf_sink_opt) =
-            server_transport_ports_for_mode(
-                self.offline_mode,
-                self.config,
-                &session_id,
-                config_manager,
-                self.shared_token_manager.take(),
-            )?;
+            if self.offline_mode {
+                (None, None, None, None)
+            } else {
+                build_server_transports_inner(
+                    self.config,
+                    &session_id,
+                    config_manager,
+                    self.consent_manager.clone(),
+                    self.shared_token_manager.take(),
+                )?
+            };
         #[cfg(not(feature = "server"))]
         let (batch_sink_opt, api_client_opt, feature_perf_sink_opt) =
             server_transport_ports_for_mode(
@@ -672,7 +678,7 @@ async fn build_context_analyzer_async(
     Some(analyzer)
 }
 
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", test))]
 fn server_transport_ports_for_mode(
     offline_mode: bool,
     config: &AppConfig,
@@ -683,7 +689,6 @@ fn server_transport_ports_for_mode(
     if offline_mode {
         return Ok((None, None, None, None));
     }
-
     build_server_transports(config, session_id, config_manager, shared_token_manager)
 }
 
@@ -730,6 +735,16 @@ fn select_sse_client(
     if use_grpc_context {
         return Some(Arc::new(GrpcSseAdapter::new(unified.clone())) as SseClientPort);
     }
+    rest_sse_client(server_base_url, token_manager, sse_max_retry_secs, tls)
+}
+
+#[cfg(feature = "server")]
+fn rest_sse_client(
+    server_base_url: &str,
+    token_manager: Arc<TokenManager>,
+    sse_max_retry_secs: u64,
+    tls: &maekon_core::config::TlsConfig,
+) -> Option<SseClientPort> {
     // #10969: a transport that cannot be constructed degrades, it does not take
     // the runtime with it. This used to return `Err`, which `?` propagated all
     // the way out of `AgentRuntimeBundle::run()` — so monitoring, analysis and
@@ -756,19 +771,25 @@ fn select_sse_client(
     }
 }
 
-#[cfg(feature = "server")]
+#[cfg(all(feature = "server", test))]
 fn build_server_transports(
+    cfg: &AppConfig,
+    sid: &str,
+    cm: Option<ConfigManager>,
+    tm: Option<Arc<TokenManager>>,
+) -> Result<ServerTransportPorts> {
+    build_server_transports_inner(cfg, sid, cm, None, tm)
+}
+
+#[cfg(feature = "server")]
+fn build_server_transports_inner(
     config: &AppConfig,
     session_id: &str,
     config_manager: Option<ConfigManager>,
+    consent_manager: Option<Arc<dyn ConsentManagerPort>>,
     shared_token_manager: Option<Arc<TokenManager>>,
 ) -> Result<ServerTransportPorts> {
-    // #9459: adopt the composition root's shared session when present. Building
-    // a second manager here is what used to strand the login token: the IPC
-    // `TokenManagerState` slot held one manager while every transport below
-    // authenticated with another that no one ever signed in. The local
-    // construction survives only as the fallback for a `None` upstream (a
-    // `[tls]` config error there) and for standalone/test use.
+    // #9459: adopt the shared session when present; otherwise construct one locally.
     let token_manager = match shared_token_manager {
         Some(manager) => manager,
         None => Arc::new(
@@ -781,11 +802,6 @@ fn build_server_transports(
         ),
     };
 
-    // #5069: clone the shared TokenManager for the feature-perf sink BEFORE the
-    // transport branches consume it (the non-grpc branch moves it into the SSE
-    // client). Same `TokenManager` ⇒ same bearer JWT.
-    let token_manager_for_perf = token_manager.clone();
-
     #[cfg(feature = "grpc")]
     let (api_client, sse_client): (ApiClientPort, Option<SseClientPort>) = {
         let grpc_config =
@@ -796,7 +812,8 @@ fn build_server_transports(
             token_manager.clone(),
             config.request_timeout(),
             &config.tls,
-        )?;
+        )?
+        .with_client_id(session_id);
 
         let sse_client = select_sse_client(
             config.grpc.use_grpc_context,
@@ -820,35 +837,31 @@ fn build_server_transports(
             token_manager.clone(),
             config.request_timeout(),
             &config.tls,
-        )?;
-        // #10969: same degradation as the grpc branch above — an unbuildable
-        // SSE stream must not abort the whole agent runtime.
-        let sse_client = match SseStreamClient::new_with_tls(
+        )?
+        .with_client_id(session_id);
+        let sse_client = rest_sse_client(
             &config.server.base_url,
-            token_manager,
+            token_manager.clone(),
             config.server.sse_max_retry_secs,
             &config.tls,
-        ) {
-            Ok(sse_stream) => Some(Arc::new(sse_stream) as SseClientPort),
-            Err(error) => {
-                tracing::warn!(
-                    %error,
-                    server_base_url = %config.server.base_url,
-                    "SSE client unavailable — continuing without server push (server-driven \
-                     suggestions and context updates are degraded)"
-                );
-                None
-            }
-        };
+        );
         (Arc::new(http_client), sse_client)
     };
 
-    // Build the suppression predicate: uploads are allowed only inside an
-    // enabled, configured tracking schedule window. Disabled/empty schedules
-    // preserve unrestricted-by-schedule behavior.
-    // Uses snapshot() (O(1) Arc-clone) instead of get() (deep-clone of 37 sections)
-    // per CONS-PI13 — the predicate is called on every flush, so hot-path cost matters.
-    let mut uploader = BatchUploader::new(api_client.clone(), session_id.to_string(), 100, 3);
+    // `session_id` names this run of the app. The server knows only sessions it
+    // opened itself, so everything that needs one goes through `session`.
+    let session = ServerSession::new(api_client, token_manager.clone(), session_id);
+    let session = Arc::new(session);
+    let sse_client = sse_client
+        .map(|stream| Arc::new(SessionStream::new(stream, session.clone())) as SseClientPort);
+    let api_client: ApiClientPort = session;
+
+    let mut uploader = BatchUploader::new(api_client.clone(), session_id.to_string(), 100, 3)
+        .with_upload_policy(crate::scheduler::Scheduler::build_upload_policy(
+            config,
+            config_manager.clone(),
+            consent_manager,
+        ));
     if let Some(mgr) = config_manager {
         let pred: Arc<dyn Fn() -> bool + Send + Sync> =
             Arc::new(move || !crate::scheduler::tracking_schedule_allows_capture(&mgr.snapshot()));
@@ -862,7 +875,7 @@ fn build_server_transports(
     // `FeaturePerfSink` (POST /api/v1/system/features/{key}/performance).
     let feature_perf_sink: FeaturePerfSinkPort = Arc::new(HttpApiClient::new_with_tls(
         &config.server.base_url,
-        token_manager_for_perf,
+        token_manager,
         config.request_timeout(),
         &config.tls,
     )?);

@@ -556,6 +556,8 @@ fn apply_extended_settings(config: &mut AppConfig, settings: &AppSettings) {
             daily_token_budget,
             max_output_tokens,
             thinking,
+            acp_mode,
+            acp_thought_level,
         } = &settings.ai_session;
         config.ai_session.max_concurrent_sessions = *max_concurrent_sessions;
         config.ai_session.idle_timeout_secs = *idle_timeout_secs;
@@ -568,6 +570,8 @@ fn apply_extended_settings(config: &mut AppConfig, settings: &AppSettings) {
         }
         config.ai_session.max_output_tokens = *max_output_tokens;
         config.ai_session.thinking = thinking.clone();
+        config.ai_session.acp_mode = acp_mode.as_deref().and_then(trim_to_option);
+        config.ai_session.acp_thought_level = acp_thought_level.as_deref().and_then(trim_to_option);
     }
 
     // Suggestion

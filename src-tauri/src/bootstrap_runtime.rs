@@ -228,6 +228,17 @@ fn resolve_db_path(data_dir: Option<&Path>) -> PathBuf {
         })
 }
 
+/// `context`, with an identifier of its own for a flavored run: Tauri keeps the webview store
+/// under it. macOS names that store after the bundle instead, and needs the identifier unchanged
+/// to post notifications.
+pub(crate) fn app_context<R: tauri::Runtime>(mut context: tauri::Context<R>) -> tauri::Context<R> {
+    if cfg!(not(target_os = "macos")) {
+        let identifier = &mut context.config_mut().identifier;
+        *identifier = maekon_core::config_manager::flavored_identifier(identifier);
+    }
+    context
+}
+
 pub(crate) fn spawn_background_runtime() -> Result<Arc<ManagedBackgroundRuntime>> {
     spawn_background_runtime_with_timeout(BACKGROUND_RUNTIME_SHUTDOWN_TIMEOUT)
 }
@@ -318,8 +329,8 @@ mod tests {
         assert_eq!(path, PathBuf::from("/tmp/test_data/maekon.db"));
     }
 
-    #[test]
-    fn resolve_db_path_uses_app_flavored_data_dir() {
+    /// Runs `read` with an empty profile folder and `MAEKON_APP_FLAVOR` set to `flavor`.
+    fn with_flavor<T>(flavor: Option<&str>, read: impl FnOnce() -> T) -> T {
         let _guard = env_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let original_home = std::env::var_os("HOME");
@@ -330,14 +341,20 @@ mod tests {
         std::env::set_var("HOME", temp_dir.path());
         std::env::set_var("APPDATA", temp_dir.path());
         std::env::set_var("LOCALAPPDATA", temp_dir.path());
-        std::env::set_var("MAEKON_APP_FLAVOR", "dev");
+        restore_env_var("MAEKON_APP_FLAVOR", flavor.map(OsString::from));
 
-        let path = resolve_db_path(None);
+        let value = read();
 
         restore_env_var("MAEKON_APP_FLAVOR", original_flavor);
         restore_env_var("LOCALAPPDATA", original_local_appdata);
         restore_env_var("APPDATA", original_appdata);
         restore_env_var("HOME", original_home);
+        value
+    }
+
+    #[test]
+    fn resolve_db_path_uses_app_flavored_data_dir() {
+        let path = with_flavor(Some("dev"), || resolve_db_path(None));
 
         assert!(
             path.to_string_lossy().contains("maekon-dev"),
@@ -348,6 +365,25 @@ mod tests {
             path.file_name().and_then(|name| name.to_str()),
             Some("maekon.db")
         );
+    }
+
+    #[test]
+    fn flavored_app_keeps_its_own_update_check_time_and_identifier() {
+        for (flavor, dir_name, identifier) in [
+            (None, "maekon", "com.maekon.app"),
+            (Some("dev"), "maekon-dev", "com.maekon.app-dev"),
+        ] {
+            let (last_check, actual) = with_flavor(flavor, || {
+                (
+                    crate::updater::Updater::last_check_path(),
+                    maekon_core::config_manager::flavored_identifier("com.maekon.app"),
+                )
+            });
+
+            let expected = Path::new(dir_name).join("last_update_check");
+            assert!(last_check.ends_with(expected), "{}", last_check.display());
+            assert_eq!(actual, identifier);
+        }
     }
 
     #[test]

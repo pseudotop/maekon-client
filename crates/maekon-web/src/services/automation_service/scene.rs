@@ -50,11 +50,13 @@ impl AutomationSceneQueryService {
                 )
                 .await
         } else {
+            ensure_live_scene_permitted(&self.ctx)?;
             controller.analyze_scene(app_name, screen_id).await
         };
 
         match analyze_result {
             Ok(scene) => Ok(scene),
+            Err(CoreError::PermissionDenied { message: msg, .. }) => Err(ApiError::Forbidden(msg)),
             Err(
                 CoreError::PolicyDenied { message: msg, .. }
                 | CoreError::InvalidArguments { message: msg, .. },
@@ -123,5 +125,69 @@ impl AutomationSceneQueryService {
             .await?;
         let filtered = apply_scene_intelligence_filter(scene, &scene_cfg)?;
         Ok(build_scene_calibration(&filtered, &scene_cfg))
+    }
+}
+
+fn ensure_live_scene_permitted(ctx: &AutomationWebContext) -> Result<(), ApiError> {
+    if ctx
+        .config_manager
+        .as_ref()
+        .is_some_and(|cm| cm.snapshot().vision.privacy_mode)
+    {
+        return Err(ApiError::Forbidden(
+            "Scene analysis blocked because Privacy Mode is active".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use maekon_core::config_manager::ConfigManager;
+    use tempfile::TempDir;
+
+    #[test]
+    fn ensure_live_scene_permitted_follows_live_privacy_mode_toggle() {
+        let temp_dir = TempDir::new().expect("temp dir");
+        let config_manager =
+            ConfigManager::with_path(temp_dir.path().join("config.json")).expect("config manager");
+        let mut state = crate::test_local_auth::test_app_state_with_event_capacity(4);
+        state.core.config_manager = Some(config_manager.clone());
+        let ctx = AutomationWebContext::from_state(&state);
+
+        assert!(
+            matches!(ensure_live_scene_permitted(&ctx), Ok(())),
+            "live scene analysis must be allowed when Privacy Mode is off"
+        );
+
+        config_manager
+            .update_with(|cfg| {
+                cfg.vision.privacy_mode = true;
+                Ok(())
+            })
+            .expect("enable privacy mode");
+        let denied = ensure_live_scene_permitted(&ctx)
+            .expect_err("live scene analysis must fail when Privacy Mode is active");
+        match denied {
+            ApiError::Forbidden(msg) => {
+                assert!(
+                    msg.contains("Privacy Mode"),
+                    "unexpected forbidden message: {msg}"
+                );
+            }
+            other => panic!("expected ApiError::Forbidden, got {other:?}"),
+        }
+
+        config_manager
+            .update_with(|cfg| {
+                cfg.vision.privacy_mode = false;
+                Ok(())
+            })
+            .expect("disable privacy mode");
+        assert!(
+            matches!(ensure_live_scene_permitted(&ctx), Ok(())),
+            "live scene analysis must resume once Privacy Mode is released"
+        );
     }
 }

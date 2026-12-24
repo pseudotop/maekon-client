@@ -15,6 +15,8 @@ use std::sync::Arc;
 pub enum CandidateAssessmentRoute {
     LocalRules,
     LocalModel,
+    CodexCli,
+    ClaudeCli,
     JevDirect,
 }
 
@@ -56,11 +58,24 @@ pub fn candidate_assessment_route(
                 Err(DecisionUnavailable::Rejected)
             }
         }
-        Some(
-            CandidateProvider::CodexCli
-            | CandidateProvider::ClaudeCli
-            | CandidateProvider::JevGateway,
-        ) => Err(DecisionUnavailable::Rejected),
+        Some(provider @ (CandidateProvider::CodexCli | CandidateProvider::ClaudeCli)) => {
+            #[cfg(feature = "analysis")]
+            {
+                if mode != AiAccessMode::ProviderSubscriptionCli {
+                    return Err(DecisionUnavailable::LocalOnly);
+                }
+                Ok(match provider {
+                    CandidateProvider::CodexCli => CandidateAssessmentRoute::CodexCli,
+                    _ => CandidateAssessmentRoute::ClaudeCli,
+                })
+            }
+            #[cfg(not(feature = "analysis"))]
+            {
+                let _ = provider;
+                Err(DecisionUnavailable::Rejected)
+            }
+        }
+        Some(CandidateProvider::JevGateway) => Err(DecisionUnavailable::Rejected),
     }
 }
 

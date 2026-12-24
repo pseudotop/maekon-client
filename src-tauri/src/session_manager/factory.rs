@@ -25,7 +25,8 @@ use crate::subprocess_provider::trust;
 #[cfg(feature = "analysis")]
 use crate::subprocess_provider::{append_codex_reasoning_effort, DEFAULT_CODEX_SUBPROCESS_MODEL};
 use crate::subprocess_provider::{
-    probe_known_cli_surfaces, runtime_ready_for_surface, DetectedSubprocessCli, ProbedSubprocessCli,
+    probe_known_cli_surfaces, runtime_ready_for_surface, DetectedSubprocessCli,
+    ProbedSubprocessCli, SubprocessCliAuthStatus,
 };
 
 // #5032: the codex app-server / HTTP-API / local-LLM conversation transports
@@ -345,6 +346,31 @@ fn find_codex_exec_surface(probed: &[ProbedSubprocessCli]) -> Option<DetectedSub
         .map(|p| p.detected.clone())
 }
 
+/// #14325: the CLI a chat session uses when it names none. The CLI saved in
+/// Settings comes first while it is installed and not known to be signed out,
+/// then the first CLI that is ready, then the first one found.
+fn default_cli_surface<'a>(
+    probed: &'a [ProbedSubprocessCli],
+    saved_surface_id: Option<&str>,
+) -> Option<&'a ProbedSubprocessCli> {
+    saved_surface_id
+        .and_then(|saved| {
+            probed.iter().find(|surface| {
+                surface.detected.surface_id.eq_ignore_ascii_case(saved)
+                    && matches!(
+                        surface.auth_status,
+                        SubprocessCliAuthStatus::Authenticated | SubprocessCliAuthStatus::Unknown
+                    )
+            })
+        })
+        .or_else(|| {
+            probed.iter().find(|surface| {
+                runtime_ready_for_surface(&surface.detected.surface_id, surface.auth_status)
+            })
+        })
+        .or_else(|| probed.first())
+}
+
 impl SessionManagerImpl {
     /// Create a session by dispatching on transport type.
     /// Called from the `SessionManager::create_session` trait impl.
@@ -469,17 +495,13 @@ impl SessionManagerImpl {
                     }
                 })?
         } else {
-            probed_surfaces
-                .iter()
-                .find(|surface| {
-                    runtime_ready_for_surface(&surface.detected.surface_id, surface.auth_status)
-                })
+            let saved_surface_id = self
+                .context_assembler
+                .as_ref()
+                .and_then(|context| context.ai_provider().llm_api.as_ref())
+                .and_then(|endpoint| endpoint.surface_id.as_deref());
+            default_cli_surface(&probed_surfaces, saved_surface_id)
                 .map(|surface| surface.detected.clone())
-                .or_else(|| {
-                    probed_surfaces
-                        .first()
-                        .map(|surface| surface.detected.clone())
-                })
                 .ok_or_else(|| {
                     // Iter-94: no subprocess CLI detected — surface-level
                     // NotFound. Distinguishes "user hasn't installed any
@@ -573,12 +595,7 @@ impl SessionManagerImpl {
         #[cfg(not(feature = "analysis"))]
         {
             let _ = app_server_surface;
-            return self.build_codex_exec_session(
-                probed,
-                config,
-                default_tools,
-                "app_server_unavailable",
-            );
+            self.build_codex_exec_session(probed, config, default_tools, "app_server_unavailable")
         }
 
         // Transport failures (handshake / unsupported version / crash / timeout)
@@ -738,21 +755,26 @@ impl SessionManagerImpl {
     /// version token — the caller treats `None` as "unprobeable real-codex" and
     /// degrades to `codex exec` (the only hard branch).
     #[cfg(feature = "analysis")]
-    async fn probe_codex_version(exe: &std::path::Path, probe_args: &[String]) -> Option<String> {
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(4),
-            tokio::process::Command::new(exe)
-                .args(probe_args)
-                .stdin(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .output(),
-        )
-        .await
-        .ok()? // timeout → None
-        .ok()?; // spawn/io error → None
-                // Many CLIs print the version to stdout; some to stderr. We suppressed
-                // stderr above to keep the probe quiet, so read stdout. Combine lines
-                // and reuse the same lenient extractor as the userAgent path.
+    pub(super) async fn probe_codex_version(
+        exe: &std::path::Path,
+        probe_args: &[String],
+    ) -> Option<String> {
+        let mut command = tokio::process::Command::new(exe);
+        command
+            .args(probe_args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        // The release app has no console, so Windows would open a terminal window.
+        #[cfg(windows)]
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(4), command.output())
+            .await
+            .ok()? // timeout → None
+            .ok()?; // spawn/io error → None
+
+        // Many CLIs print the version to stdout; some to stderr. We suppressed
+        // stderr above to keep the probe quiet, so read stdout. Combine lines
+        // and reuse the same lenient extractor as the userAgent path.
         let stdout = String::from_utf8_lossy(&output.stdout);
         parse_user_agent_version(&stdout)
     }
@@ -1042,10 +1064,57 @@ impl SessionManagerImpl {
 #[cfg(test)]
 mod tests {
     use super::{
-        negotiate_local_llm_model, subprocess_adapter_kind, NegotiationOutcome,
-        SubprocessAdapterKind,
+        default_cli_surface, negotiate_local_llm_model, subprocess_adapter_kind,
+        NegotiationOutcome, SubprocessAdapterKind,
+    };
+    use crate::subprocess_provider::{
+        DetectedSubprocessCli, ProbedSubprocessCli, SubprocessCliAuthStatus,
     };
     use maekon_api_contracts::provider_specs::SubprocessInvocationMode as Mode;
+
+    const AGY: &str = "provider_surface.google.antigravity_acp";
+    const CODEX: &str = "provider_surface.openai.subprocess_cli";
+
+    fn probed(surface_id: &str, auth_status: SubprocessCliAuthStatus) -> ProbedSubprocessCli {
+        ProbedSubprocessCli {
+            detected: DetectedSubprocessCli {
+                surface_id: surface_id.to_string(),
+                executable_path: std::path::PathBuf::from("cli"),
+            },
+            auth_status,
+            auth_detail: None,
+        }
+    }
+
+    fn picked<'a>(probed: &'a [ProbedSubprocessCli], saved: Option<&str>) -> Option<&'a str> {
+        default_cli_surface(probed, saved).map(|surface| surface.detected.surface_id.as_str())
+    }
+
+    // ── default_cli_surface (#14325) ───────────────────────────────────────────
+
+    #[test]
+    fn default_cli_prefers_the_saved_cli_unless_it_is_signed_out() {
+        use SubprocessCliAuthStatus::{Authenticated, Unauthenticated, Unknown};
+        let unknown = [probed(CODEX, Authenticated), probed(AGY, Unknown)];
+        assert_eq!(picked(&unknown, Some(&AGY.to_uppercase())), Some(AGY));
+        let signed_in = [probed(CODEX, Authenticated), probed(AGY, Authenticated)];
+        assert_eq!(picked(&signed_in, Some(AGY)), Some(AGY));
+        let signed_out = [probed(CODEX, Authenticated), probed(AGY, Unauthenticated)];
+        assert_eq!(picked(&signed_out, Some(AGY)), Some(CODEX));
+    }
+
+    #[test]
+    fn default_cli_falls_back_to_the_first_ready_then_the_first_found() {
+        use SubprocessCliAuthStatus::{Authenticated, Unknown};
+        let mixed = [probed(AGY, Unknown), probed(CODEX, Authenticated)];
+        assert_eq!(picked(&mixed, None), Some(CODEX));
+        assert_eq!(
+            picked(&mixed, Some("provider_surface.example.cli")),
+            Some(CODEX)
+        );
+        assert_eq!(picked(&[probed(AGY, Unknown)], None), Some(AGY));
+        assert_eq!(picked(&[], Some(AGY)), None);
+    }
 
     // ── negotiate_local_llm_model ─────────────────────────────────────────────
 

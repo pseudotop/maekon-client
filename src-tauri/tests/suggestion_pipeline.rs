@@ -126,7 +126,7 @@ fn presenter_all_priorities() {
 // The existing tests are all in-memory (calling queue/history/presenter directly).
 // The test below exercises the real HTTP/SSE transport path:
 //
-//   axum mock server (`/user_context/sessions/stream`) emits a real `suggestion` SSE event
+//   axum mock server (`/api/v1/user-context/sessions/stream`) emits a real `suggestion` SSE event
 //      → production `SseStreamClient` (maekon-network) does HTTP GET + Eventsource parsing
 //      → production `SuggestionReceiver::run` (maekon-suggestion) consumes the mpsc channel
 //      → scorer adjustment → priority queue push → notifier.show_suggestion call

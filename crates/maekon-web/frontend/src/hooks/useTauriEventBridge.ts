@@ -2,6 +2,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { dispatchLocalDeepFocusHandoff, isDeepFocusHandoffPayload } from '../overlay/mainWindowNavigation'
 import { notifyRouteRecovery } from '../routes/recoverySignals'
 import { IS_TAURI } from '../utils/platform'
 import { setOsCapturePermissionBlocked } from './useOsPermissionStatus'
@@ -166,6 +167,9 @@ export function useTauriEventBridge() {
           !(await registerListener('navigate', (event: TauriEventPayload) => {
             if (isRoutePath(event.payload)) {
               navigateTo(event.payload)
+            } else if (isDeepFocusHandoffPayload(event.payload)) {
+              dispatchLocalDeepFocusHandoff(event.payload)
+              navigateTo(event.payload.path)
             }
           }))
         ) {

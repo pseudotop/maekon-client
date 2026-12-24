@@ -107,7 +107,7 @@ async function mockResponsiveApis(page: Page) {
 }
 
 test.describe('Responsive', () => {
-  test('supports small viewport with ActivityBar navigation', async ({ page }) => {
+  test('supports small viewport with bottom hub bar navigation', async ({ page }) => {
     await page.setViewportSize({ width: 430, height: 932 })
     await mockResponsiveApis(page)
 
@@ -115,6 +115,28 @@ test.describe('Responsive', () => {
     await expect(page.getByRole('heading', { name: dashboardHeadingName })).toBeVisible()
     const shellBox = await page.locator('.app-shell').boundingBox()
     expect(shellBox?.width).toBeLessThanOrEqual((page.viewportSize()?.width ?? 430) + 1)
+
+    // #14190: below 720px the ActivityBar and the SidePanel give their width
+    // to the page, and the four hubs move to a bar at the bottom.
+    await expect(page.getByTestId('nav-group-main')).toBeHidden()
+    await expect(page.locator('[role="tree"]')).toHaveCount(0)
+    const memoryHub = page.getByTestId('hub-snap-bottom-bar').getByTestId('hub-snap-tab-memory')
+    await expect(memoryHub).not.toHaveAttribute('aria-current', 'page')
+    await memoryHub.click()
+
+    await expect(page).toHaveURL(/\/timeline\/all/)
+    await expect(page.getByRole('heading', { name: timelineHeadingName })).toBeVisible()
+    await expect(memoryHub).toHaveAttribute('aria-current', 'page')
+  })
+
+  test('supports narrow desktop viewport with ActivityBar navigation', async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 932 })
+    await mockResponsiveApis(page)
+
+    await page.goto('/')
+    await expect(page.getByRole('heading', { name: dashboardHeadingName })).toBeVisible()
+    const shellBox = await page.locator('.app-shell').boundingBox()
+    expect(shellBox?.width).toBeLessThanOrEqual((page.viewportSize()?.width ?? 800) + 1)
 
     // #13736: at 900px and below the SidePanel starts collapsed so the page
     // keeps its width.  The already-active main group icon opens it again;

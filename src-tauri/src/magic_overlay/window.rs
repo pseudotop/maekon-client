@@ -261,6 +261,28 @@ pub(super) fn sync_tracking_border_windows(
 /// or IPC commands. The panel renders the capture-active border indicator.
 ///
 /// Gracefully degrades on Linux/Wayland (panel not supported).
+pub(crate) const TRACKING_PANEL_MIN_WIDTH: f64 = 260.0;
+pub(crate) const TRACKING_PANEL_MIN_HEIGHT: f64 = 36.0;
+pub(crate) const TRACKING_PANEL_MAX_WIDTH: f64 = 340.0;
+pub(crate) const TRACKING_PANEL_MAX_HEIGHT: f64 = 480.0;
+
+pub(crate) fn tracking_panel_initial_bounds(
+    monitor_width_px: u32,
+    monitor_height_px: u32,
+    scale: f64,
+) -> (f64, f64, f64, f64) {
+    let logical_width = f64::from(monitor_width_px) / scale;
+    let logical_height = f64::from(monitor_height_px) / scale;
+    let panel_width = TRACKING_PANEL_MIN_WIDTH;
+    let panel_height = TRACKING_PANEL_MIN_HEIGHT;
+    let x = (logical_width / 2.0) - (panel_width / 2.0);
+    let default_y = logical_height - panel_height - 80.0;
+    (x, default_y, panel_width, panel_height)
+}
+
+// `tracking_panel_initial_bounds` is mutation-tested independently. This
+// constructor wraps live Tauri monitor lookup and OS WebviewWindowBuilder creation.
+#[mutants::skip]
 pub fn create_tracking_panel<R: Runtime>(app_handle: &AppHandle<R>) -> Result<(), String> {
     if app_handle.get_webview_window("tracking-panel").is_some() {
         return Ok(());
@@ -278,11 +300,8 @@ pub fn create_tracking_panel<R: Runtime>(app_handle: &AppHandle<R>) -> Result<()
         .ok_or("No monitor")?;
 
     let scale = monitor.scale_factor();
-    let logical_width = monitor.size().width as f64 / scale;
-    let logical_height = monitor.size().height as f64 / scale;
-    let panel_width = 260.0;
-    let panel_height = 36.0;
-    let x = (logical_width / 2.0) - (panel_width / 2.0);
+    let (x, default_y, panel_width, panel_height) =
+        tracking_panel_initial_bounds(monitor.size().width, monitor.size().height, scale);
 
     // Dock-aware Y: use NSScreen::visibleFrame() to avoid Dock overlap.
     // macOS coords: bottom-left origin. Tauri coords: top-left origin.
@@ -290,6 +309,7 @@ pub fn create_tracking_panel<R: Runtime>(app_handle: &AppHandle<R>) -> Result<()
     #[cfg(target_os = "macos")]
     let y = {
         use objc2::MainThreadMarker;
+        let logical_height = f64::from(monitor.size().height) / scale;
         MainThreadMarker::new()
             .and_then(|mtm| {
                 let screen = objc2_app_kit::NSScreen::mainScreen(mtm)?;
@@ -298,10 +318,10 @@ pub fn create_tracking_panel<R: Runtime>(app_handle: &AppHandle<R>) -> Result<()
                 // tauri_y = logical_height - (macos_y / scale) - panel_height - margin
                 Some(logical_height - vf.origin.y / scale - panel_height - 8.0)
             })
-            .unwrap_or(logical_height - panel_height - 80.0)
+            .unwrap_or(default_y)
     };
     #[cfg(not(target_os = "macos"))]
-    let y = logical_height - panel_height - 80.0;
+    let y = default_y;
 
     let panel = WebviewWindowBuilder::new(
         app_handle,
@@ -315,8 +335,8 @@ pub fn create_tracking_panel<R: Runtime>(app_handle: &AppHandle<R>) -> Result<()
     .always_on_top(true)
     .decorations(false)
     .resizable(true)
-    .min_inner_size(260.0, 36.0)
-    .max_inner_size(320.0, 310.0)
+    .min_inner_size(TRACKING_PANEL_MIN_WIDTH, TRACKING_PANEL_MIN_HEIGHT)
+    .max_inner_size(TRACKING_PANEL_MAX_WIDTH, TRACKING_PANEL_MAX_HEIGHT)
     .visible(false)
     .skip_taskbar(true)
     .shadow(false)
@@ -356,5 +376,40 @@ pub(crate) fn set_tracking_panel_visible<R: Runtime>(
                 .map_err(|error| format!("tracking panel destroy failed: {error}"))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tracking_panel_bounds_accommodate_expanded_and_hover_cards() {
+        let min_width = std::hint::black_box(TRACKING_PANEL_MIN_WIDTH);
+        let min_height = std::hint::black_box(TRACKING_PANEL_MIN_HEIGHT);
+        let max_width = std::hint::black_box(TRACKING_PANEL_MAX_WIDTH);
+        let max_height = std::hint::black_box(TRACKING_PANEL_MAX_HEIGHT);
+        assert!((min_width - 260.0).abs() < f64::EPSILON);
+        assert!((min_height - 36.0).abs() < f64::EPSILON);
+        assert!(
+            max_width >= 320.0,
+            "max width must fit expanded 320px Halo panel without clamping"
+        );
+        assert!(
+            max_height >= 430.0,
+            "max height must fit expanded 430px Halo panel and compact privacy cards"
+        );
+
+        let (x_1x, y_1x, w_1x, h_1x) = tracking_panel_initial_bounds(1920, 1080, 1.0);
+        assert!((x_1x - 830.0).abs() < f64::EPSILON);
+        assert!((y_1x - 964.0).abs() < f64::EPSILON);
+        assert!((w_1x - 260.0).abs() < f64::EPSILON);
+        assert!((h_1x - 36.0).abs() < f64::EPSILON);
+
+        let (x_hidpi, y_hidpi, w_hidpi, h_hidpi) = tracking_panel_initial_bounds(3840, 2160, 1.5);
+        assert!((x_hidpi - 1150.0).abs() < f64::EPSILON);
+        assert!((y_hidpi - 1324.0).abs() < f64::EPSILON);
+        assert!((w_hidpi - 260.0).abs() < f64::EPSILON);
+        assert!((h_hidpi - 36.0).abs() < f64::EPSILON);
     }
 }

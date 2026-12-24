@@ -49,6 +49,11 @@ pub fn detect_known_cli_surfaces() -> Vec<DetectedSubprocessCli> {
 }
 
 pub fn probe_known_cli_surfaces() -> Vec<ProbedSubprocessCli> {
+    // Automatic capability refreshes should neither spawn a provider nor
+    // manufacture an audit record for a user request that never took place.
+    if maekon_core::config_manager::AiEgress::unverifiable_blocked() {
+        return Vec::new();
+    }
     detect_known_cli_surfaces()
         .into_iter()
         .map(probe_cli_surface)

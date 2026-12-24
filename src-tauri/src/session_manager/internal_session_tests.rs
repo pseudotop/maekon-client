@@ -1,6 +1,8 @@
 //! #12521: a session a use case opens for itself stays out of the Chat list and
 //! the most-recent-session pickers, yet stays managed until it is closed.
 
+#![cfg(feature = "analysis")]
+
 use std::sync::Arc;
 
 use maekon_core::config::AiSessionConfig;
@@ -24,7 +26,6 @@ fn local_llm_config() -> SessionConfig {
     }
 }
 
-#[cfg(feature = "analysis")]
 #[tokio::test]
 async fn internal_session_is_managed_but_never_listed() {
     let mut server = mockito::Server::new_async().await;

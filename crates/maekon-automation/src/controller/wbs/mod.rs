@@ -2,10 +2,12 @@
 
 mod crypto;
 mod execution;
+mod operation;
 mod state;
 
 pub use crypto::WbsProofSigner;
 pub use execution::WbsAutomationService;
+pub(super) use operation::ValidatedWbsExecution;
 pub use state::{
     validated_consent_record, wbs_server_origin_digest, WbsAuthorityPin, WbsLiveAuthority,
 };
@@ -50,6 +52,7 @@ struct DocumentSessionState {
     generation: u64,
     offers: HashMap<String, DocumentOffer>,
     sessions: HashMap<String, DocumentSession>,
+    operations: HashMap<String, operation::Operation>,
 }
 
 struct DocumentOffer {
@@ -59,6 +62,8 @@ struct DocumentOffer {
 
 struct DocumentSession {
     busy: bool,
+    /// A write whose outcome cannot be proven; no new work may hide it.
+    unknown: bool,
     generation: u64,
     recommendation: Option<execution::Recommendation>,
     acceptance: WbsConsentAcceptance,
@@ -77,9 +82,30 @@ pub struct WbsDocumentSessionAccess {
     cancelled: Arc<AtomicBool>,
 }
 
+impl DocumentSession {
+    fn access(&self) -> WbsDocumentSessionAccess {
+        WbsDocumentSessionAccess {
+            view: self.view.clone(),
+            pin: self.pin.clone(),
+            cancelled: self.cancelled.clone(),
+        }
+    }
+
+    fn ensure_idle(&self) -> Result<(), WbsAutomationError> {
+        if self.busy || self.unknown {
+            return Err(WbsAutomationError::Busy);
+        }
+        Ok(())
+    }
+}
+
 impl WbsDocumentSessionAccess {
     pub fn view(&self) -> &WbsSessionView {
         &self.view
+    }
+
+    fn session_id(&self) -> &WbsIdentifier {
+        self.view.authorization().session_id()
     }
 
     /// Call after each await and before dispatch; this is not an atomic write lease.
@@ -185,6 +211,7 @@ impl WbsDocumentSessions {
                 offer.view.expires_at(),
             )
             .map_err(|_| WbsAutomationError::ConsentChanged)?;
+        state.release_settled_operations();
         state.sessions.retain(|_, session| {
             let inactive =
                 session.cancelled.load(Ordering::Acquire) || session.pin.revalidate().is_err();
@@ -209,6 +236,7 @@ impl WbsDocumentSessions {
             view.authorization().session_id().as_str().into(),
             DocumentSession {
                 busy: false,
+                unknown: false,
                 generation: 0,
                 recommendation: None,
                 acceptance,
@@ -226,11 +254,7 @@ impl WbsDocumentSessions {
     ) -> Result<WbsDocumentSessionAccess, WbsAutomationError> {
         let state = self.runtime.state()?;
         let session = self.runtime.authenticate(&state, auth)?;
-        let access = WbsDocumentSessionAccess {
-            view: session.view.clone(),
-            pin: session.pin.clone(),
-            cancelled: session.cancelled.clone(),
-        };
+        let access = session.access();
         access.revalidate()?;
         Ok(access)
     }

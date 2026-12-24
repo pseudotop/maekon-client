@@ -13,7 +13,9 @@ Add exactly one HTML comment to the GitHub Release body:
 <!-- rollout:5 -->
 ```
 
-Clients pick up the percentage on their next 24-hour check cycle. Edit the release body to bump the percentage as confidence grows (5 → 25 → 50 → 100). Drop to `<!-- rollout:0 -->` to stop all further distribution.
+Clients see the percentage at their next update check. Increase it as
+confidence grows (5 → 25 → 50 → 100). Set `<!-- rollout:0 -->` to stop new
+offers. An update already offered or downloaded can still proceed.
 
 ---
 
@@ -77,13 +79,18 @@ GitHub Releases are editable. To advance the percentage:
 3. Change `<!-- rollout:5 -->` to `<!-- rollout:25 -->` (etc.).
 4. Click **Update release**.
 
-Clients pick up the new percentage on their next poll (default 24 hours). There is no forced refresh — the updater will not call out to check more often than its configured interval.
+Automatic checks default to a 24-hour interval and skip a recheck while an
+update is pending, downloading or installing. A user can request an earlier
+check with `CheckNow`. Editing the release body does not push a refresh.
 
 ---
 
 ## Emergency stop
 
-Set `<!-- rollout:0 -->` in the release body. All clients that would otherwise be eligible now receive "up to date" and do not download. Combine with D11 automatic rollback (spec §4.6) for devices that already installed a bad build — the client probe self-recovers within two failed boot cycles.
+Set `<!-- rollout:0 -->` to stop new offers. A client with a pending offer
+can still use the saved download URL without reading the release body again.
+If the artifact is unsafe, pause distribution at its source and notify the
+affected users. Automatic rollback is conditional and can fail.
 
 ---
 
@@ -107,23 +114,43 @@ A release body with no `<!-- rollout:... -->` comment defaults to **0%** (no aut
 
 ## Interactions with the PreRelease channel
 
-Users on `UpdateChannel::Stable` (default) see only non-prerelease tags. Users on `UpdateChannel::PreRelease` see RC tags as well. The rollout gate applies uniformly to both channels — you can stage an RC release to only 5% of opt-in PreRelease users the same way.
+The effective `Stable` channel selects non-prerelease tags. A prerelease
+build or the legacy `include_prerelease` flag promotes a saved `Stable`
+setting to `PreRelease`. That channel can select both candidates and stable
+builds. Rollout eligibility applies to both channels.
 
 The Nightly channel enum variant exists in code but is not currently cut as a release flow. For now, do not rely on it.
 
 ---
 
-## Interaction with the D9 signature trust array
+## Interaction with signature verification
 
-Rollout gating is independent of cryptographic trust. A release is signed with the active private key and validated by any trusted key in the client-side `TRUSTED_PUBLIC_KEYS` array. The rollout gate decides whether a user **attempts** the download; the signature gate decides whether the download is **accepted** after it arrives. Both must pass.
+Rollout controls eligibility. A client still has to authenticate the final
+artifact. Today it verifies a legacy `.sig` against compiled Ed25519 keys and
+can fall back to a distinct configured public key.
 
-See `docs/guides/updater-key-rotation.md` for key rotation procedures.
+The release-signing owner confirmed the
+[signature migration decision](updater-key-rotation.md#signature-migration-decision)
+on 2026-12-12. After implementation, publish both sidecars for B and B+1,
+including their candidates. Readers installed by a B candidate or later
+require both signatures in `.sig.v2` until the final switch. P candidates
+retain the dual reader through promotion. Installing **stable P** switches
+subsequent updates to ML-DSA-65 alone, starting with the first candidate
+for P+1. Do not advance a client from a P candidate directly to a P+1
+candidate. Hold the next release until all supported cohorts have a tested
+path across the bridge. Rollout comments cannot change the required profile,
+extend legacy acceptance or authorize an invalid signature.
 
 ---
 
 ## Interaction with D11 automatic rollback
 
-If the rollout bucket admits a user to a new version and the installed binary then fails to reach a self-healthy marker on two consecutive boots, D11 automatic rollback restores the previous-version backup. This is transparent to the release author — the client UI reports `UpdatePhase::RolledBack` and the rollback is captured in telemetry when enabled.
+With the default threshold, the startup probe requests rollback on the
+third launch after two unsuccessful starts while the pending update marker
+is valid. Recovery requires a usable backup and a successful restore.
+Under the migration design, the restored reader must enforce the persisted
+version, signing and revocation floors. If it cannot, keep it disabled and
+use independently authenticated recovery.
 
 See the internal updater hardening design record for the full auto-rollback spec.
 
@@ -137,11 +164,16 @@ Likely cause: your team's `installation_id`s happen to cluster in the low-bucket
 
 **Q: A user on PreRelease channel says they can't install an RC even though I set rollout:100.**
 
-Check that the RC artifact's `.sig` file is present (signature verification is required when updates are enabled — see spec §2). If `.sig` is missing, the download fails the integrity check after download regardless of rollout.
+Check that the RC artifact has the sidecar required by the installed reader.
+Today that is `.sig`. During migration, verify the envelope, channel, target,
+required signing keys and bridge version as well. Increasing the rollout
+percentage cannot repair missing or invalid signatures.
 
 **Q: I edited the rollout percentage but no new users are picking it up.**
 
-Clients poll every 24 hours by default. Clients that already checked this release within the last 24h will not re-check until their next cycle.
+Check when the client last polled and whether it has a pending offer. The
+default automatic interval is 24 hours. A manual check can fetch the new
+percentage sooner.
 
 ---
 

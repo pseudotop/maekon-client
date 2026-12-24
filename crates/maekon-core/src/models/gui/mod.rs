@@ -12,13 +12,18 @@
 mod acceptance;
 mod benchmark;
 mod execution_contract;
+pub mod live_comparison;
 mod permission_policy;
+pub mod price_cell;
+pub mod price_write_approval;
 mod readiness;
 mod session;
 
 pub use acceptance::*;
 pub use benchmark::*;
 pub use execution_contract::*;
+pub use live_comparison::*;
 pub use permission_policy::*;
+pub use price_write_approval::*;
 pub use readiness::*;
 pub use session::*;

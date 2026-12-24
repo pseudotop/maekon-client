@@ -1,6 +1,84 @@
 //! Audio capture and speech-to-text data types.
 
+#[path = "live_correction.rs"]
+pub mod live_correction;
+#[path = "live_ptt.rs"]
+pub mod live_ptt;
+
 use serde::{Deserialize, Serialize};
+
+use crate::models::purchase_quote_review::QuantityUnit;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveInputOrigin {
+    KeyboardText,
+    PushToTalkTranscript,
+    StopButton,
+    EscapeKey,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RelativeMonthHint {
+    PreviousMonth,
+    CurrentMonth,
+    NextMonth,
+    ExplicitMonth(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeicticTargetHint {
+    CurrentSelection,
+    AdjacentCell,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AmbiguityPromptKind {
+    NeedSingleCurrentSelection,
+    MultipleNeighborCells,
+    MissingNeighborCell,
+    UnclearTargetReference,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NonCommandKind {
+    QuotedOrReportedSpeech,
+    DeclarativeChitchat,
+    AffirmationWithoutButtonAuthority,
+    NoiseOrSilence,
+    TruncatedPartial,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SourceConflictReason {
+    PriceConflictWithReviewedSource {
+        spoken_krw: u64,
+        reviewed_krw: u64,
+    },
+    UnitConflictWithReviewedSource {
+        spoken_unit: QuantityUnit,
+        reviewed_unit: QuantityUnit,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ReviewedQuoteBaseline {
+    pub item_code: String,
+    pub unit_price_krw: u64,
+    pub unit: QuantityUnit,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveSelectionContext {
+    pub selected_targets: Vec<String>,
+    pub neighbor_targets: Vec<String>,
+    pub default_unique_target: Option<String>,
+}
 
 /// Raw 16kHz mono f32 PCM audio buffer.
 #[derive(Debug, Clone)]

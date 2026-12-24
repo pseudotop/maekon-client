@@ -1,5 +1,5 @@
 //! Audited recommendation reads bound to one authenticated document session.
-//! Native writes and execution-ticket consumption are connected separately.
+//! Confirmed choices and their single cell write are in `operation`.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -17,31 +17,32 @@ use maekon_core::ports::wbs_cell_target::WbsCellTargetPort;
 
 use super::{document_session_id, WbsDocumentSessionAccess, WbsDocumentSessions};
 
-const IO_TIMEOUT: Duration = Duration::from_secs(7);
+pub(super) const IO_TIMEOUT: Duration = Duration::from_secs(7);
 const LOCAL_MODEL_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Trusted composition binds both raw ports to the document registry's scope.
 /// Clones share the same session reservation and retained recommendation.
 #[derive(Clone)]
 pub struct WbsAutomationService {
-    runtime: Arc<RecommendationRuntime>,
+    pub(super) runtime: Arc<RecommendationRuntime>,
 }
 
-struct RecommendationRuntime {
-    documents: WbsDocumentSessions,
-    target: Arc<dyn WbsCellTargetPort>,
-    candidates: Arc<dyn WbsAssignmentCandidatesPort>,
+pub(super) struct RecommendationRuntime {
+    pub(super) documents: WbsDocumentSessions,
+    pub(super) target: Arc<dyn WbsCellTargetPort>,
+    pub(super) candidates: Arc<dyn WbsAssignmentCandidatesPort>,
 }
 
 pub(super) struct Recommendation {
-    target: WbsCellTargetSnapshot,
-    board: WbsAssignmentCandidates,
+    pub(super) target: WbsCellTargetSnapshot,
+    pub(super) board: WbsAssignmentCandidates,
 }
 
-struct RecommendationWork {
-    runtime: Arc<RecommendationRuntime>,
-    access: WbsDocumentSessionAccess,
-    generation: u64,
+/// Exclusive use of one session; dropping it is the only way to release it.
+pub(super) struct SessionWork {
+    pub(super) runtime: Arc<RecommendationRuntime>,
+    pub(super) access: WbsDocumentSessionAccess,
+    pub(super) generation: u64,
 }
 
 impl WbsAutomationService {
@@ -93,11 +94,7 @@ impl WbsAutomationService {
         let rt = &self.runtime.documents.runtime;
         let state = rt.state()?;
         let session = rt.authenticate(&state, auth)?;
-        let access = WbsDocumentSessionAccess {
-            view: session.view.clone(),
-            pin: session.pin.clone(),
-            cancelled: session.cancelled.clone(),
-        };
+        let access = session.access();
         access.revalidate()?;
         let recommendation = session
             .recommendation
@@ -111,19 +108,13 @@ impl RecommendationRuntime {
     fn reserve(
         self: &Arc<Self>,
         auth: &WbsSessionAuthorization,
-    ) -> Result<RecommendationWork, WbsAutomationError> {
+    ) -> Result<SessionWork, WbsAutomationError> {
         let rt = &self.documents.runtime;
         let mut state = rt.state()?;
         let session = rt.authenticate(&state, auth)?;
-        let access = WbsDocumentSessionAccess {
-            view: session.view.clone(),
-            pin: session.pin.clone(),
-            cancelled: session.cancelled.clone(),
-        };
+        let access = session.access();
         access.revalidate()?;
-        if session.busy {
-            return Err(WbsAutomationError::Busy);
-        }
+        session.ensure_idle()?;
         let generation = state
             .generation
             .checked_add(1)
@@ -136,14 +127,14 @@ impl RecommendationRuntime {
         session.generation = generation;
         session.recommendation = None;
         state.generation = generation;
-        Ok(RecommendationWork {
+        Ok(SessionWork {
             runtime: self.clone(),
             access,
             generation,
         })
     }
 
-    async fn audit(
+    pub(super) async fn audit(
         &self,
         access: &WbsDocumentSessionAccess,
         operation: &WbsIdentifier,
@@ -302,24 +293,32 @@ impl RecommendationRuntime {
 
 // A ready native future can finish without yielding, so timeout_at alone does
 // not reject an already expired or overrun read. Bound acceptance on both sides.
-pub(super) async fn native_read<T>(
+pub(super) async fn bounded_read<T, E>(
     until: Instant,
-    request: impl Future<Output = Result<T, WbsCellTargetError>>,
+    refusal: WbsAutomationError,
+    request: impl Future<Output = Result<T, E>>,
 ) -> Result<T, WbsAutomationError> {
     if Instant::now() >= until {
-        return Err(WbsAutomationError::StaleSelection);
+        return Err(refusal);
     }
     let result = tokio::time::timeout_at(until.into(), request)
         .await
-        .map_err(|_| WbsAutomationError::StaleSelection)?
-        .map_err(|_| WbsAutomationError::StaleSelection)?;
+        .map_err(|_| refusal)?
+        .map_err(|_| refusal)?;
     if Instant::now() >= until {
-        return Err(WbsAutomationError::StaleSelection);
+        return Err(refusal);
     }
     Ok(result)
 }
 
-impl RecommendationWork {
+pub(super) async fn native_read<T>(
+    until: Instant,
+    request: impl Future<Output = Result<T, WbsCellTargetError>>,
+) -> Result<T, WbsAutomationError> {
+    bounded_read(until, WbsAutomationError::StaleSelection, request).await
+}
+
+impl SessionWork {
     async fn compute(&self) -> Result<(Recommendation, WbsRecommendationView), WbsAutomationError> {
         let rt = &self.runtime;
         self.access.revalidate()?;
@@ -382,12 +381,11 @@ impl RecommendationWork {
             return Err(WbsAutomationError::StaleCandidate);
         }
         session.recommendation = Some(recommendation);
-        session.busy = false;
         Ok(view)
     }
 }
 
-impl Drop for RecommendationWork {
+impl Drop for SessionWork {
     fn drop(&mut self) {
         if let Ok(mut state) = self.runtime.documents.runtime.state() {
             if let Some(session) = state

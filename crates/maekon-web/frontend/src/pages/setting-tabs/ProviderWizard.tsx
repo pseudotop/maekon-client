@@ -40,11 +40,16 @@ const ANTIGRAVITY_ACP = 'provider_surface.google.antigravity_acp'
 const openAiDefaults =
   providerSurfaceById(DEFAULT_PROVIDER_SURFACE_CATALOG, OPENAI_DIRECT)?.default_models.llm_models ?? []
 
-function preferredOpenAiModel({ models, model_details }: ProviderModelsResponse): string | undefined {
+/** Discovered models that can chat, without the ones a provider marks unsupported (embeddings and the like). */
+function chatModels({ models, model_details }: ProviderModelsResponse): string[] {
   const unsupported = new Set(
     model_details?.filter((model) => model.llm_support === 'unsupported').map((model) => model.id),
   )
-  const available = models.filter((model) => !unsupported.has(model))
+  return models.filter((model) => !unsupported.has(model))
+}
+
+function preferredOpenAiModel(response: ProviderModelsResponse): string | undefined {
+  const available = chatModels(response)
   const generalSol = available.filter((model) => /^gpt-\d+(?:\.\d+){0,2}-sol$/.test(model))
   return (
     generalSol.sort((a, b) => b.localeCompare(a, 'en', { numeric: true }))[0] ??
@@ -53,6 +58,9 @@ function preferredOpenAiModel({ models, model_details }: ProviderModelsResponse)
 }
 
 type ModelProbe = { status: 'idle' | 'testing' | 'error' | 'unavailable' } | { status: 'success'; model: string }
+
+/** #14325: the models installed in the local Ollama, looked up when Ollama is chosen. */
+type LocalModels = { status: 'idle' | 'loading' | 'error' } | { status: 'success'; models: string[] }
 
 type AcpDiscoveryState =
   | { status: 'idle' | 'discovering' | 'error' | 'auth_required' }
@@ -245,20 +253,35 @@ function ProviderIcon({ icon, size = 28 }: { icon: string; size?: number }) {
 
 type ProviderSelectionForm = Pick<
   SettingsFormResult,
-  'handleAiProviderChange' | 'handleProviderSurfaceChange' | 'handleExternalApiChange'
+  'handleAiProviderChange' | 'handleProviderSurfaceChange' | 'handleExternalApiChange' | 'handleAcpSessionOptionChange'
 >
+
+/** #14325: the CLI options chosen next to a CLI provider; null leaves the CLI's own default. */
+export interface ProviderWizardCliOptions {
+  mode: string | null
+  thoughtLevel: string | null
+}
 
 /**
  * Maps a wizard choice onto the settings form. Settings and onboarding (#13734)
  * share this so a provider picked in either place is saved the same way.
  */
-export function applyProviderWizardSelection(form: ProviderSelectionForm, provider: ProviderDef, apiKey: string) {
+export function applyProviderWizardSelection(
+  form: ProviderSelectionForm,
+  provider: ProviderDef,
+  apiKey: string,
+  cliOptions?: ProviderWizardCliOptions,
+) {
   if (provider.tier === 'cli') {
     form.handleAiProviderChange('access_mode', 'ProviderSubscriptionCli')
     form.handleAiProviderChange('llm_provider', 'Remote')
     form.handleProviderSurfaceChange('llm_api', provider.surfaceId)
     if (provider.defaultModel) {
       form.handleExternalApiChange('llm_api', 'model', provider.defaultModel)
+    }
+    if (cliOptions) {
+      form.handleAcpSessionOptionChange('acp_mode', cliOptions.mode)
+      form.handleAcpSessionOptionChange('acp_thought_level', cliOptions.thoughtLevel)
     }
     return
   }
@@ -272,7 +295,7 @@ export function applyProviderWizardSelection(form: ProviderSelectionForm, provid
 }
 
 interface ProviderWizardProps {
-  onSelect: (provider: ProviderDef, apiKey: string) => void
+  onSelect: (provider: ProviderDef, apiKey: string, cliOptions?: ProviderWizardCliOptions) => void
   className?: string
 }
 
@@ -285,6 +308,8 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
   const [acpModel, setAcpModel] = useState('')
   const [acpMode, setAcpMode] = useState('')
   const [acpThoughtLevel, setAcpThoughtLevel] = useState('')
+  const [localModels, setLocalModels] = useState<LocalModels>({ status: 'idle' })
+  const [localModel, setLocalModel] = useState('')
   const generation = useRef(0)
   const [showAll, setShowAll] = useState(false)
 
@@ -304,6 +329,36 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
     setAcpModel('')
     setAcpMode('')
     setAcpThoughtLevel('')
+    setLocalModels({ status: 'idle' })
+  }
+
+  function choose(provider: ProviderDef) {
+    setSelected(provider)
+    if (provider.tier === 'local') {
+      setLocalModel(provider.defaultModel)
+      void findLocalModels(provider)
+    }
+  }
+
+  // #14325: list what Ollama has installed so the model is picked, not typed blind.
+  async function findLocalModels(provider: ProviderDef) {
+    const current = ++generation.current
+    setLocalModels({ status: 'loading' })
+    try {
+      const response = await discoverProviderModels({
+        provider_type: resolveProviderTypeForSurface(DEFAULT_PROVIDER_SURFACE_CATALOG, provider.surfaceId),
+        surface_id: provider.surfaceId,
+        endpoint: null,
+        api_key: '',
+      })
+      if (generation.current !== current) return
+      const models = chatModels(response)
+      setLocalModels({ status: 'success', models })
+      setLocalModel((chosen) => (models.includes(chosen) ? chosen : (models[0] ?? chosen)))
+    } catch {
+      if (generation.current !== current) return
+      setLocalModels({ status: 'error' })
+    }
   }
 
   async function discoverAcpOptions(provider: ProviderDef) {
@@ -352,14 +407,24 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
       !selected ||
       probe.status === 'testing' ||
       probe.status === 'unavailable' ||
-      acpState.status === 'discovering'
+      acpState.status === 'discovering' ||
+      localModels.status === 'loading'
     ) {
       return
     }
     if (selected.tier === 'cli') {
-      onSelect({ ...selected, defaultModel: acpModel || selected.defaultModel }, '')
+      // #14325: save the mode and thinking level only when the CLI offered them.
+      const cliOptions =
+        acpState.status === 'success' ? { mode: acpMode || null, thoughtLevel: acpThoughtLevel || null } : undefined
+      onSelect({ ...selected, defaultModel: acpModel || selected.defaultModel }, '', cliOptions)
       setSelected(null)
       setApiKey('')
+      resetProbe()
+      return
+    }
+    if (selected.tier === 'local') {
+      onSelect({ ...selected, defaultModel: localModel.trim() || selected.defaultModel }, '')
+      setSelected(null)
       resetProbe()
       return
     }
@@ -561,6 +626,7 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
                         </option>
                       ))}
                     </Select>
+                    <p className={cn('mt-1 text-xs', colors.text.secondary)}>{t('settings.ai.acpModeKeepsAsking')}</p>
                   </div>
                 )}
 
@@ -591,7 +657,68 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
           </div>
         )}
 
-        {selected.tier !== 'cli' && (
+        {selected.tier === 'local' && (
+          <div className="mb-4">
+            <label htmlFor="wizard-model" className={cn('mb-1.5 block text-sm', colors.text.secondary)}>
+              {t('settings.ai.defaultModel', 'Default Model')}
+            </label>
+            {localModels.status === 'success' && localModels.models.length > 0 ? (
+              <Select
+                id="wizard-model"
+                data-testid="provider-wizard-local-model"
+                value={localModel}
+                onChange={(e) => setLocalModel(e.target.value)}
+              >
+                {localModels.models.map((model) => (
+                  <option key={model} value={model}>
+                    {model}
+                  </option>
+                ))}
+              </Select>
+            ) : (
+              <Input
+                id="wizard-model"
+                data-testid="provider-wizard-local-model"
+                type="text"
+                value={localModel}
+                placeholder={selected.defaultModel}
+                onChange={(e) => setLocalModel(e.target.value)}
+                className={cn('w-full', typography.family.mono)}
+              />
+            )}
+            <div className="mt-1.5 flex flex-wrap items-center gap-2">
+              {localModels.status === 'loading' && (
+                <p className={cn('text-xs', colors.text.secondary)} data-testid="provider-wizard-local-status">
+                  {t('settings.ai.ollamaFindingModels')}
+                </p>
+              )}
+              {localModels.status === 'success' && localModels.models.length === 0 && (
+                <p className={cn('text-xs', colors.text.secondary)} data-testid="provider-wizard-local-status">
+                  {t('settings.ai.ollamaNoModels', { model: localModel.trim() || selected.defaultModel })}
+                </p>
+              )}
+              {localModels.status === 'error' && (
+                <p className={cn('text-xs', colors.semantic.error)} data-testid="provider-wizard-local-status">
+                  {t('settings.ai.ollamaUnreachable')}
+                </p>
+              )}
+              {(localModels.status === 'error' ||
+                (localModels.status === 'success' && localModels.models.length === 0)) && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  data-testid="provider-wizard-local-retry"
+                  onClick={() => void findLocalModels(selected)}
+                >
+                  {t('settings.ai.ollamaFindAgain')}
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {selected.tier !== 'cli' && selected.tier !== 'local' && (
           <div className="mb-4">
             <label htmlFor="wizard-model" className={cn('mb-1.5 block text-sm', colors.text.secondary)}>
               {t('settings.ai.defaultModel', 'Default Model')}
@@ -643,7 +770,8 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
               (needsApiKey && !apiKey.trim()) ||
               probe.status === 'testing' ||
               probe.status === 'unavailable' ||
-              acpState.status === 'discovering'
+              acpState.status === 'discovering' ||
+              localModels.status === 'loading'
             }
             className="text-sm"
             data-testid="provider-wizard-save"
@@ -668,7 +796,7 @@ export default function ProviderWizard({ onSelect, className }: ProviderWizardPr
           <button
             key={provider.id}
             type="button"
-            onClick={() => !provider.comingSoon && setSelected(provider)}
+            onClick={() => !provider.comingSoon && choose(provider)}
             disabled={provider.comingSoon}
             data-testid={`provider-wizard-option-${provider.id}`}
             className={cn(

@@ -30,6 +30,12 @@ beforeEach(() => {
   discoverAcp.mockReset()
 })
 
+/** #14325: the Ollama model field once the installed list has arrived. */
+async function installedPicker() {
+  await waitFor(() => expect(screen.getByTestId('provider-wizard-local-model').tagName).toBe('SELECT'))
+  return screen.getByTestId('provider-wizard-local-model') as HTMLSelectElement
+}
+
 describe('ProviderWizard', () => {
   it('uses bundled provider icon URLs that are compatible with the desktop CSP', () => {
     const { container } = renderWithProviders(<ProviderWizard onSelect={vi.fn()} />)
@@ -187,9 +193,12 @@ describe('ProviderWizard', () => {
     expect((screen.getByTestId('provider-wizard-acp-thought-level') as HTMLSelectElement).value).toBe('medium')
 
     fireEvent.change(modelSelect, { target: { value: 'gemini-3.1-pro-high' } })
+    fireEvent.change(screen.getByTestId('provider-wizard-acp-mode'), { target: { value: 'plan' } })
+    fireEvent.change(screen.getByTestId('provider-wizard-acp-thought-level'), { target: { value: 'high' } })
     fireEvent.click(screen.getByTestId('provider-wizard-save'))
 
     expect(discoverAcp).toHaveBeenCalledExactlyOnceWith({ surface_id: 'provider_surface.google.antigravity_acp' })
+    // #14325: the chosen mode and thinking level are saved with the CLI, not dropped.
     expect(onSelect).toHaveBeenCalledWith(
       expect.objectContaining({
         id: 'antigravity',
@@ -198,7 +207,80 @@ describe('ProviderWizard', () => {
         defaultModel: 'gemini-3.1-pro-high',
       }),
       '',
+      { mode: 'plan', thoughtLevel: 'high' },
     )
+  })
+
+  it('leaves saved CLI options alone when the CLI was never asked for them (#14325)', () => {
+    const onSelect = vi.fn()
+    renderWithProviders(<ProviderWizard onSelect={onSelect} />)
+    fireEvent.click(screen.getByTestId('provider-wizard-option-antigravity'))
+    fireEvent.click(screen.getByTestId('provider-wizard-save'))
+
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: 'antigravity' }), '', undefined)
+  })
+
+  it('lists the chat models Ollama has installed and saves the one picked (#14325)', async () => {
+    discover.mockResolvedValueOnce({
+      models: ['llama3.2:3b', 'nomic-embed-text:latest', 'qwen3:8b'],
+      model_details: [{ id: 'nomic-embed-text:latest', llm_support: 'unsupported' }],
+    })
+    const onSelect = vi.fn()
+    renderWithProviders(<ProviderWizard onSelect={onSelect} />)
+    fireEvent.click(screen.getByTestId('provider-wizard-option-ollama'))
+
+    expect(screen.getByTestId('provider-wizard-save')).toBeDisabled()
+    const picker = await installedPicker()
+    expect(discover).toHaveBeenCalledExactlyOnceWith({
+      provider_type: 'Ollama',
+      surface_id: 'provider_surface.ollama.local_http',
+      endpoint: null,
+      api_key: '',
+    })
+    expect(Array.from(picker.options, (option) => option.value)).toEqual(['llama3.2:3b', 'qwen3:8b'])
+    // The bundled default stays chosen while it is installed.
+    expect(picker.value).toBe('qwen3:8b')
+    fireEvent.change(picker, { target: { value: 'llama3.2:3b' } })
+    fireEvent.click(screen.getByTestId('provider-wizard-save'))
+
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ id: 'ollama', defaultModel: 'llama3.2:3b' }),
+      '',
+    )
+  })
+
+  it('picks the first installed Ollama model when the bundled default is missing (#14325)', async () => {
+    discover.mockResolvedValueOnce({ models: ['gemma3:4b', 'llama3.2:3b'] })
+    renderWithProviders(<ProviderWizard onSelect={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('provider-wizard-option-ollama'))
+
+    expect((await installedPicker()).value).toBe('gemma3:4b')
+  })
+
+  it('lets the Ollama model be typed when Ollama is unreachable, and looks again on request (#14325)', async () => {
+    discover.mockRejectedValueOnce(new Error('connection refused'))
+    const onSelect = vi.fn()
+    renderWithProviders(<ProviderWizard onSelect={onSelect} />)
+    fireEvent.click(screen.getByTestId('provider-wizard-option-ollama'))
+
+    expect(await screen.findByTestId('provider-wizard-local-retry')).toBeInTheDocument()
+    expect(screen.getByTestId('provider-wizard-local-status')).toBeInTheDocument()
+    const typed = screen.getByTestId('provider-wizard-local-model')
+    expect(typed.tagName).toBe('INPUT')
+    expect(typed).not.toHaveAttribute('readonly')
+    fireEvent.change(typed, { target: { value: '  mistral:7b  ' } })
+    fireEvent.click(screen.getByTestId('provider-wizard-save'))
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ defaultModel: 'mistral:7b' }), '')
+
+    discover.mockResolvedValueOnce({ models: [] })
+    fireEvent.click(screen.getByTestId('provider-wizard-option-ollama'))
+    // No models yet: the hint names the model to pull.
+    await waitFor(() => expect(screen.getByTestId('provider-wizard-local-status')).toHaveTextContent('qwen3:8b'))
+    discover.mockResolvedValueOnce({ models: ['qwen3:8b'] })
+    fireEvent.click(screen.getByTestId('provider-wizard-local-retry'))
+    expect((await installedPicker()).value).toBe('qwen3:8b')
+    expect(screen.queryByTestId('provider-wizard-local-retry')).toBeNull()
+    expect(discover).toHaveBeenCalledTimes(3)
   })
 
   it('surfaces auth-required guidance when ACP discovery returns 401', async () => {
@@ -218,6 +300,7 @@ describe('applyProviderWizardSelection (#13734)', () => {
       handleAiProviderChange: vi.fn(),
       handleProviderSurfaceChange: vi.fn(),
       handleExternalApiChange: vi.fn(),
+      handleAcpSessionOptionChange: vi.fn(),
     }
   }
 
@@ -285,5 +368,21 @@ describe('applyProviderWizardSelection (#13734)', () => {
       ['llm_api', 'provider_surface.google.antigravity_acp'],
     ])
     expect(target.handleExternalApiChange.mock.calls).toEqual([['llm_api', 'model', 'gemini-3.1-pro-high']])
+    expect(target.handleAcpSessionOptionChange).not.toHaveBeenCalled()
+  })
+
+  it('saves the CLI mode and thinking level it was handed, clearing what the CLI did not offer (#14325)', () => {
+    const target = form()
+    const cli = provider({ tier: 'cli', surfaceId: 'provider_surface.google.antigravity_acp' })
+
+    applyProviderWizardSelection(target, cli, '', { mode: 'plan', thoughtLevel: null })
+
+    expect(target.handleAcpSessionOptionChange.mock.calls).toEqual([
+      ['acp_mode', 'plan'],
+      ['acp_thought_level', null],
+    ])
+    const hosted = form()
+    applyProviderWizardSelection(hosted, provider(), 'ex-key', { mode: 'plan', thoughtLevel: 'high' })
+    expect(hosted.handleAcpSessionOptionChange).not.toHaveBeenCalled()
   })
 })

@@ -57,7 +57,10 @@ version = "0.0.0"
 edition = "2021"
 
 [build-dependencies]
+# tonic-prost-build only asks for tonic-build ^0.14.6, and 0.14.11 adds
+# #[allow(clippy::double_must_use)] to every client, so pin both.
 tonic-prost-build = "=0.14.6"
+tonic-build = "=0.14.6"
 CARGO
 
 mkdir -p "$TEMP_DIR/src"

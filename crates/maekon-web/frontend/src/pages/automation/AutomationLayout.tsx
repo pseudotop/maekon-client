@@ -7,6 +7,7 @@ import {
   fetchAutomationStats,
   fetchAutomationStatus,
 } from '../../api/client'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { ListSkeleton, Skeleton, StatCardsSkeleton } from '../../components/ui'
 import { Badge } from '../../components/ui/Badge'
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/Card'
@@ -117,6 +118,8 @@ export default function AutomationLayout() {
   return (
     <div className="min-h-full space-y-6 p-6">
       <h1 className={cn(typography.h1, colors.text.pageTitle)}>{t('automation.title')}</h1>
+
+      <ResponsiveSubTabs routePath="/automation" />
 
       {/* #5705: Intent hint bar — visible above status cards on all 3 tabs */}
       <IntentHintBar status={status} />

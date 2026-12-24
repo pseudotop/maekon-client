@@ -18,6 +18,7 @@ This document defines the versioned HTTP contract for the GUI V2 interaction API
 3. Breaking field changes require a new schema version string.
 4. Non-stream endpoints require the `x-gui-session-token` header except session creation.
 5. Browser SSE clients MUST use the path-scoped `maekon_gui_session_token` cookie for `/events`; capability tokens MUST NOT be placed in URLs.
+6. `prepare_execution` accepts only `automation.gui.ticket.v1` tickets and rejects domain-specialized tickets (such as `automation.gui.price_write_ticket.v1`, see [`price-write-approval.md`](./price-write-approval.md)) with `422 Unprocessable` (`TicketInvalid`), and vice versa.
 
 ## Endpoints
 

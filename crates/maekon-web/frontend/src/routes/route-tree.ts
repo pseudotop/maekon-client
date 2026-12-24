@@ -96,7 +96,7 @@ const LoginPage = lazy(() => import('../pages/auth/LoginPage'))
 const ContextHomePage = lazy(() => import('../pages/home/ContextHomePage'))
 const AssignmentEmailDraftPage = lazy(() => import('../pages/assignment-email-draft/AssignmentEmailDraftPage'))
 const WbsXlsxDraftPage = lazy(() => import('../pages/wbs-xlsx-draft/WbsXlsxDraftPage'))
-const PurchaseQuoteReviewPage = lazy(() => import('../pages/purchase-quote-review/PurchaseQuoteReviewPage'))
+const PurchaseQuoteReviewPage = lazy(() => import('../pages/purchase-quote-review/GuidedQuoteReviewPage'))
 
 // --- Lazy imports: Settings sub-routes ---
 const GeneralTab = lazy(() => import('../pages/setting-tabs/GeneralTab'))

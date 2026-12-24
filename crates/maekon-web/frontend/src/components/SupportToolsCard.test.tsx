@@ -4,11 +4,7 @@ import * as React from 'react'
 import { I18nextProvider } from 'react-i18next'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '../__tests__/helpers/render-helpers'
-import en from '../i18n/locales/en.json'
-import es from '../i18n/locales/es.json'
-import ja from '../i18n/locales/ja.json'
-import ko from '../i18n/locales/ko.json'
-import zhCN from '../i18n/locales/zh-CN.json'
+import { resources, type SupportedLanguageCode } from '../i18n'
 
 const policyPrimary: Record<string, string> = {
   en: 'Policy denied',
@@ -17,13 +13,7 @@ const policyPrimary: Record<string, string> = {
   'zh-CN': '被策略拒绝',
   es: 'Denegado por la política',
 }
-const resources = {
-  en: { translation: en },
-  ko: { translation: ko },
-  ja: { translation: ja },
-  'zh-CN': { translation: zhCN },
-  es: { translation: es },
-}
+
 async function testLocale(language = 'en') {
   const locale = createInstance()
   await locale.init({ lng: language, fallbackLng: 'en', resources, interpolation: { escapeValue: false } })
@@ -53,6 +43,8 @@ vi.mock('../api/client', () => ({
     recent_policy_events: [],
   }),
 }))
+
+const policyCalls = () => invoke.mock.calls.filter(([command]) => command === 'get_feature_capabilities')
 
 describe('SupportToolsCard privacy', () => {
   it('opens the canonical Alpha feedback and privacy route', () => {
@@ -115,6 +107,40 @@ describe('SupportToolsCard native log opt-in and error display', () => {
     vi.restoreAllMocks()
   })
   it.each(
+    Object.keys(resources) as SupportedLanguageCode[],
+  )('shows a passive host policy notice in settings and diagnostics for %s', async (language) => {
+    invoke.mockReset().mockResolvedValue({
+      managed_ai_blocked: ['ocr', 'llm', 'stt', 'embedding', 'https://private.test'],
+    })
+    await renderNativeSupport(language, true, false)
+    const expected = resources[language].managedAi
+    await waitFor(() => expect(screen.getAllByTestId('managed-ai-host-policy')).toHaveLength(2))
+    expect(policyCalls().length).toBeGreaterThan(0)
+    for (const [, args] of policyCalls()) expect(args).toEqual({ managedAiOnly: true })
+    for (const notice of screen.getAllByTestId('managed-ai-host-policy')) {
+      expect(notice).toHaveTextContent(expected.blocked)
+      for (const category of ['ocr', 'llm', 'stt', 'embedding'] as const) {
+        expect(notice).toHaveTextContent(expected[category])
+      }
+      expect(notice).not.toHaveTextContent('private.test')
+    }
+    expect(within(screen.getByRole('dialog')).getByTestId('managed-ai-host-policy')).toHaveTextContent(expected.blocked)
+  })
+
+  it.each([
+    undefined,
+    {},
+    { managed_ai_blocked: [] },
+    { managed_ai_blocked: ['private.test'] },
+  ])('hides absent or unknown host diagnostics %j', async (snapshot) => {
+    invoke.mockReset().mockResolvedValue(snapshot)
+    await renderNativeSupport('en', true, false)
+    expect(policyCalls().length).toBeGreaterThan(0)
+    for (const [, args] of policyCalls()) expect(args).toEqual({ managedAiOnly: true })
+    expect(screen.queryByTestId('managed-ai-host-policy')).not.toBeInTheDocument()
+  })
+
+  it.each(
     Object.keys(resources).flatMap((language) => ['future.logs', 'policy.denied'].map((code) => ({ language, code }))),
   )('requires opt-in before native logs and preserves partial diagnostics in %s', async ({ language, code }) => {
     invoke
@@ -152,6 +178,7 @@ describe('SupportToolsCard native log opt-in and error display', () => {
   it('keeps browser log calls at zero even with opt-in enabled', async () => {
     invoke.mockReset()
     await renderNativeSupport('en', false, true)
+    expect(policyCalls()).toHaveLength(0)
     expect(screen.getByRole('switch')).toHaveAttribute('aria-checked', 'true')
     expect(logCalls()).toHaveLength(0)
     expect(screen.getByText('support.diagnostics.v1')).toBeInTheDocument()

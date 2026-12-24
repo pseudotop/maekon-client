@@ -21,6 +21,7 @@
     clippy::redundant_pub_crate
 )]
 
+pub mod agent_fleet;
 pub mod ai_providers;
 pub mod annotations;
 pub mod assignment_board;

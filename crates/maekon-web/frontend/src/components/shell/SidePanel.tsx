@@ -208,7 +208,7 @@ export default function SidePanel({
   const collapseLabel = t('shell.collapseSidebar', 'Collapse side panel')
 
   return (
-    <div className="relative flex" style={{ width }}>
+    <div data-shell-left-rail="side-panel" className="relative flex" style={{ width }}>
       <div className={cn('flex flex-1 flex-col overflow-hidden', layout.sidePanel.bg, layout.sidePanel.border)}>
         <div
           className={cn('flex flex-shrink-0 items-center justify-between gap-2 px-4 py-2', layout.sidePanel.headerBg)}

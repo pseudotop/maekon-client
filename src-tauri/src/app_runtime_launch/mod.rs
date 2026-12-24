@@ -34,7 +34,9 @@ use self::suggestion_wiring::build_suggestion_wiring;
 use self::web_server_wiring::{build_web_automation_wiring, ensure_web_server_ready};
 use crate::agent_runtime::AgentRuntimeBundle;
 use crate::agent_runtime_support::TauriNotifier;
+use crate::app_runtime_launch_health_probe::execute_startup_probe;
 use crate::bootstrap_runtime::BootstrapRuntimeBundle;
+use crate::feature_capabilities::ai_http_host;
 use crate::launch_resources::LaunchCoreResourcesBuilder;
 use crate::magic_overlay::MagicOverlayHandle;
 use crate::runtime_bridges::RuntimeBridgeSpawner;
@@ -101,15 +103,12 @@ impl AppRuntimeLaunchBuilder {
             self.app_handle.clone(),
         )
         .build()?;
+        let sqlite_storage = core_resources.storage_runtime.sqlite_storage.clone();
+        config_manager.install_managed_ai_egress(sqlite_storage.clone(), ai_http_host)?;
         let update_control = core_resources.update_runtime.update_control.clone();
         let update_action_tx = core_resources.update_runtime.update_action_tx.clone();
 
-        let health_probe = crate::app_runtime_launch_health_probe::execute_startup_probe(
-            &handle,
-            update_control.clone(),
-        );
-
-        let sqlite_storage = core_resources.storage_runtime.sqlite_storage.clone();
+        let health_probe = execute_startup_probe(&handle, update_control.clone());
         let event_tx = core_resources.background_runtime.event_tx();
         let shutdown_tx = core_resources.background_runtime.shutdown_tx();
 
@@ -128,6 +127,7 @@ impl AppRuntimeLaunchBuilder {
             &handle,
             &data_dir_path,
             &config,
+            config_manager.clone(),
             core_resources.storage_runtime.encryption_key.clone(),
             cua_safe_mode,
         )?;

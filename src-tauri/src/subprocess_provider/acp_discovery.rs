@@ -95,6 +95,7 @@ impl SubprocessAcpDiscoveryAdapter {
 
         #[cfg(feature = "analysis")]
         {
+            maekon_core::config_manager::AiEgress::ModelCatalog.check_unverifiable()?;
             let executable_path = resolve_detected_acp_binary(surface_id, &detect())?;
 
             let allowed_roots = trust::default_allowed_roots_for_tool(&transport.tool_id);

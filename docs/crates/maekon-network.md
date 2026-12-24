@@ -19,6 +19,8 @@ maekon-network/src/
 ├── lib.rs                  # Crate root
 ├── auth.rs                 # TokenManager - JWT authentication
 ├── http_client.rs          # HttpApiClient - REST API
+├── user_context.rs         # addresses and JSON of the server's /api/v1/user-context routes
+├── server_session.rs       # ServerSession, SessionStream - the session on the server
 ├── sse_client.rs           # SseStreamClient - SSE reception
 ├── compression.rs          # AdaptiveCompressor
 ├── batch_uploader.rs       # BatchUploader - batch transmission
@@ -115,9 +117,31 @@ pub struct HttpApiClient {
 **Endpoints**:
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/user_context/contexts` | Upload context |
-| POST | `/user_context/frames` | Batch upload frames |
-| POST | `/suggestions/{id}/feedback` | Suggestion feedback |
+| POST | `/api/v1/user-context/sessions/` | Open a session |
+| POST | `/api/v1/user-context/sessions/{id}/heartbeat` | Keep the session open |
+| DELETE | `/api/v1/user-context/sessions/{id}` | End the session |
+| POST | `/api/v1/user-context/batches/` | Upload events |
+| POST | `/api/v1/user-context/suggestions/feedback` | Suggestion feedback |
+
+`tests/fixtures/user_context_requests.json` holds one request per route, and one for the
+stream. The tests of this crate compare what the app sends with that file; the server's
+tests send the same requests to the real routes.
+
+An upload counts as done only when the server says it stored events. The server answers
+200 even when it stored nothing.
+
+### ServerSession, SessionStream (server_session.rs)
+
+The app names each of its runs. The server knows only the sessions it opened itself, and
+closes one after an hour without a heartbeat. It answers 404 to a heartbeat or a stream
+for any other session, and events sent under the name of a run belong to no session there.
+`ServerSession` (`ApiClient` port) and `SessionStream` (`SseClient` port) stand between
+the two, so the rest of the app keeps using the name of the run.
+
+- The first upload or heartbeat opens the session. Both run only after the user agreed to
+  send data. The stream does not check that, so it waits for a session and never opens one.
+- After a 404 for a heartbeat or the stream, or when someone else signs in, the next upload
+  or heartbeat opens a new session and the stream follows it.
 
 ### SseStreamClient (sse_client.rs)
 

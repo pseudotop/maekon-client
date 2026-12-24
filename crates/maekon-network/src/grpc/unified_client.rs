@@ -564,7 +564,7 @@ mod tests {
         let mut server = mockito::Server::new_async().await;
         let (client, login_mock) = authed_unified_client(&mut server).await;
         let heartbeat_mock = server
-            .mock("POST", "/user_context/sessions/sess_rest/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_rest/heartbeat")
             .with_status(200)
             .create_async()
             .await;

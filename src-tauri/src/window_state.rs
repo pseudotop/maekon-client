@@ -3,10 +3,68 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Sender};
 use std::sync::OnceLock;
-use tauri::{Monitor, PhysicalPosition, PhysicalSize, Runtime, WebviewWindow, Window};
+use tauri::{
+    CloseRequestApi, Emitter, Manager, Monitor, PhysicalPosition, PhysicalSize, Runtime,
+    WebviewWindow, Window,
+};
 use tracing::{debug, warn};
 
 const MAIN_WINDOW_LABEL: &str = "main";
+pub(crate) const MAIN_HIDDEN_TO_TRAY_EVENT: &str = "shell:main-hidden-to-tray";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MainWindowCloseAction {
+    /// Hide the main Studio window to the background tray or surviving Halo Pill.
+    HideToTray,
+    /// Minimize instead of hiding when neither a system tray nor a surviving Halo Pill
+    /// window exists (e.g., Linux Wayland), preventing an unreachable background daemon.
+    MinimizeToTaskbar,
+    /// Auxiliary non-main windows follow normal OS close lifecycle.
+    AllowClose,
+}
+
+pub(crate) fn resolve_main_window_close_action(
+    window_label: &str,
+    has_system_tray: bool,
+    tracking_panel_open: bool,
+) -> MainWindowCloseAction {
+    if window_label != MAIN_WINDOW_LABEL {
+        return MainWindowCloseAction::AllowClose;
+    }
+    if has_system_tray || tracking_panel_open {
+        MainWindowCloseAction::HideToTray
+    } else {
+        MainWindowCloseAction::MinimizeToTaskbar
+    }
+}
+
+// `resolve_main_window_close_action` is mutation-tested independently. This
+// dispatcher only applies Tauri Window/CloseRequestApi and cross-window emit
+// side effects that require a live OS windowing loop.
+#[mutants::skip]
+pub(crate) fn handle_window_close_requested(window: &Window, api: &CloseRequestApi) {
+    let has_system_tray = !cfg!(target_os = "linux");
+    let tracking_panel_open = window
+        .app_handle()
+        .get_webview_window("tracking-panel")
+        .is_some();
+    match resolve_main_window_close_action(window.label(), has_system_tray, tracking_panel_open) {
+        MainWindowCloseAction::HideToTray => {
+            persist_main_window_state(window);
+            window.hide().unwrap_or_default();
+            api.prevent_close();
+            if let Err(error) = window.app_handle().emit(MAIN_HIDDEN_TO_TRAY_EVENT, ()) {
+                warn!(%error, "failed to emit main hidden-to-tray event");
+            }
+        }
+        MainWindowCloseAction::MinimizeToTaskbar => {
+            persist_main_window_state(window);
+            window.minimize().unwrap_or_default();
+            api.prevent_close();
+        }
+        MainWindowCloseAction::AllowClose => {}
+    }
+}
 const WINDOW_STATE_FILE: &str = "window-state-main.json";
 const MIN_RESTORABLE_WIDTH: u32 = 400;
 const MIN_RESTORABLE_HEIGHT: u32 = 300;
@@ -76,6 +134,15 @@ impl MainWindowState {
     fn is_restorable(self) -> bool {
         self.width >= MIN_RESTORABLE_WIDTH && self.height >= MIN_RESTORABLE_HEIGHT
     }
+}
+
+/// Whether `window` is the main window and the user has it on screen. Closing it only hides
+/// it, so its page keeps running and asking for data.
+#[mutants::skip]
+pub(crate) fn main_window_on_screen(window: &WebviewWindow) -> bool {
+    window.label() == MAIN_WINDOW_LABEL
+        && window.is_visible().unwrap_or(true)
+        && !window.is_minimized().unwrap_or(false)
 }
 
 pub(crate) fn persist_main_window_state(window: &Window) {
@@ -632,5 +699,43 @@ mod tests {
             .expect("native foreground call");
 
         assert!(restore < foreground);
+    }
+
+    #[test]
+    fn resolve_main_window_close_action_prevents_headless_trap_without_tray_or_halo() {
+        use super::{resolve_main_window_close_action, MainWindowCloseAction};
+
+        assert_eq!(
+            resolve_main_window_close_action("main", true, false),
+            MainWindowCloseAction::HideToTray
+        );
+        assert_eq!(
+            resolve_main_window_close_action("main", false, true),
+            MainWindowCloseAction::HideToTray
+        );
+        assert_eq!(
+            resolve_main_window_close_action("main", false, false),
+            MainWindowCloseAction::MinimizeToTaskbar
+        );
+        assert_eq!(
+            resolve_main_window_close_action("tracking-panel", true, true),
+            MainWindowCloseAction::AllowClose
+        );
+    }
+
+    #[test]
+    fn tauri_conf_main_window_min_width_allows_half_screen_snap_below_720px() {
+        use super::MIN_RESTORABLE_WIDTH;
+
+        let raw = include_str!("../tauri.conf.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(raw).expect("tauri.conf.json must be valid JSON");
+        let min_width = parsed["app"]["windows"][0]["minWidth"]
+            .as_u64()
+            .expect("main window minWidth must be configured");
+        assert!(
+            (MIN_RESTORABLE_WIDTH as u64..720).contains(&min_width),
+            "main window minWidth ({min_width}) must be < 720px for half-screen snap and >= {MIN_RESTORABLE_WIDTH}px restorable minimum"
+        );
     }
 }

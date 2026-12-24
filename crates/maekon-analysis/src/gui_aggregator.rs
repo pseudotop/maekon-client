@@ -8,6 +8,8 @@
 //! Semantic action detection identifies high-level user intents (save, test run,
 //! search, build, undo/redo, copy/paste) from interaction patterns.
 
+pub mod region_refresh;
+
 use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};

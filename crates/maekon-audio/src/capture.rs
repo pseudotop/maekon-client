@@ -436,6 +436,18 @@ impl AudioCapture {
         self.mode.load(Ordering::SeqCst) == MODE_PTT
     }
 
+    /// Immediately close an active PTT stream and wipe buffered raw PCM without
+    /// resampling or returning audio (#14446).
+    pub fn cancel_capture(&self) -> Result<(), CoreError> {
+        let _lifecycle = self.lifecycle.lock();
+        self.mode.store(MODE_IDLE, Ordering::SeqCst);
+        if let Some(stream) = self.stream.lock().take() {
+            drop(stream);
+        }
+        wipe_samples(&mut self.buffer.lock());
+        Ok(())
+    }
+
     /// Start VAD listening mode. `on_speech_signal` is called (on audio thread)
     /// when speech ends — keep it lightweight (e.g., channel send).
     ///
@@ -723,6 +735,10 @@ impl maekon_core::ports::audio_capture::AudioCapturePort for AudioCapture {
 
     fn stop(&self) -> Result<AudioBuffer, CoreError> {
         AudioCapture::stop(self)
+    }
+
+    fn cancel_capture(&self) -> Result<(), CoreError> {
+        AudioCapture::cancel_capture(self)
     }
 
     fn is_capturing(&self) -> bool {
@@ -1242,5 +1258,30 @@ mod tests {
             chunk.is_empty(),
             "the per-chunk resampled copy must be zeroized after draining (#7098)"
         );
+    }
+
+    #[test]
+    fn cancel_capture_resets_ptt_mode_and_wipes_buffer_backing_allocation() {
+        use maekon_core::ports::audio_capture::AudioCapturePort;
+        const N: usize = 256;
+        let capture = AudioCapture::new(15);
+        capture.mode.store(MODE_PTT, Ordering::SeqCst);
+        let ptr = {
+            let mut buf = capture.buffer.lock();
+            buf.reserve_exact(N);
+            for i in 0..N {
+                buf.push(i as f32 + 1.0);
+            }
+            buf.as_ptr()
+        };
+        assert!(capture.is_capturing());
+        AudioCapturePort::cancel_capture(&capture).expect("cancel_capture must succeed");
+        assert!(!capture.is_capturing());
+        let buf = capture.buffer.lock();
+        assert!(buf.is_empty());
+        assert_eq!(buf.as_ptr(), ptr);
+        // SAFETY: same allocation of N initialized f32 values overwritten by zeroize.
+        let backing = unsafe { std::slice::from_raw_parts(ptr, N) };
+        assert!(backing.iter().all(|&s| s == 0.0));
     }
 }

@@ -1,13 +1,13 @@
-import { Loader2, Lock, RefreshCw } from 'lucide-react'
+import { ChevronDown, ChevronUp, Loader2, Lock, RefreshCw, RotateCcw } from 'lucide-react'
 import type { CSSProperties } from 'react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AiReadinessNotice } from '../../components/AiReadinessNotice'
 import { useAiReadinessSnapshot } from '../../hooks/useAiReadinessSnapshot'
 import { useErrorDisplay } from '../../i18n/errorDisplay'
-import { iconSize, motion, typography } from '../../styles/tokens'
+import { iconSize, interaction, machined, motion, radius, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
-import { navigateMainWindow } from '../mainWindowNavigation'
+import { handoffToMainWindow, navigateMainWindow } from '../mainWindowNavigation'
 import { buildSuggestionReplayEvent, recordSuggestionReplayEvent } from '../suggestionReplay'
 import type { SuggestionGuiAnchorPayload, SuggestionSurfacePlacement, SuggestionViewDto } from '../types'
 import { SuggestionHistory } from './SuggestionHistory'
@@ -25,6 +25,13 @@ interface SuggestionsPanelProps {
   anchor?: SuggestionGuiAnchorPayload | null
 }
 
+interface UndoReceiptState {
+  suggestionId: string
+  action: 'accept' | 'defer'
+  remainingSec: number
+}
+
+const UNDO_WINDOW_SECONDS = 5
 const SURFACE_MARGIN = 12
 const PANEL_WIDTH = 320
 const PANEL_MIN_HEIGHT = 260
@@ -119,11 +126,44 @@ export function SuggestionsPanel({
   const recordedProposalKeyRef = useRef<string | null>(null)
   const [activeTab, setActiveTab] = useState<'active' | 'history' | 'stats'>('active')
   const [latestLocalAnalysis, setLatestLocalAnalysis] = useState<LocalAnalysisStatus | null>(null)
+  const [peekCollapsed, setPeekCollapsed] = useState(false)
+  const [undoReceipt, setUndoReceipt] = useState<UndoReceiptState | null>(null)
+
+  useEffect(() => {
+    if (!undoReceipt) return
+    const timer = window.setInterval(() => {
+      setUndoReceipt((prev) => {
+        if (!prev) return null
+        if (prev.remainingSec <= 1) return null
+        return { ...prev, remainingSec: prev.remainingSec - 1 }
+      })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [undoReceipt])
 
   const handleReadinessAction = useCallback(
     async (route: string) => {
       try {
         await navigateMainWindow(route)
+        onClose()
+      } catch (e) {
+        const display = describeError(e)
+        showToast(display.text, 'error', undefined, display.detail)
+      }
+    },
+    [describeError, onClose],
+  )
+
+  const handleHandoffToStudio = useCallback(
+    async (item: SuggestionViewDto, draftText: string) => {
+      try {
+        await handoffToMainWindow({
+          path: '/tasks',
+          focusTargetId: item.id,
+          drawerMode: 'refine',
+          title: item.title,
+          draftText,
+        })
         onClose()
       } catch (e) {
         const display = describeError(e)
@@ -227,7 +267,27 @@ export function SuggestionsPanel({
     )
   }, [anchor, open, placement, primarySuggestion])
 
-  async function handleAction(id: string, action: 'accept' | 'reject' | 'defer' | 'explain', snoozeMinutes?: number) {
+  async function handleUndoReceipt() {
+    if (!undoReceipt) return
+    const targetId = undoReceipt.suggestionId
+    setUndoReceipt(null)
+    try {
+      const { invoke } = await import('@tauri-apps/api/core')
+      await invoke('submit_suggestion_feedback', { suggestionId: targetId, action: 'undo' })
+      await Promise.resolve(onRefresh())
+      showToast(t('luminaOverlay.toastUndone', 'Action undone'), 'info')
+    } catch (e) {
+      const display = describeError(e)
+      showToast(display.text, 'error', undefined, display.detail)
+    }
+  }
+
+  async function handleAction(
+    id: string,
+    action: 'accept' | 'reject' | 'defer' | 'explain',
+    snoozeMinutes?: number,
+    editedText?: string,
+  ) {
     const actedSuggestion = filteredSuggestions.find((item) => item.id === id)
     if (action === 'explain') {
       try {
@@ -243,7 +303,11 @@ export function SuggestionsPanel({
     try {
       const { invoke } = await import('@tauri-apps/api/core')
       // Tauri v2 auto-converts camelCase JS -> snake_case Rust params
-      await invoke('submit_suggestion_feedback', { suggestionId: id, action, snoozeMinutes })
+      const feedbackPayload: Record<string, unknown> = { suggestionId: id, action, snoozeMinutes }
+      if (editedText !== undefined) {
+        feedbackPayload.editedText = editedText
+      }
+      await invoke('submit_suggestion_feedback', feedbackPayload)
       await recordSuggestionReplayEvent(
         buildSuggestionReplayEvent({
           phase: 'feedback_submitted',
@@ -254,6 +318,9 @@ export function SuggestionsPanel({
         }),
       )
       setError(null)
+      if (action === 'accept' || action === 'defer') {
+        setUndoReceipt({ suggestionId: id, action, remainingSec: UNDO_WINDOW_SECONDS })
+      }
       await Promise.resolve(onRefresh())
       showToast(
         action === 'accept'
@@ -278,6 +345,44 @@ export function SuggestionsPanel({
 
   const breadcrumb = targetBreadcrumb(anchor)
 
+  const undoReceiptBar = undoReceipt ? (
+    <div data-testid="whisper-undo-receipt" className="border-muted border-b bg-surface-inset px-3 py-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className={cn(typography.caption, 'text-content-secondary', machined.tabular)}>
+          {undoReceipt.action === 'accept'
+            ? t('luminaOverlay.undoReceiptAccepted', 'Accepted · {{seconds}}s left', {
+                seconds: undoReceipt.remainingSec,
+              })
+            : t('luminaOverlay.undoReceiptSnoozed', 'Snoozed · {{seconds}}s left', {
+                seconds: undoReceipt.remainingSec,
+              })}
+        </span>
+        <button
+          type="button"
+          data-testid="whisper-undo-btn"
+          onClick={() => void handleUndoReceipt()}
+          className={cn(
+            'inline-flex items-center gap-1 px-2 py-0.5 text-brand-text hover:bg-hover',
+            radius.sm,
+            typography.caption,
+            typography.weight.semibold,
+            motion.colors,
+            interaction.focusRing,
+          )}
+        >
+          <RotateCcw className={iconSize.xs} aria-hidden="true" />
+          <span>{t('luminaOverlay.undoAction', 'Undo')}</span>
+        </button>
+      </div>
+      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-muted">
+        <div
+          className={cn('h-full rounded-full bg-brand-signal', motion.all)}
+          style={{ width: `${(undoReceipt.remainingSec / UNDO_WINDOW_SECONDS) * 100}%` }}
+        />
+      </div>
+    </div>
+  ) : null
+
   if (placement === 'bottom-dock') {
     const primary = primarySuggestion
     return (
@@ -291,6 +396,7 @@ export function SuggestionsPanel({
           open ? 'translate-y-0 opacity-100' : 'translate-y-[calc(100%+2rem)] opacity-0',
         )}
       >
+        {undoReceiptBar && <div className="mb-2 overflow-hidden rounded-lg border border-muted">{undoReceiptBar}</div>}
         <AiReadinessNotice
           snapshot={aiReadinessSnapshot}
           capabilityIds={['ocr.suggestion_analysis']}
@@ -370,163 +476,226 @@ export function SuggestionsPanel({
         <span className={cn('text-content-secondary text-xs uppercase tracking-wider', typography.weight.semibold)}>
           {t('suggestions.panelTitle', 'Suggestions ({{count}})', { count: filteredSuggestions.length })}
         </span>
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label={t('suggestions.closePanelLabel', 'Close suggestions panel')}
-          className={cn('text-content-tertiary text-sm hover:text-content', motion.colors)}
-        >
-          &times;
-        </button>
-      </div>
-
-      <AiReadinessNotice
-        snapshot={aiReadinessSnapshot}
-        capabilityIds={['ocr.suggestion_analysis']}
-        onAction={(route) => void handleReadinessAction(route)}
-        compact
-        className="m-3"
-      />
-
-      <div className="px-3 pb-3">
-        <LocalAnalysisStatusNotice status={latestLocalAnalysis} />
-      </div>
-
-      {breadcrumb && (
-        <div className="border-muted border-b px-4 py-2">
-          <span className="rounded-full border border-muted bg-surface-muted px-2 py-1 text-content-secondary text-xs">
-            {breadcrumb}
-          </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="whisper-peek-toggle"
+            aria-pressed={peekCollapsed}
+            onClick={() => setPeekCollapsed((prev) => !prev)}
+            title={
+              peekCollapsed
+                ? t('luminaOverlay.whisperExpand', 'Expand suggestions')
+                : t('luminaOverlay.whisperPeekMode', 'Minimize to Whisper Peek')
+            }
+            className={cn(
+              'rounded p-1 text-content-tertiary hover:bg-hover hover:text-content',
+              motion.colors,
+              interaction.focusRing,
+            )}
+          >
+            {peekCollapsed ? (
+              <ChevronDown className={iconSize.xs} aria-hidden="true" />
+            ) : (
+              <ChevronUp className={iconSize.xs} aria-hidden="true" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label={t('suggestions.closePanelLabel', 'Close suggestions panel')}
+            className={cn('text-content-tertiary text-sm hover:text-content', motion.colors)}
+          >
+            &times;
+          </button>
         </div>
-      )}
-
-      <SuggestionReplayTrail anchor={anchor} suggestion={primarySuggestion} />
-
-      {/* Tab bar */}
-      <div className="flex border-muted border-b">
-        <button
-          type="button"
-          className={cn(
-            'flex-1 py-2 text-xs',
-            typography.weight.medium,
-            motion.colors,
-            activeTab === 'active'
-              ? 'border-content border-b-2 text-content'
-              : 'text-content-secondary hover:text-content-primary',
-          )}
-          onClick={() => setActiveTab('active')}
-        >
-          {t('suggestions.tabActive', 'Active ({{count}})', { count: filteredSuggestions.length })}
-        </button>
-        <button
-          type="button"
-          className={cn(
-            'flex-1 py-2 text-xs',
-            typography.weight.medium,
-            motion.colors,
-            activeTab === 'history'
-              ? 'border-content border-b-2 text-content'
-              : 'text-content-secondary hover:text-content-primary',
-          )}
-          onClick={() => setActiveTab('history')}
-        >
-          {t('suggestions.tabHistory', 'History')}
-        </button>
-        <button
-          type="button"
-          className={cn(
-            'flex-1 py-2 text-xs',
-            typography.weight.medium,
-            motion.colors,
-            activeTab === 'stats'
-              ? 'border-content border-b-2 text-content'
-              : 'text-content-secondary hover:text-content-primary',
-          )}
-          onClick={() => setActiveTab('stats')}
-        >
-          {t('suggestions.tabStats', 'Stats')}
-        </button>
       </div>
 
-      {/* Content */}
-      <div className="max-h-[calc(100vh-14rem)] overflow-y-auto">
-        {error && (
-          <div className="flex items-center justify-between gap-3 border-muted border-b px-4 py-2 text-xs">
-            <span className="text-semantic-error">{error}</span>
+      {/* Stage 3: 5-Second Undo Receipt Bar */}
+      {undoReceiptBar}
+
+      {/* Stage 1: Compact 40px Whisper Peek mode */}
+      {peekCollapsed ? (
+        <div data-testid="whisper-peek-bar" className="flex h-10 items-center justify-between gap-2 px-4">
+          <span className="truncate text-content-secondary text-xs">
+            {primarySuggestion
+              ? t('luminaOverlay.whisperPeekReady', '{{count}} suggestion ready when you are', {
+                  count: filteredSuggestions.length,
+                })
+              : t('suggestions.noSuggestions', 'No suggestions yet')}
+          </span>
+          <button
+            type="button"
+            data-testid="whisper-peek-expand"
+            onClick={() => setPeekCollapsed(false)}
+            className={cn(
+              'shrink-0 px-2 py-1 text-brand-text hover:bg-hover',
+              radius.sm,
+              typography.caption,
+              typography.weight.medium,
+              motion.colors,
+              interaction.focusRing,
+            )}
+          >
+            {t('luminaOverlay.whisperExpandShort', 'View')}
+          </button>
+        </div>
+      ) : (
+        <>
+          <AiReadinessNotice
+            snapshot={aiReadinessSnapshot}
+            capabilityIds={['ocr.suggestion_analysis']}
+            onAction={(route) => void handleReadinessAction(route)}
+            compact
+            className="m-3"
+          />
+
+          <div className="px-3 pb-3">
+            <LocalAnalysisStatusNotice status={latestLocalAnalysis} />
+          </div>
+
+          {breadcrumb && (
+            <div className="border-muted border-b px-4 py-2">
+              <span className="rounded-full border border-muted bg-surface-muted px-2 py-1 text-content-secondary text-xs">
+                {breadcrumb}
+              </span>
+            </div>
+          )}
+
+          <SuggestionReplayTrail anchor={anchor} suggestion={primarySuggestion} />
+
+          {/* Tab bar */}
+          <div className="flex border-muted border-b">
             <button
               type="button"
-              aria-label={
-                refreshing ? t('suggestions.retryPending', 'Refreshing...') : t('suggestions.retryLoad', 'Retry')
-              }
-              disabled={refreshing}
-              onClick={() => void refreshSuggestions()}
               className={cn(
-                'inline-flex shrink-0 items-center gap-1 rounded-md bg-brand/10 px-2 py-1 text-brand hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-60',
+                'flex-1 py-2 text-xs',
+                typography.weight.medium,
                 motion.colors,
+                activeTab === 'active'
+                  ? 'border-content border-b-2 text-content'
+                  : 'text-content-secondary hover:text-content-primary',
               )}
+              onClick={() => setActiveTab('active')}
             >
-              {refreshing ? (
-                <Loader2 className={cn(iconSize.xs, 'animate-spin')} />
-              ) : (
-                <RefreshCw className={iconSize.xs} />
+              {t('suggestions.tabActive', 'Active ({{count}})', { count: filteredSuggestions.length })}
+            </button>
+            <button
+              type="button"
+              className={cn(
+                'flex-1 py-2 text-xs',
+                typography.weight.medium,
+                motion.colors,
+                activeTab === 'history'
+                  ? 'border-content border-b-2 text-content'
+                  : 'text-content-secondary hover:text-content-primary',
               )}
-              <span>
-                {refreshing ? t('suggestions.retryPending', 'Refreshing...') : t('suggestions.retryLoad', 'Retry')}
-              </span>
+              onClick={() => setActiveTab('history')}
+            >
+              {t('suggestions.tabHistory', 'History')}
+            </button>
+            <button
+              type="button"
+              className={cn(
+                'flex-1 py-2 text-xs',
+                typography.weight.medium,
+                motion.colors,
+                activeTab === 'stats'
+                  ? 'border-content border-b-2 text-content'
+                  : 'text-content-secondary hover:text-content-primary',
+              )}
+              onClick={() => setActiveTab('stats')}
+            >
+              {t('suggestions.tabStats', 'Stats')}
             </button>
           </div>
-        )}
-        {refreshing && !error && (
-          <div className="flex items-center gap-2 border-muted border-b px-4 py-2 text-content-secondary text-xs">
-            <Loader2 className={cn(iconSize.xs, 'animate-spin')} />
-            <span>{t('suggestions.refreshing', 'Refreshing suggestions...')}</span>
-          </div>
-        )}
-        {activeTab === 'active' ? (
-          <>
-            {/* Source filter toggles */}
-            <div className="flex gap-1.5 px-3 py-1.5">
-              {(['server', 'local', 'rule'] as const).map((src) => (
+
+          {/* Content */}
+          <div className="max-h-[calc(100vh-14rem)] overflow-y-auto">
+            {error && (
+              <div className="flex items-center justify-between gap-3 border-muted border-b px-4 py-2 text-xs">
+                <span className="text-semantic-error">{error}</span>
                 <button
-                  key={src}
                   type="button"
+                  aria-label={
+                    refreshing ? t('suggestions.retryPending', 'Refreshing...') : t('suggestions.retryLoad', 'Retry')
+                  }
+                  disabled={refreshing}
+                  onClick={() => void refreshSuggestions()}
                   className={cn(
-                    'rounded-full px-2 py-0.5 text-[10px]',
-                    typography.weight.medium,
+                    'inline-flex shrink-0 items-center gap-1 rounded-md bg-brand/10 px-2 py-1 text-brand hover:bg-brand/20 disabled:cursor-not-allowed disabled:opacity-60',
                     motion.colors,
-                    sourceFilter.has(src)
-                      ? 'border border-DEFAULT bg-surface-muted text-content-secondary'
-                      : 'border border-transparent bg-transparent text-content-tertiary hover:bg-surface-muted',
                   )}
-                  aria-pressed={sourceFilter.has(src)}
-                  onClick={() => toggleSource(src)}
                 >
-                  {src === 'server'
-                    ? t('suggestions.sourceServer', 'Server')
-                    : src === 'local'
-                      ? t('suggestions.sourceLocal', 'Local')
-                      : t('suggestions.sourceRules', 'Rules')}
+                  {refreshing ? (
+                    <Loader2 className={cn(iconSize.xs, 'animate-spin')} />
+                  ) : (
+                    <RefreshCw className={iconSize.xs} />
+                  )}
+                  <span>
+                    {refreshing ? t('suggestions.retryPending', 'Refreshing...') : t('suggestions.retryLoad', 'Retry')}
+                  </span>
                 </button>
-              ))}
-            </div>
-            {filteredSuggestions.length > 0 ? (
-              <ul className="list-none">
-                {filteredSuggestions.map((s) => (
-                  <SuggestionItem key={s.id} item={s} onAction={handleAction} onRan={refreshSuggestions} />
-                ))}
-              </ul>
-            ) : (
-              <div className="px-4 py-8 text-center text-content-tertiary text-xs">
-                {t('suggestions.noSuggestions', 'No suggestions yet')}
               </div>
             )}
-          </>
-        ) : activeTab === 'history' ? (
-          <SuggestionHistory />
-        ) : (
-          <SuggestionStats />
-        )}
-      </div>
+            {refreshing && !error && (
+              <div className="flex items-center gap-2 border-muted border-b px-4 py-2 text-content-secondary text-xs">
+                <Loader2 className={cn(iconSize.xs, 'animate-spin')} />
+                <span>{t('suggestions.refreshing', 'Refreshing suggestions...')}</span>
+              </div>
+            )}
+            {activeTab === 'active' ? (
+              <>
+                {/* Source filter toggles */}
+                <div className="flex gap-1.5 px-3 py-1.5">
+                  {(['server', 'local', 'rule'] as const).map((src) => (
+                    <button
+                      key={src}
+                      type="button"
+                      className={cn(
+                        'rounded-full px-2 py-0.5 text-[10px]',
+                        typography.weight.medium,
+                        motion.colors,
+                        sourceFilter.has(src)
+                          ? 'border border-DEFAULT bg-surface-muted text-content-secondary'
+                          : 'border border-transparent bg-transparent text-content-tertiary hover:bg-surface-muted',
+                      )}
+                      aria-pressed={sourceFilter.has(src)}
+                      onClick={() => toggleSource(src)}
+                    >
+                      {src === 'server'
+                        ? t('suggestions.sourceServer', 'Server')
+                        : src === 'local'
+                          ? t('suggestions.sourceLocal', 'Local')
+                          : t('suggestions.sourceRules', 'Rules')}
+                    </button>
+                  ))}
+                </div>
+                {filteredSuggestions.length > 0 ? (
+                  <ul className="list-none">
+                    {filteredSuggestions.map((s) => (
+                      <SuggestionItem
+                        key={s.id}
+                        item={s}
+                        onAction={handleAction}
+                        onRan={refreshSuggestions}
+                        onHandoff={handleHandoffToStudio}
+                      />
+                    ))}
+                  </ul>
+                ) : (
+                  <div className="px-4 py-8 text-center text-content-tertiary text-xs">
+                    {t('suggestions.noSuggestions', 'No suggestions yet')}
+                  </div>
+                )}
+              </>
+            ) : activeTab === 'history' ? (
+              <SuggestionHistory />
+            ) : (
+              <SuggestionStats />
+            )}
+          </div>
+        </>
+      )}
     </aside>
   )
 }

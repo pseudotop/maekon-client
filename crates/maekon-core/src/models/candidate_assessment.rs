@@ -12,6 +12,9 @@ use super::candidate_decision::{
 };
 use super::candidate_decision_policy::CandidateProvider;
 
+#[path = "candidate_cli.rs"]
+pub mod candidate_cli;
+
 pub const ASSESSMENT_SCHEMA: &str = "candidate-assessment.v1";
 pub const EXACT_LABEL_RULE: &str = "unique-exact-label.v1";
 
@@ -98,6 +101,7 @@ pub enum AssessmentAttempt {
     JevV1(DecisionAttempt),
     Local(LocalAssessmentAttempt),
     Gateway(super::candidate_gateway::GatewayAttempt),
+    Cli(candidate_cli::CliAssessmentAttempt),
 }
 
 #[derive(Debug, Clone, Serialize)]

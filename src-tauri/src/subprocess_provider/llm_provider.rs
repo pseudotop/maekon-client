@@ -10,13 +10,15 @@ use std::time::Duration;
 use tempfile::tempdir;
 use tokio::process::Command;
 
+use super::admission::{global_subprocess_admission_gate, SubprocessWorkloadClass};
+use super::process_tree::spawn_contained_command;
 use super::{
     append_codex_reasoning_effort, append_model_flag, append_oneshot_flags, build_intent_prompt,
     classify_subprocess_error_with_redactions, default_llm_model_for_surface,
-    invocation_runtime_for_surface, is_gemini_json_flag_error, parse_interpreted_action_output,
-    provider_name_for_surface_id, write_prompt_and_collect_output, BoxFuture,
-    DetectedSubprocessCli, SubprocessKind, ACTION_SCHEMA_JSON, DEFAULT_CODEX_SUBPROCESS_MODEL,
-    DEFAULT_SUBPROCESS_TIMEOUT_SECS,
+    disable_claude_attachments, invocation_runtime_for_surface, is_gemini_json_flag_error,
+    parse_interpreted_action_output, provider_name_for_surface_id,
+    write_prompt_and_collect_output_contained, BoxFuture, DetectedSubprocessCli, SubprocessKind,
+    ACTION_SCHEMA_JSON, DEFAULT_CODEX_SUBPROCESS_MODEL, DEFAULT_SUBPROCESS_TIMEOUT_SECS,
 };
 use maekon_api_contracts::provider_specs::subprocess_supports_json_output;
 
@@ -41,6 +43,14 @@ impl SubprocessLlmProvider {
     /// per-surface runtime table as `interpret_intent`, so a surface added there
     /// works for both ports automatically.
     pub(super) async fn run_analysis_oneshot(&self, prompt: &str) -> Result<String, CoreError> {
+        maekon_core::config_manager::AiEgress::Llm.check_unverifiable()?;
+        let _admission_permit = global_subprocess_admission_gate()
+            .acquire_with_cadence(
+                SubprocessWorkloadClass::BackgroundAnalysis,
+                crate::scheduler::host_backpressure::global_host_backpressure().current_cadence(),
+                self.timeout,
+            )
+            .await?;
         let runtime = invocation_runtime_for_surface(&self.surface.surface_id)?;
         (runtime.llm_invoke)(self, prompt).await
     }
@@ -88,6 +98,14 @@ impl SubprocessLlmProvider {
         intent_hint: &str,
         skill_ctx: &SkillContext,
     ) -> Result<InterpretedAction, CoreError> {
+        maekon_core::config_manager::AiEgress::Llm.check_unverifiable()?;
+        let _admission_permit = global_subprocess_admission_gate()
+            .acquire_with_cadence(
+                SubprocessWorkloadClass::Interactive,
+                crate::scheduler::host_backpressure::global_host_backpressure().current_cadence(),
+                self.timeout,
+            )
+            .await?;
         let prompt = build_intent_prompt(screen_context, intent_hint, skill_ctx)?;
         let runtime = invocation_runtime_for_surface(&self.surface.surface_id)?;
         let raw = (runtime.llm_invoke)(self, &prompt).await?;
@@ -96,6 +114,7 @@ impl SubprocessLlmProvider {
     }
 
     pub(super) async fn run_codex(&self, prompt: &str) -> Result<String, CoreError> {
+        let started = tokio::time::Instant::now();
         let temp_dir = tempdir().map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to create Codex subprocess tempdir: {err}"),
@@ -132,15 +151,21 @@ impl SubprocessLlmProvider {
         append_model_flag(&mut child, &self.surface.surface_id, &self.model);
         append_codex_reasoning_effort(&mut child, &self.surface.surface_id);
 
-        let child = child.spawn().map_err(|err| CoreError::Internal {
+        super::parsing::remaining_subprocess_budget(started, self.timeout)?;
+        let child = spawn_contained_command(child).map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to spawn Codex CLI subprocess: {err}"),
         })?;
 
-        // #6262: stdin write + output collection bounded under a single timeout
-        // with concurrent pipe draining (avoids stdin/stdout deadlock).
-        let output =
-            write_prompt_and_collect_output(child, prompt, "Codex CLI", self.timeout).await?;
+        // #6262/#14406: stdin write + output collection bounded under a single timeout
+        // with concurrent pipe draining and descendant process-tree containment.
+        let output = write_prompt_and_collect_output_contained(
+            child,
+            prompt,
+            "Codex CLI",
+            self.timeout.saturating_sub(started.elapsed()),
+        )
+        .await?;
 
         if !output.status.success() {
             return Err(classify_subprocess_error_with_redactions(
@@ -151,14 +176,19 @@ impl SubprocessLlmProvider {
             ));
         }
 
-        // F-RC-10: use tokio::fs::read_to_string in async context
-        if let Ok(rendered) = tokio::fs::read_to_string(&output_path).await {
+        // #12457: invalid or oversized files must not recover through stdout.
+        if let Some(rendered) =
+            super::parsing::read_bounded_output_file(&output_path, started, self.timeout).await?
+        {
             if !rendered.trim().is_empty() {
+                super::parsing::remaining_subprocess_budget(started, self.timeout)?;
                 return Ok(rendered);
             }
         }
 
-        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+        let rendered = String::from_utf8_lossy(&output.stdout).to_string();
+        super::parsing::remaining_subprocess_budget(started, self.timeout)?;
+        Ok(rendered)
     }
 
     pub(super) async fn run_claude(&self, prompt: &str) -> Result<String, CoreError> {
@@ -171,6 +201,7 @@ impl SubprocessLlmProvider {
         // Pass `-` as the prompt argument so the Claude CLI reads the prompt
         // from stdin, keeping PII out of the process table (ps/Activity Monitor).
         command.arg("-p").arg("-");
+        disable_claude_attachments(&mut command);
         append_oneshot_flags(&mut command, &self.surface.surface_id);
         command
             .arg("--output-format")
@@ -184,14 +215,15 @@ impl SubprocessLlmProvider {
             .kill_on_drop(true);
         append_model_flag(&mut command, &self.surface.surface_id, &self.model);
 
-        let child = command.spawn().map_err(|err| CoreError::Internal {
+        let child = spawn_contained_command(command).map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to spawn Claude CLI subprocess: {err}"),
         })?;
 
-        // #6262: bounded stdin write + output collection (see run_codex).
+        // #6262/#14406: bounded stdin write + output collection with process-tree containment.
         let output =
-            write_prompt_and_collect_output(child, prompt, "Claude CLI", self.timeout).await?;
+            write_prompt_and_collect_output_contained(child, prompt, "Claude CLI", self.timeout)
+                .await?;
 
         if !output.status.success() {
             return Err(classify_subprocess_error_with_redactions(
@@ -278,13 +310,13 @@ impl SubprocessLlmProvider {
             .kill_on_drop(true);
         append_model_flag(&mut command, &self.surface.surface_id, &self.model);
 
-        let child = command.spawn().map_err(|err| CoreError::Internal {
+        let child = spawn_contained_command(command).map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to spawn Gemini CLI subprocess: {err}"),
         })?;
 
-        // #6262: bounded stdin write + output collection (see run_codex).
-        write_prompt_and_collect_output(child, prompt, "Gemini CLI", self.timeout).await
+        // #6262/#14406: bounded stdin write + output collection with process-tree containment.
+        write_prompt_and_collect_output_contained(child, prompt, "Gemini CLI", self.timeout).await
     }
 }
 
@@ -669,6 +701,10 @@ fn main() {
         eprintln!("expected stdin sentinel '-' after -p");
         std::process::exit(44);
     }
+    if std::env::var("CLAUDE_CODE_DISABLE_ATTACHMENTS").as_deref() != Ok("1") {
+        eprintln!("expected attachments to be off");
+        std::process::exit(45);
+    }
     // Consume stdin (prompt delivered via stdin; content not validated in this fake).
     let mut _sink = String::new();
     let _ = std::io::stdin().read_to_string(&mut _sink);
@@ -728,6 +764,10 @@ fi
 if [ "$found_stdin_sentinel" -ne 1 ]; then
   echo "expected stdin sentinel '-' after -p" >&2
   exit 44
+fi
+if [ "$CLAUDE_CODE_DISABLE_ATTACHMENTS" != 1 ]; then
+  echo "expected attachments to be off" >&2
+  exit 45
 fi
 # Consume stdin (prompt delivered via stdin; content not validated in this fake).
 cat > /dev/null

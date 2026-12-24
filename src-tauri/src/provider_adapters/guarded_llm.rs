@@ -310,13 +310,33 @@ mod observation_tests {
                             .await
                     }
                     None => guarded.interpret_intent(&context, "CANARY_HINT").await,
-                }
-                .unwrap();
+                };
                 let observer = IntentExecutionObserver::new(IntentSubmission::default());
                 let observed = guarded
                     .interpret_intent_observed(&context, "CANARY_HINT", skills.as_ref(), &observer)
-                    .await
-                    .unwrap();
+                    .await;
+                // Without the analysis feature the loopback check fails closed,
+                // even for a provider that declares a local endpoint.
+                if !external && !cfg!(feature = "analysis") {
+                    assert!(matches!(legacy, Err(CoreError::PolicyDenied { .. })));
+                    assert!(matches!(observed, Err(CoreError::PolicyDenied { .. })));
+                    assert!(calls.lock().unwrap().is_empty());
+                    let receipt = observer.snapshot();
+                    assert_eq!(receipt.attempts.len(), 1);
+                    let attempt = &receipt.attempts[0];
+                    assert_eq!(attempt.outcome, IntentAttemptOutcome::Denied);
+                    assert_eq!(attempt.capabilities.skills_context_forwarded, Some(false));
+                    assert_eq!(
+                        attempt.capabilities.skills_effective,
+                        IntentSkillUse::NotUsed
+                    );
+                    let recorded = serde_json::to_string(&receipt).unwrap();
+                    assert!(!recorded.contains("CANARY"));
+                    assert!(!recorded.contains("canary.person"));
+                    continue;
+                }
+                let legacy = legacy.unwrap();
+                let observed = observed.unwrap();
                 assert_eq!(
                     serde_json::to_value(legacy).unwrap(),
                     serde_json::to_value(observed).unwrap()

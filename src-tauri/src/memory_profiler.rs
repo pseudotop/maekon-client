@@ -1,5 +1,5 @@
-//! RSS + CPU self-process resource tracking + linear-regression
-//! leak-growth-rate analysis.
+//! RSS + CPU self-process resource tracking + leak suspicion from the rise of
+//! the RSS floor.
 //!
 // #7918: this module is now LIVE. `MemoryTracker` is wired into the scheduler
 // health-check loop (`scheduler/loops/resource_health.rs`), which records a
@@ -21,6 +21,14 @@ use tracing::{info, warn};
 /// `Vec::with_capacity(MAX_SNAPSHOTS)` is only a pre-allocation, not a cap, so
 /// `record_snapshot` drains the oldest entries when this bound is exceeded.
 const MAX_SNAPSHOTS: usize = 1000;
+
+/// A leak is suspected when the lowest RSS of every `LEAK_WINDOW` is above the
+/// one before by more than `LEAK_GROWTH_BYTES_PER_SEC`. Start-up, a loaded model
+/// and per-capture buffers lift RSS once or make it swing; none of them keeps
+/// raising the floor. A slower leak is left to the RSS budget.
+const LEAK_WINDOW: Duration = Duration::from_secs(5 * 60);
+const LEAK_WINDOW_COUNT: usize = 4;
+const LEAK_GROWTH_BYTES_PER_SEC: f64 = 8.0 * 1024.0;
 
 #[derive(Debug, Clone)]
 pub struct MemorySnapshot {
@@ -44,7 +52,7 @@ pub struct MemoryTracker {
     /// creating `System::new()` on every `get_current_rss()` call. Same
     /// `Arc<Mutex<System>>` pattern as `SysInfoMonitor` (in the maekon-monitor crate).
     #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-    system: std::sync::Mutex<sysinfo::System>,
+    sampler: std::sync::Mutex<SelfSampler>,
 }
 
 impl Default for MemoryTracker {
@@ -59,34 +67,18 @@ impl MemoryTracker {
         // function `get_current_rss` is used only for the initial RSS
         // measurement; afterwards `record_snapshot` reuses the shared `System`.
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-        let system = {
-            use sysinfo::{Pid, ProcessesToUpdate, System};
-            let mut sys = System::new();
-            let pid = Pid::from_u32(std::process::id());
-            sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-            std::sync::Mutex::new(sys)
-        };
-        let initial = {
-            #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-            {
-                use sysinfo::Pid;
-                let pid = Pid::from_u32(std::process::id());
-                system
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.process(pid).map(|p| p.memory()))
-                    .unwrap_or(0)
-            }
-            #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-            0u64
-        };
+        let mut sampler = SelfSampler::new();
+        #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+        let initial = sampler.sample().map_or(0, |sample| sample.rss_bytes);
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        let initial = 0u64;
         Self {
             initial_rss: AtomicU64::new(initial),
             peak_rss: AtomicU64::new(initial),
             snapshots: parking_lot::Mutex::new(Vec::with_capacity(1000)),
             start_time: Instant::now(),
             #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-            system,
+            sampler: std::sync::Mutex::new(sampler),
         }
     }
 
@@ -144,11 +136,7 @@ impl MemoryTracker {
         let current = snapshots.last().map(|s| s.rss_bytes).unwrap_or(initial);
         let elapsed = self.start_time.elapsed();
 
-        let growth_rate = if snapshots.len() >= 2 {
-            calculate_growth_rate(&snapshots)
-        } else {
-            0.0
-        };
+        let growth_rate = sustained_growth_rate(&snapshots);
 
         MemoryAnalysis {
             initial_rss: initial,
@@ -157,24 +145,20 @@ impl MemoryTracker {
             elapsed,
             growth_rate_bytes_per_sec: growth_rate,
             snapshot_count: snapshots.len(),
-            leak_suspected: growth_rate > 1024.0, // suspicious above 1 KB/s
+            leak_suspected: growth_rate > LEAK_GROWTH_BYTES_PER_SEC,
         }
     }
 
     /// F-PF-C21-05 / #7918: return the current process RSS (bytes) + CPU usage
-    /// (%, multi-core aggregate) via the shared `System` instance. CPU usage is
-    /// computed by `sysinfo` from the delta since the previous refresh of this
-    /// same `System`, so a periodic caller (the health loop) gets a real
-    /// interval measurement for free. Returns None on unsupported platforms
-    /// (same semantics as the `get_current_rss()` free function).
+    /// (%, multi-core aggregate) via the shared sampler. CPU usage covers the
+    /// interval since the previous sample, so a periodic caller (the health loop)
+    /// gets a real interval measurement for free. Returns None on unsupported
+    /// platforms (same semantics as the `get_current_rss()` free function).
     fn sample_shared(&self) -> Option<(u64, f32)> {
         #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
         {
-            use sysinfo::{Pid, ProcessesToUpdate};
-            let pid = Pid::from_u32(std::process::id());
-            let mut sys = self.system.lock().ok()?;
-            sys.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-            sys.process(pid).map(|p| (p.memory(), p.cpu_usage()))
+            let sample = self.sampler.lock().ok()?.sample()?;
+            Some((sample.rss_bytes, sample.cpu_percent))
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
         None
@@ -207,6 +191,7 @@ pub struct MemoryAnalysis {
     pub current_rss: u64,
     pub peak_rss: u64,
     pub elapsed: Duration,
+    /// See [`sustained_growth_rate`].
     pub growth_rate_bytes_per_sec: f64,
     pub snapshot_count: usize,
     pub leak_suspected: bool,
@@ -225,34 +210,34 @@ impl MemoryAnalysis {
     }
 }
 
-fn calculate_growth_rate(snapshots: &[MemorySnapshot]) -> f64 {
-    if snapshots.len() < 2 {
+/// Smallest rise of the RSS floor between neighbouring `LEAK_WINDOW`s, counted
+/// back from the latest snapshot. `0.0` until the snapshots cover every window.
+fn sustained_growth_rate(snapshots: &[MemorySnapshot]) -> f64 {
+    let (Some(oldest), Some(latest)) = (snapshots.first(), snapshots.last()) else {
+        return 0.0;
+    };
+    let covered = latest.timestamp.duration_since(oldest.timestamp);
+    if covered < LEAK_WINDOW * LEAK_WINDOW_COUNT as u32 {
         return 0.0;
     }
-
-    let first_time = snapshots[0].timestamp;
-    let n = snapshots.len() as f64;
-
-    let mut sum_x = 0.0;
-    let mut sum_y = 0.0;
-    let mut sum_xy = 0.0;
-    let mut sum_xx = 0.0;
-
-    for s in snapshots {
-        let x = s.timestamp.duration_since(first_time).as_secs_f64();
-        let y = s.rss_bytes as f64;
-        sum_x += x;
-        sum_y += y;
-        sum_xy += x * y;
-        sum_xx += x * x;
+    // Newest window first.
+    let mut floors = [None::<u64>; LEAK_WINDOW_COUNT];
+    for snapshot in snapshots.iter().rev() {
+        let age = latest.timestamp.duration_since(snapshot.timestamp);
+        let window = (age.as_secs() / LEAK_WINDOW.as_secs()) as usize;
+        let Some(floor) = floors.get_mut(window) else {
+            break;
+        };
+        *floor = Some(floor.map_or(snapshot.rss_bytes, |low| low.min(snapshot.rss_bytes)));
     }
-
-    let denominator = n * sum_xx - sum_x * sum_x;
-    if denominator.abs() < f64::EPSILON {
-        return 0.0;
+    let mut smallest_rise = f64::INFINITY;
+    for pair in floors.windows(2) {
+        let [Some(newer), Some(older)] = pair else {
+            return 0.0;
+        };
+        smallest_rise = smallest_rise.min(*newer as f64 - *older as f64);
     }
-
-    (n * sum_xy - sum_x * sum_y) / denominator
+    smallest_rise / LEAK_WINDOW.as_secs_f64()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -278,36 +263,96 @@ pub struct ResourceUsageSample {
     /// RSS (Resident Set Size) in bytes.
     pub rss_bytes: u64,
     /// CPU usage (%, multi-core aggregate — can exceed 100% on a multi-threaded
-    /// process). Sampled over `MINIMUM_CPU_UPDATE_INTERVAL` between two
-    /// refreshes.
+    /// process) over the interval since the previous sample.
     pub cpu_percent: f32,
+}
+
+/// Shortest interval that a CPU percentage is computed for. The OS counts CPU time
+/// in steps of 10 to 16 ms, so one step within a few milliseconds reads as a busy
+/// machine.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const MIN_CPU_INTERVAL: Duration = Duration::from_millis(100);
+
+/// CPU usage from the change in this process's cumulative CPU time.
+///
+/// `sysinfo`'s own `cpu_usage()` is not used: on Windows it stores no baseline
+/// while a process entry is younger than `MINIMUM_CPU_UPDATE_INTERVAL`, so the
+/// second refresh returns the average since boot instead of the last interval.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[derive(Debug, Default)]
+struct CpuUsage {
+    /// Start of the current interval and the CPU time used until then.
+    baseline: Option<(Instant, Duration)>,
+    percent: f32,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+impl CpuUsage {
+    /// Percentage of one core used since the baseline, which then moves to `now`.
+    /// The first call has no baseline and returns `0.0`; a call within
+    /// `MIN_CPU_INTERVAL` of the baseline returns the last value.
+    fn update(&mut self, now: Instant, cpu_time: Duration) -> f32 {
+        let (then, cpu_time_then) = *self.baseline.get_or_insert((now, cpu_time));
+        let elapsed = now - then;
+        if elapsed >= MIN_CPU_INTERVAL {
+            let used = cpu_time.saturating_sub(cpu_time_then);
+            self.percent = (used.as_secs_f64() / elapsed.as_secs_f64() * 100.0) as f32;
+            self.baseline = Some((now, cpu_time));
+        }
+        self.percent
+    }
+}
+
+/// Reads this process's RSS and CPU usage.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[derive(Debug)]
+struct SelfSampler {
+    system: sysinfo::System,
+    cpu: CpuUsage,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+impl SelfSampler {
+    fn new() -> Self {
+        Self {
+            system: sysinfo::System::new(),
+            cpu: CpuUsage::default(),
+        }
+    }
+
+    fn sample(&mut self) -> Option<ResourceUsageSample> {
+        use sysinfo::{Pid, ProcessesToUpdate};
+
+        let pid = Pid::from_u32(std::process::id());
+        self.system
+            .refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
+        let process = self.system.process(pid)?;
+        let cpu_time = Duration::from_millis(process.accumulated_cpu_time());
+        Some(ResourceUsageSample {
+            rss_bytes: process.memory(),
+            cpu_percent: self.cpu.update(Instant::now(), cpu_time),
+        })
+    }
 }
 
 /// #7918: sample the current process's RSS + CPU usage via sysinfo, for
 /// on-demand callers (the diagnostics IPC) that do not share a long-lived
 /// `System` the way `MemoryTracker` does.
 ///
-/// Unlike `MemoryTracker::record_snapshot` — which reuses a shared `System` and
+/// Unlike `MemoryTracker::record_snapshot` — which reuses a shared sampler and
 /// therefore reads CPU across the caller's own tick cadence — this creates a
-/// throwaway `System` and must perform two refreshes separated by
+/// throwaway sampler and must take two samples separated by
 /// `MINIMUM_CPU_UPDATE_INTERVAL` to obtain a meaningful CPU delta. It therefore
 /// BLOCKS for that interval and must be called off the async executor (e.g. via
 /// `spawn_blocking`). Returns `None` on unsupported platforms.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 pub fn sample_self_resource_usage() -> Option<ResourceUsageSample> {
-    use sysinfo::{Pid, ProcessesToUpdate, System, MINIMUM_CPU_UPDATE_INTERVAL};
-
-    let pid = Pid::from_u32(std::process::id());
-    let mut system = System::new();
-    // 1st refresh — establish the CPU-usage baseline.
-    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-    std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
-    // 2nd refresh — CPU usage is now derived from the elapsed interval.
-    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-    system.process(pid).map(|p| ResourceUsageSample {
-        rss_bytes: p.memory(),
-        cpu_percent: p.cpu_usage(),
-    })
+    let mut sampler = SelfSampler::new();
+    // 1st sample — establish the CPU-time baseline.
+    sampler.sample()?;
+    std::thread::sleep(sysinfo::MINIMUM_CPU_UPDATE_INTERVAL);
+    // 2nd sample — CPU usage now covers the elapsed interval.
+    sampler.sample()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -374,32 +419,116 @@ mod tests {
         }
     }
 
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
     #[test]
-    fn test_growth_rate_calculation() {
-        let base = Instant::now();
-        let snapshots = vec![
-            MemorySnapshot {
-                rss_bytes: 100_000_000,
-                cpu_percent: 0.0,
-                heap_bytes: 0,
-                timestamp: base,
-            },
-            MemorySnapshot {
-                rss_bytes: 101_000_000,
-                cpu_percent: 0.0,
-                heap_bytes: 0,
-                timestamp: base + Duration::from_secs(1),
-            },
-            MemorySnapshot {
-                rss_bytes: 102_000_000,
-                cpu_percent: 0.0,
-                heap_bytes: 0,
-                timestamp: base + Duration::from_secs(2),
-            },
-        ];
+    fn cpu_usage_covers_the_time_since_the_baseline() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let mut usage = CpuUsage::default();
+        let mut at =
+            |elapsed: u64, cpu_time: u64| usage.update(start + ms(elapsed), ms(5_000 + cpu_time));
 
-        let rate = calculate_growth_rate(&snapshots);
-        assert!((rate - 1_000_000.0).abs() < 10_000.0, "rate: {}", rate);
+        assert_eq!(at(0, 0), 0.0);
+        // One 10 ms step of CPU time after 1 ms is not 1,000 %.
+        assert_eq!(at(1, 10), 0.0);
+        assert_eq!(at(200, 50), 25.0);
+        assert_eq!(at(201, 60), 25.0);
+        // 600 ms of CPU time in 200 ms is three busy cores.
+        assert_eq!(at(400, 650), 300.0);
+        assert_eq!(at(600, 650), 0.0);
+    }
+
+    /// A busy thread must show up in the very next sample. `sysinfo`'s own
+    /// `cpu_usage()` reported about 0 % here on Windows.
+    #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+    #[test]
+    fn second_sample_covers_the_time_since_the_first() {
+        // Other work on the machine can take the core away, so allow retries.
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            let mut sampler = SelfSampler::new();
+            assert_eq!(sampler.sample().unwrap().cpu_percent, 0.0);
+            let busy = Instant::now();
+            while busy.elapsed() < Duration::from_millis(300) {
+                std::hint::spin_loop();
+            }
+            let percent = sampler.sample().unwrap().cpu_percent;
+            if percent > 20.0 {
+                return;
+            }
+            seen.push(percent);
+        }
+        panic!("a busy thread never showed up: {seen:?}");
+    }
+
+    const MIB: f64 = 1024.0 * 1024.0;
+    const NEVER: [u64; 0] = [];
+
+    /// Feeds one snapshot every 5 s for 80 minutes and returns the seconds at
+    /// which a leak was suspected.
+    fn suspected_at(rss_mib: impl Fn(f64) -> f64) -> Vec<u64> {
+        let tracker = MemoryTracker::new();
+        let start = Instant::now();
+        (0..80 * 60)
+            .step_by(5)
+            .filter(|&second| {
+                // Captures make RSS swing by one frame buffer (about 8 MiB).
+                let swing = if second % 10 == 0 { 0.0 } else { 8.0 };
+                tracker.snapshots.lock().push(MemorySnapshot {
+                    rss_bytes: ((rss_mib(second as f64) + swing) * MIB) as u64,
+                    cpu_percent: 0.0,
+                    heap_bytes: 0,
+                    timestamp: start + Duration::from_secs(second),
+                });
+                tracker.analyze().leak_suspected
+            })
+            .collect()
+    }
+
+    #[test]
+    fn start_up_growth_is_not_a_leak() {
+        assert_eq!(suspected_at(|t| if t < 5.0 { 30.0 } else { 60.0 }), NEVER);
+        // RSS can also settle over the first ten minutes.
+        assert_eq!(suspected_at(|t| 50.0 + (t / 40.0).min(15.0)), NEVER);
+    }
+
+    #[test]
+    fn lasting_steps_are_not_a_leak() {
+        assert_eq!(
+            suspected_at(|t| if t < 1200.0 { 50.0 } else { 90.0 }),
+            NEVER
+        );
+        // Shape measured on Windows while capture paused and resumed.
+        let steps = [
+            (0.0, 50.0),
+            (600.0, 62.0),
+            (960.0, 49.0),
+            (1155.0, 40.0),
+            (1335.0, 29.0),
+            (1710.0, 41.0),
+            (1875.0, 34.0),
+        ];
+        let measured = |t: f64| steps.iter().rfind(|(from, _)| *from <= t).unwrap().1;
+        assert_eq!(suspected_at(measured), NEVER);
+    }
+
+    #[test]
+    fn steady_growth_is_a_leak_until_it_stops() {
+        for kib_per_sec in [12.0, 100.0] {
+            // Grows for 40 minutes, then stays flat.
+            let suspected = suspected_at(|t| 60.0 + t.min(2400.0) * kib_per_sec / 1024.0);
+            let (first, last) = (suspected[0], *suspected.last().unwrap());
+            assert_eq!(first, 1200, "{kib_per_sec} KiB/s");
+            assert!((2400..=3000).contains(&last), "{kib_per_sec} KiB/s: {last}");
+            assert_eq!(suspected, (first..=last).step_by(5).collect::<Vec<_>>());
+        }
+    }
+
+    #[test]
+    fn slow_growth_is_left_to_the_rss_budget() {
+        for kib_per_sec in [4.0, 8.0] {
+            assert_eq!(suspected_at(|t| 60.0 + t * kib_per_sec / 1024.0), NEVER);
+        }
     }
 
     /// F-QA-C23-02: verify that `record_snapshot_async` returns Some on
@@ -418,10 +547,10 @@ mod tests {
             "record_snapshot_async must return Some on macOS/Linux/Windows"
         );
         let snapshot = result.unwrap();
-        // RSS must be non-zero on supported platforms.
+        // A running test process uses more than 1 MiB.
         assert!(
-            snapshot.rss_bytes > 0,
-            "record_snapshot_async: rss_bytes must be > 0 (got {})",
+            snapshot.rss_bytes > 1024 * 1024,
+            "record_snapshot_async: rss_bytes must be a real RSS (got {})",
             snapshot.rss_bytes
         );
     }

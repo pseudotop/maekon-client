@@ -1,14 +1,18 @@
 use axum::{
+    body::Body,
     extract::{Query, State},
-    http::header,
+    http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     Json,
 };
-use maekon_api_contracts::backup::{BackupArchive, BackupQuery, RestoreResult};
 #[cfg(test)]
-use maekon_api_contracts::backup::{BackupIncludes, BackupMetadata, RestoredCounts, TagBackup};
+use maekon_api_contracts::backup::{
+    BackupArchive, BackupIncludes, BackupMetadata, RestoredCounts, TagBackup,
+};
+use maekon_api_contracts::backup::{BackupQuery, RestoreResult};
 
 use crate::error::ApiError;
+use crate::services::backup_restore_stream::MAX_RESTORE_BYTES;
 use crate::services::backup_service::{BackupCommandService, BackupDownload, BackupQueryService};
 use crate::services::web_contexts::BackupWebContext;
 
@@ -33,15 +37,37 @@ pub async fn create_backup(
         .into_response())
 }
 
+/// The archive is streamed to a private temporary file instead of being
+/// buffered, so it is not bound by axum's 2 MiB default body limit (#14321).
 pub async fn restore_backup(
     State(context): State<BackupWebContext>,
-    Json(archive): Json<BackupArchive>,
+    headers: HeaderMap,
+    body: Body,
 ) -> Result<Json<RestoreResult>, ApiError> {
+    // The `Json` extractor this route used refused any other content type.
+    // A form on another local origin cannot send this one without a CORS
+    // preflight, so the check keeps a cookie-authenticated form post from
+    // starting a restore.
+    if !is_json_upload(&headers) {
+        return Err(ApiError::Coded {
+            status: StatusCode::UNSUPPORTED_MEDIA_TYPE.as_u16(),
+            code: "validation.invalid_arguments".to_string(),
+            message: "A backup restore must be sent as application/json".to_string(),
+        });
+    }
     Ok(Json(
         BackupCommandService::new(context)
-            .restore_backup(&archive)
+            .restore_upload(body, &std::env::temp_dir(), MAX_RESTORE_BYTES)
             .await?,
     ))
+}
+
+fn is_json_upload(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
 }
 
 #[cfg(test)]

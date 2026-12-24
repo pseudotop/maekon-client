@@ -10,6 +10,7 @@ import type {
   SceneIntelligenceSettings as SceneIntelligenceSettingsType,
 } from '../../../api/client'
 import type { EndpointSurfaceKind } from '../../../features/providerSurfaces'
+import type { AcpSessionOptionField } from '../../hooks/useSettingsForm'
 
 export interface EndpointConfigProps {
   formData: AppSettings
@@ -34,6 +35,8 @@ export interface EndpointConfigProps {
   showDirectApiFields: boolean
   showManagedHttpFields: boolean
   showSubprocessFields: boolean
+  /** #14325: saves the ACP mode and thinking level new CLI chats start with. */
+  onAcpSessionOptionChange?: (field: AcpSessionOptionField, value: string | null) => void
 }
 
 export interface ProfileManagerProps {

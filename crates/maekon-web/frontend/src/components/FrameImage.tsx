@@ -11,12 +11,15 @@
  */
 
 import { ImageOff, Lock, RefreshCw } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { type ReactNode, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { type FrameImageReason, useFrameImage } from '../hooks/useFrameImage'
 import { iconSize, interaction } from '../styles/tokens'
 import { cn } from '../utils/cn'
 import { Button, Spinner } from './ui'
+
+/** Widest picture that is stored when nobody checked the text on a screen (see `unread_picture.rs`). */
+const UNREAD_PICTURE_WIDTH = 80
 
 interface FrameImageProps {
   imageUrl: string | null | undefined
@@ -64,17 +67,26 @@ export default function FrameImage({
   const { t } = useTranslation()
   const { phase, src, reason, retryable, notifyImgError, retry, reauthenticate, reauthPending } =
     useFrameImage(imageUrl)
+  const [unread, setUnread] = useState(false)
 
   if ((phase === 'raw' || phase === 'ready') && src) {
+    const unreadNote = t('frameImage.unread', 'Saved too small to read, to protect personal information.')
     const img = (
       <img
         src={src}
         alt={alt}
         className={imgClassName}
         loading={lazy ? 'lazy' : undefined}
+        title={unread ? unreadNote : undefined}
+        onLoad={(event) => setUnread(event.currentTarget.naturalWidth <= UNREAD_PICTURE_WIDTH)}
         onError={notifyImgError}
         data-testid={testId}
       />
+    )
+    const note = unread && !compact && (
+      <p className="absolute inset-x-0 bottom-0 bg-surface-elevated/90 px-3 py-1.5 text-center text-content-secondary text-xs">
+        {unreadNote}
+      </p>
     )
     if (onImageClick) {
       return (
@@ -84,11 +96,17 @@ export default function FrameImage({
           className={cn('group relative block h-full w-full cursor-pointer', interaction.focusRing)}
         >
           {img}
+          {note}
           {overlay}
         </button>
       )
     }
-    return img
+    return (
+      <>
+        {img}
+        {note}
+      </>
+    )
   }
 
   if (phase === 'loading') {

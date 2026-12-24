@@ -606,8 +606,22 @@ fn tick_capture_excluded_respects_auto_exclude_opt_out() {
     assert!(!tick_capture_excluded(Some(&cfg), "1Password", "Unlock"));
 }
 
+struct MarkerGuard;
+impl maekon_core::ports::vision::CaptureGuard for MarkerGuard {
+    fn check(&self, _: CaptureAccess) -> Result<(), CoreError> {
+        Ok(())
+    }
+    fn display_id(&self) -> Option<u32> {
+        Some(7)
+    }
+}
+fn marker_permit() -> CapturePermit {
+    CapturePermit::new(std::sync::Arc::new(MarkerGuard))
+}
+
 #[derive(Default)]
 struct MarkerProcessor {
+    authority: Option<std::sync::Arc<dyn maekon_core::ports::vision::CaptureAuthority>>,
     captures: std::sync::atomic::AtomicUsize,
     bounds: std::sync::Mutex<Vec<Option<WindowBounds>>>,
     started: Option<std::sync::Arc<tokio::sync::Notify>>,
@@ -623,7 +637,18 @@ impl FrameProcessor for MarkerProcessor {
         panic!("ring fixture must use the actual thumbnail route")
     }
 
-    async fn capture_thumbnail(&self, bounds: Option<&WindowBounds>) -> Result<Vec<u8>, CoreError> {
+    fn begin_capture(&self, expected: Option<&WindowInfo>) -> Result<CapturePermit, CoreError> {
+        match &self.authority {
+            Some(authority) => authority.authorize(expected),
+            None => Ok(marker_permit()),
+        }
+    }
+    async fn thumbnail_authorized(
+        &self,
+        bounds: Option<&WindowBounds>,
+        origin: &CapturePermit,
+    ) -> Result<Vec<u8>, CoreError> {
+        origin.check(CaptureAccess::Acquire { display_id: 7 })?;
         self.captures
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.bounds.lock().unwrap().push(bounds.copied());
@@ -649,11 +674,13 @@ fn ring_context<'a>(
     RingThumbnailContext {
         pause,
         accepted_epoch: pause.snapshot().ok(),
+        expected: None,
+        context_enabled: false,
         guard: CaptureGrabGuard {
             activity_monitor: monitor,
             snapshot_app: "Notes",
             config,
-            visible_apps: visible,
+            visible_apps: Some(visible),
         },
         window_title: "Doc",
         focused_element: None,
@@ -681,14 +708,11 @@ async fn late_denied_ring_marker_never_reaches_subsequent_flush() {
     )
     .await;
     assert!(context.guard.denied().await);
-    let flushed = ring
-        .check_and_flush(1.0, marker_frame("later-allowed-trigger", 9))
-        .unwrap();
+    let flushed = ring.flush_authorized(1.0, &marker_permit()).unwrap();
     assert!(
         flushed
-            .pre_event_frames
             .iter()
-            .all(|frame| frame.thumbnail_data != [193, 47, 82, 255]),
+            .all(|frame| frame.frame.thumbnail_data != [193, 47, 82, 255]),
         "late-denied ring marker reached subsequent pre-event flush"
     );
     assert_eq!(
@@ -733,14 +757,9 @@ async fn allowed_ring_marker_reaches_subsequent_flush() {
     }
     // An idle/not-due call performs neither another grab nor another OS query.
     assert_eq!(reads.load(std::sync::atomic::Ordering::Relaxed), 2);
-    let flushed = ring
-        .check_and_flush(1.0, marker_frame("allowed-trigger", 9))
-        .unwrap();
-    assert_eq!(flushed.pre_event_frames.len(), 1);
-    assert_eq!(
-        flushed.pre_event_frames[0].thumbnail_data,
-        [193, 47, 82, 255]
-    );
+    let flushed = ring.flush_authorized(1.0, &marker_permit()).unwrap();
+    assert_eq!(flushed.len(), 1);
+    assert_eq!(flushed[0].frame.thumbnail_data, [193, 47, 82, 255]);
     assert_eq!(
         processor
             .captures
@@ -771,7 +790,8 @@ async fn unavailable_foreground_or_excluded_background_retires_ring_before_grab(
     ] {
         let processor = MarkerProcessor::default();
         let ring = CaptureRingBuffer::new(3, 2, 0.5);
-        ring.push(marker_frame("previous-content", 231));
+        ring.push_authorized(marker_frame("previous-content", 231), marker_permit())
+            .unwrap();
         let monitor = StubActivityMonitor { active_app, fail };
         let visible = || visible_apps.clone();
         let context = ring_context(&monitor, Some(&cfg), &visible);
@@ -784,10 +804,8 @@ async fn unavailable_foreground_or_excluded_background_retires_ring_before_grab(
         )
         .await;
         assert!(context.guard.denied().await);
-        let flushed = ring
-            .check_and_flush(1.0, marker_frame("later-trigger", 9))
-            .unwrap();
-        assert!(flushed.pre_event_frames.is_empty());
+        let flushed = ring.flush_authorized(1.0, &marker_permit()).unwrap();
+        assert!(flushed.is_empty());
         assert_eq!(
             processor
                 .captures
@@ -807,7 +825,8 @@ async fn exclusion_during_acquisition_discards_returned_and_old_pixels_then_reco
         ..Default::default()
     };
     let ring = CaptureRingBuffer::new(3, 2, 0.5);
-    ring.push(marker_frame("old-marker", 231));
+    ring.push_authorized(marker_frame("old-marker", 231), marker_permit())
+        .unwrap();
     let mut cadence = RingThumbnailCadence::default();
     let monitor = StubActivityMonitor {
         active_app: Some("Notes".into()),
@@ -835,11 +854,9 @@ async fn exclusion_during_acquisition_discards_returned_and_old_pixels_then_reco
     })
     .await
     .expect("controlled thumbnail acquisition must finish");
-    let flushed = ring
-        .check_and_flush(1.0, marker_frame("later-trigger", 9))
-        .unwrap();
+    let flushed = ring.flush_authorized(1.0, &marker_permit()).unwrap();
     assert!(
-        flushed.pre_event_frames.is_empty(),
+        flushed.is_empty(),
         "post-await denied pixels reached the flush"
     );
     assert_eq!(
@@ -860,14 +877,9 @@ async fn exclusion_during_acquisition_discards_returned_and_old_pixels_then_reco
         Duration::from_secs(5),
     )
     .await;
-    let recovered = ring
-        .check_and_flush(1.0, marker_frame("fresh-trigger", 9))
-        .unwrap();
-    assert_eq!(recovered.pre_event_frames.len(), 1);
-    assert_eq!(
-        recovered.pre_event_frames[0].thumbnail_data,
-        [193, 47, 82, 255]
-    );
+    let recovered = ring.flush_authorized(1.0, &marker_permit()).unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].frame.thumbnail_data, [193, 47, 82, 255]);
     assert_eq!(
         processor
             .captures

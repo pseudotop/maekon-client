@@ -48,7 +48,7 @@ pub trait ConversationSession: Send + Sync {
     /// Whether a retry after a stream failure can re-establish this session's
     /// backend IN PLACE (reusing the same session handle) — #8057 (P3, #4872).
     ///
-    /// Per-turn re-spawn backends (the Claude CLI re-runs with `--continue` on
+    /// Per-turn re-spawn backends (the Claude CLI re-runs with `--resume` on
     /// every turn) self-heal transparently: a transient process death is gone by
     /// the next `send_message`, so the default is `true`.
     ///

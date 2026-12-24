@@ -5,11 +5,21 @@
   "description": "Enterprise MDM policy overlay for the Maekon desktop client (E20-40 #4832; schema published in E20-45 #4837). Deploy this file read-only to the system-wide, admin-writable managed-config location; any field present LOCKS the corresponding AppConfig path (the local user cannot override it). The struct in crates/maekon-core/src/config/managed.rs IS the lockable allowlist — only the fields below can be locked. Unknown extra keys are tolerated (forward-compat: a file authored for a newer schema_version must not brick an older client), which is why every object permits additionalProperties; a schema_version newer than the client supports is rejected fail-closed at load. A present-but-malformed file (bad type / bad enum token) is also fail-closed (the app refuses to start unmanaged). This schema mirrors that runtime contract: known fields are strictly typed and enum-constrained; unknown keys pass.",
   "type": "object",
   "additionalProperties": true,
+  "if": {
+    "required": ["provider_surfaces"],
+    "properties": {
+      "provider_surfaces": { "type": "object", "required": ["allowed_hosts"] }
+    }
+  },
+  "then": {
+    "required": ["schema_version"],
+    "properties": { "schema_version": { "const": 3 } }
+  },
   "properties": {
     "schema_version": {
       "type": "integer",
-      "const": 2,
-      "description": "managed.json schema version. The current client supports version 2 (ManagedConfig::SUPPORTED_SCHEMA_VERSION). A file authored for a newer version is rejected fail-closed; version 1 files remain readable for migration compatibility."
+      "enum": [1, 2, 3],
+      "description": "Set version 3 when deploying allowed_hosts so older clients fail closed. Versions 1 and 2 remain readable without this field."
     },
     "privacy": {
       "type": "object",
@@ -50,7 +60,7 @@
       "properties": {
         "capture_enabled": {
           "type": "boolean",
-          "description": "Locks vision.capture_enabled. Locking false hard-disables screen capture fleet-wide."
+          "description": "Locks vision.capture_enabled. Locking false hard-disables screen pixel capture, OCR, dashcam thumbnails, and accessibility tree text extraction fleet-wide while leaving lightweight activity metadata events governed separately by features.activity_events and user consent (CONS-PC02, ADR-037 #14100)."
         }
       }
     },
@@ -90,6 +100,7 @@
       "additionalProperties": true,
       "description": "Runtime-enforced feature pins that can disable high-risk surfaces or allow them only when local user consent and runtime gates still permit them. Managed policy cannot turn a feature on by itself. Reserved pins for browser_verification, record_to_template, and remote_observe_approve are intentionally not published here until their runtime gates are wired; a client that recognizes one of those reserved fields rejects the bundle fail-closed instead of silently advertising an unenforced lock.",
       "properties": {
+        "activity_events": { "$ref": "#/$defs/managedFeaturePin" },
         "automation": { "$ref": "#/$defs/managedFeaturePin" },
         "external_ocr_llm": { "$ref": "#/$defs/managedFeaturePin" },
         "telemetry": { "$ref": "#/$defs/managedFeaturePin" },
@@ -126,6 +137,20 @@
           "type": "array",
           "items": { "type": "string" },
           "description": "Canonical provider_surface.* identifiers allowed for remote OCR/LLM. Empty plus enforce=true is default-deny."
+        },
+        "allowed_hosts": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "anyOf": [
+              { "pattern": "^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$" },
+              { "pattern": "^\\[[a-fA-F0-9:.]+\\]$" }
+            ]
+          },
+          "examples": [["eu.example.org", "127.0.0.1", "[::1]"]],
+          "description": "Exact HTTP(S) hosts for OCR, LLM, STT, embedding, and provider discovery, independent of enforce. Use ASCII DNS names (punycode for IDNs), canonical IPv4, or bracketed IPv6 without a scheme, port, wildcard or path. IPv6 literals are normalized. Ports do not affect host matching. Any host list blocks external CLI and ACP tools because their destination cannot be verified. Omit to leave host selection unrestricted. An empty list blocks all requests, including loopback. Existing consent and transport rules still apply."
         }
       }
     },
@@ -170,6 +195,34 @@
         "export_required": {
           "type": "boolean",
           "description": "Marks audit export as required for enterprise review surfaces."
+        }
+      }
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Local activity-history retention and disk-budget locks (#14101). Invalid values (0 days, min > max, exact retention_days outside min..=max, or max_storage_mb outside 100..=10000) fail closed at load.",
+      "properties": {
+        "retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Locks storage.retention_days to an exact day count."
+        },
+        "min_retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Enforces a minimum storage.retention_days floor without shortening a longer user choice."
+        },
+        "max_retention_days": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Enforces a maximum storage.retention_days ceiling without extending a shorter user choice."
+        },
+        "max_storage_mb": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 10000,
+          "description": "Locks storage.max_storage_mb (on-disk frame storage budget in MiB)."
         }
       }
     },

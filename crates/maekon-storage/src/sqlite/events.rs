@@ -13,7 +13,24 @@ use super::edge_intelligence::{enum_to_sql_str, suggestion_context_columns, sugg
 use super::SqliteStorage;
 use crate::error::StorageError;
 
+mod retire;
+mod window;
+
 const MAX_UNSENT_EVENTS_RETAINED: i64 = 10_000;
+
+// Keep the ordinary writer usable on pre-v58 databases. A byte-identical
+// legacy retry hits the original UNIQUE key, preserving its proof and sent
+// flag. CASE skips the lookup for non-window events. VALUES avoids SQLite's
+// temporary table for INSERT ... SELECT reading from its own destination.
+const INSERT_EVENT: &str = "INSERT OR IGNORE INTO events (event_id, event_type, timestamp, data)
+    VALUES (CASE WHEN ?5 IS NULL THEN ?1
+                 WHEN EXISTS (SELECT 1 FROM events WHERE event_id = ?5 AND data = ?4) THEN ?5
+                 ELSE ?1 END, ?2, ?3, ?4)";
+const INSERT_WITH_PROVENANCE: &str = "INSERT OR IGNORE INTO events
+    (event_id, event_type, timestamp, data, upload_provenance)
+    VALUES (CASE WHEN ?6 IS NULL THEN ?1
+                 WHEN EXISTS (SELECT 1 FROM events WHERE event_id = ?6 AND data = ?4) THEN ?6
+                 ELSE ?1 END, ?2, ?3, ?4, ?5)";
 
 impl SqliteStorage {
     pub fn count_events_in_range(&self, window: &TimeWindow) -> Result<u64, StorageError> {
@@ -49,14 +66,10 @@ impl SqliteStorage {
 
         Ok(count as u64)
     }
-
-    pub(super) fn extract_event_id(event: &Event) -> String {
-        storage_event_id(event)
-    }
 }
 
-/// Storage primary key for an [`Event`] — the SAME derivation `save_event` /
-/// `save_events_batch` use for the `events.event_id` column.
+/// Key for a new [`Event`] across all write paths. For pending rows use the
+/// persisted key from [`PendingEvent`], which may predate the v2 window key.
 ///
 /// Public so upload producers can pair the persisted id with the (possibly
 /// egress-filtered) upload payload (#7946): the id must be derived from the
@@ -88,13 +101,7 @@ pub fn storage_event_id(event: &Event) -> String {
         Event::Process(process_event) => {
             format!("proc_{}", process_event.timestamp.timestamp_millis())
         }
-        Event::Window(window_event) => {
-            format!(
-                "win_{}_{:?}",
-                window_event.timestamp.timestamp_millis(),
-                window_event.event_type
-            )
-        }
+        Event::Window(layout) => window::id(layout),
         Event::Clipboard(cb) => {
             format!("clip_{}", cb.timestamp.timestamp_millis())
         }
@@ -135,20 +142,8 @@ impl SqliteStorage {
         }
     }
 
-    /// Batch-save a slice of events to SQLite. Processed as a single transaction
-    /// to optimize performance.
-    ///
-    /// # Arguments
-    ///
-    /// * `events` - The slice of events to save. Returns `Ok(0)` immediately if empty.
-    ///
-    /// # Returns
-    ///
-    /// Returns `Ok(events.len())` — the count of events in the input slice.
-    /// Duplicate `event_id` values are silently ignored by `INSERT OR IGNORE`,
-    /// so the returned count may exceed the number of rows actually written.
-    /// Note that this returns the length of the input slice, not the actual
-    /// number of rows inserted.
+    /// Save a batch in one transaction. Return the input count, including
+    /// ignored duplicates, or zero for an empty batch or during erasure.
     pub fn save_events_batch(&self, events: &[Event]) -> Result<usize, StorageError> {
         if events.is_empty() {
             return Ok(0);
@@ -156,43 +151,45 @@ impl SqliteStorage {
 
         // Write (batch transaction) — write_lock (skip when deletion_flag is set → 0 rows; events ∈ ALL_TABLES).
         self.conn.write_lock().run_mut(0usize, |conn| {
-        let tx = conn
-            .transaction()
-            .map_err(|e| StorageError::Internal(format!("Failed to start transaction: {e}")))?;
+            let tx = conn
+                .transaction()
+                .map_err(|e| StorageError::Internal(format!("Failed to start transaction: {e}")))?;
 
-        {
-            let mut stmt = tx
-                .prepare_cached(
-                    "INSERT OR IGNORE INTO events (event_id, event_type, timestamp, data) VALUES (?1, ?2, ?3, ?4)",
-                )
-                .map_err(|e| StorageError::Internal(format!("Failed to prepare query: {e}")))?;
+            {
+                let mut stmt = tx
+                    .prepare_cached(INSERT_EVENT)
+                    .map_err(|e| StorageError::Internal(format!("Failed to prepare query: {e}")))?;
 
-            for event in events {
-                let event_id = Self::extract_event_id(event);
-                let event_type = Self::extract_event_type(event);
-                let timestamp = Self::extract_timestamp(event).to_rfc3339();
-                let data = serde_json::to_string(event).map_err(|e| {
-                    StorageError::Internal(format!("event serialization failed: {e}"))
-                })?;
+                for event in events {
+                    let event_id = storage_event_id(event);
+                    let legacy = window::legacy_id(event);
+                    let event_type = Self::extract_event_type(event);
+                    let timestamp = Self::extract_timestamp(event).to_rfc3339();
+                    let data = serde_json::to_string(event).map_err(|e| {
+                        StorageError::Internal(format!("event serialization failed: {e}"))
+                    })?;
 
-                stmt.execute(rusqlite::params![event_id, event_type, timestamp, data])
+                    stmt.execute(rusqlite::params![
+                        event_id, event_type, timestamp, data, legacy
+                    ])
                     .map_err(|e| StorageError::Internal(format!("batch save failure: {e}")))?;
+                }
             }
-        }
 
-        tx.commit()
-            .map_err(|e| StorageError::Internal(format!("Failed to commit transaction: {e}")))?;
+            tx.commit().map_err(|e| {
+                StorageError::Internal(format!("Failed to commit transaction: {e}"))
+            })?;
 
-        // Refresh query planner statistics after large batch inserts (>100 events).
-        // Uses the already-held guard — do NOT re-lock self.conn.
-        if events.len() > 100 {
-            if let Err(e) = Self::run_analyze_with_conn(conn) {
-                warn!("ANALYZE after batch insert failed: {e}");
+            // Refresh query planner statistics after large batch inserts (>100 events).
+            // Uses the already-held guard — do NOT re-lock self.conn.
+            if events.len() > 100 {
+                if let Err(e) = Self::run_analyze_with_conn(conn) {
+                    warn!("ANALYZE after batch insert failed: {e}");
+                }
             }
-        }
 
-        debug!("event batch save: {}items", events.len());
-        Ok(events.len())
+            debug!("event batch save: {}items", events.len());
+            Ok(events.len())
         })
     }
 }
@@ -200,15 +197,16 @@ impl SqliteStorage {
 #[async_trait]
 impl StorageService for SqliteStorage {
     async fn save_event(&self, event: &Event) -> Result<(), CoreError> {
-        let event_id = Self::extract_event_id(event);
+        let event_id = storage_event_id(event);
+        let legacy = window::legacy_id(event);
         let event_type = Self::extract_event_type(event);
         let timestamp = Self::extract_timestamp(event).to_rfc3339();
         let data = serde_json::to_string(event)?;
 
         self.with_conn(move |conn| {
             conn.execute(
-                "INSERT OR IGNORE INTO events (event_id, event_type, timestamp, data) VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![event_id, event_type, timestamp, data],
+                INSERT_EVENT,
+                rusqlite::params![event_id, event_type, timestamp, data, legacy],
             )
             .map_err(|e| StorageError::Internal(format!("event save failure: {e}")))?;
             debug!("event save: {event_id}");
@@ -223,7 +221,8 @@ impl StorageService for SqliteStorage {
         event: &Event,
         provenance: Option<&UploadProvenance>,
     ) -> Result<bool, CoreError> {
-        let event_id = Self::extract_event_id(event);
+        let event_id = storage_event_id(event);
+        let legacy = window::legacy_id(event);
         if provenance.is_some_and(|proof| !proof.is_bound_to(&event_id, event)) {
             return Err(StorageError::Validation {
                 field: "upload_provenance".to_string(),
@@ -241,10 +240,8 @@ impl StorageService for SqliteStorage {
         self.with_conn(move |conn| {
             let inserted = conn
                 .execute(
-                    "INSERT OR IGNORE INTO events \
-                     (event_id, event_type, timestamp, data, upload_provenance) \
-                     VALUES (?1, ?2, ?3, ?4, ?5)",
-                    rusqlite::params![event_id, event_type, timestamp, data, provenance],
+                    INSERT_WITH_PROVENANCE,
+                    rusqlite::params![event_id, event_type, timestamp, data, provenance, legacy],
                 )
                 .map_err(|e| StorageError::Internal(format!("event save failure: {e}")))?;
             Ok(inserted > 0)
@@ -405,6 +402,11 @@ impl StorageService for SqliteStorage {
         })
         .await
         .map_err(Into::into)
+    }
+
+    async fn retire_pending(&self, event_ids: &[String]) -> Result<Vec<String>, CoreError> {
+        let ids = event_ids.to_vec();
+        Ok(self.with_conn(move |conn| retire::run(conn, &ids)).await?)
     }
 
     async fn enforce_retention(&self) -> Result<usize, CoreError> {

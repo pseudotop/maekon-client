@@ -120,7 +120,7 @@ impl SessionManagerImpl {
         );
 
         // NOTE: this self-heal only holds for per-turn re-spawn adapters (Claude
-        // re-runs the CLI with --continue/resume on each turn, so a transient
+        // re-runs the CLI with --resume on each turn, so a transient
         // process death is transparently re-established on the next message).
         // The codex app-server adapter holds ONE long-lived process; it has NO
         // per-call re-spawn, so a dead AppServerProcess Arc returned here is NOT

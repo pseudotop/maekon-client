@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use maekon_api_contracts::ai_providers::{ProviderModelsRequest, ProviderModelsResponse};
+use maekon_core::config_manager::AiEgress;
 use maekon_core::ports::provider_model_catalog::{
     ProviderModelCatalogError, ProviderModelCatalogHeader, ProviderModelCatalogRequest,
 };
@@ -51,6 +52,8 @@ impl AiModelCatalogQueryService {
             request.endpoint.as_deref(),
         )?;
 
+        // Apply the managed host policy before DNS or a saved credential lookup.
+        AiEgress::ModelCatalog.check(&endpoint)?;
         if is_loopback_discovery_endpoint(&endpoint) {
             // Loopback (localhost Ollama etc.): guard-skip is safe and no pinning is needed —
             // preserves the existing local behavior (empty pins).
@@ -208,6 +211,7 @@ impl AiModelCatalogQueryService {
             requested_surface_id.as_deref(),
             request.endpoint.as_deref(),
         )?;
+        AiEgress::ModelCatalog.check(&endpoint)?;
         // #6902: take the addresses the guard resolved and validated and forward them as pins all
         // the way to the transport. This stops the transport from re-resolving the host, closing
         // the DNS rebinding (TOCTOU) window where the host could flip to an internal IP after
@@ -264,6 +268,89 @@ fn model_catalog_error_to_api(error: ProviderModelCatalogError) -> ApiError {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use maekon_core::config_manager::ConfigManager;
+    use maekon_core::error::CoreError;
+    use maekon_core::models::storage_records::EgressLedgerRecord;
+    use maekon_core::ports::egress_ledger::EgressLedgerSink;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn denied_catalog_is_audited_before_resolution_or_credential_lookup() {
+        // The installed device policy is immutable and shared by all requests.
+        const CHILD: &str = "MAEKON_TEST_CATALOG_POLICY";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success()
+                    && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+                "{output:?}"
+            );
+            return;
+        }
+
+        #[derive(Default)]
+        struct Denials(AtomicUsize);
+        impl EgressLedgerSink for Denials {
+            fn record_egress(&self, row: &EgressLedgerRecord) -> Result<(), CoreError> {
+                assert_eq!(row.disposition, "blocked");
+                assert_eq!(row.destination, "ai.model_catalog");
+                assert_eq!(row.byte_count, 0);
+                self.0.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let policy = dir.path().join("managed.json");
+        std::fs::write(
+            &policy,
+            r#"{"schema_version":3,"provider_surfaces":{"allowed_hosts":[]}}"#,
+        )
+        .unwrap();
+        let manager =
+            ConfigManager::with_paths(dir.path().join("config.json"), Some(policy)).unwrap();
+        let ledger = Arc::new(Denials::default());
+        manager
+            .install_managed_ai_egress(ledger.clone(), |url| {
+                reqwest::Url::parse(url).ok()?.host_str().map(str::to_owned)
+            })
+            .unwrap();
+        let service = AiModelCatalogQueryService::new(AiModelCatalogWebContext {
+            config_manager: Some(manager),
+            secret_store: None,
+            secret_stores: None,
+            model_catalog_client: None,
+        });
+        // Without the policy check, the local path would try to read a saved
+        // credential and the integration path would run the internal-IP guard.
+        let mut req = ProviderModelsRequest {
+            provider_type: "openai".into(),
+            endpoint: Some("http://127.0.0.1/v1/models".into()),
+            surface: Some("llm_api".into()),
+            surface_id: Some("provider_surface.openai.direct_api".into()),
+            use_saved_secret: true,
+            api_key: String::new(),
+        };
+        let local = service.discover_provider_models(&req).await.unwrap_err();
+        assert!(matches!(local, ApiError::Coded { status: 403, .. }));
+        assert_eq!(ledger.0.load(Ordering::Relaxed), 1);
+
+        req.endpoint = Some("https://192.168.1.1/v1/models".into());
+        req.use_saved_secret = false;
+        let remote = service
+            .discover_provider_models_for_integration(&req)
+            .await
+            .unwrap_err();
+        assert!(matches!(remote, ApiError::Coded { status: 403, .. }));
+        assert_eq!(ledger.0.load(Ordering::Relaxed), 2);
+    }
+
     #[test]
     fn model_discovery_service_does_not_own_reqwest_transport() {
         let source = include_str!("ai_model_catalog_web_service.rs");
