@@ -17,7 +17,7 @@ export const Card = forwardRef<HTMLDivElement, CardProps>(
       <div
         ref={ref}
         className={cn(
-          radius.md,
+          radius.lg,
           motion.colors,
           cardVariants.variant[variant],
           cardVariants.padding[padding],

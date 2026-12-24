@@ -16,6 +16,8 @@ The goal is to keep the standalone trust model strict today, while making future
 ### 1) Update Integrity
 
 - `update.require_signature_verification` MUST stay enabled when updates are enabled.
+- Offline mode (`--offline` or `MAEKON_OFFLINE_MODE=1`) MUST NOT check for, download or install
+  updates, whatever `update.enabled` says. Startup skips the signature policy check only for this reason.
 - `update.signature_public_key` MUST be a valid Ed25519 public key (32-byte decoded payload).
 - Update artifacts MUST pass both SHA-256 and Ed25519 verification before extraction/install.
 - Signature/checksum sidecars (`.sig`, `.sha256`) MUST be generated and published with every release artifact.

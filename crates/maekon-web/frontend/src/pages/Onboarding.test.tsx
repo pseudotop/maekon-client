@@ -211,8 +211,8 @@ interface Backend {
   settings: AppSettings
   verify: ChatHttpVerificationStatus | 'reject'
   consentWriteError: unknown
-  /** null: the quit request goes through. */
-  quitError: unknown
+  /** null: the restart request goes through. */
+  restartError: unknown
   /** What readiness reports once a settings save lands. */
   readinessAfterSave: FeatureCapabilitySnapshot | null
   /** What readiness reports once a key check succeeds. */
@@ -228,7 +228,7 @@ function installBackend(overrides: Partial<Backend> = {}): Backend {
     settings: firstRunSettings(),
     verify: 'verified',
     consentWriteError: null,
-    quitError: null,
+    restartError: null,
     readinessAfterSave: null,
     readinessAfterVerify: null,
     ...overrides,
@@ -250,8 +250,8 @@ function installBackend(overrides: Partial<Backend> = {}): Backend {
         if (backend.verify === 'verified' && backend.readinessAfterVerify)
           backend.readiness = backend.readinessAfterVerify
         return Promise.resolve({ status: backend.verify })
-      case 'request_app_quit':
-        return backend.quitError ? Promise.reject(backend.quitError) : Promise.resolve(undefined)
+      case 'request_app_restart':
+        return backend.restartError ? Promise.reject(backend.restartError) : Promise.resolve(undefined)
       case 'complete_onboarding':
         return Promise.resolve(undefined)
       default:
@@ -587,8 +587,10 @@ describe('Onboarding', () => {
       expect(screen.getByTestId('onboarding-ai-restart')).toHaveTextContent(surface?.display_name ?? 'missing surface')
       expect(screen.queryByTestId('settings-chat-http-verify')).toBeNull()
       expect(screen.queryByTestId('onboarding-next')).toBeNull()
-      fireEvent.click(screen.getByTestId('onboarding-ai-quit'))
-      await waitFor(() => expect(invokedCommands()).toContain('request_app_quit'))
+      // #14325: Maekon restarts itself instead of asking the user to quit and reopen it.
+      fireEvent.click(screen.getByTestId('onboarding-ai-restart-now'))
+      await waitFor(() => expect(invokedCommands()).toContain('request_app_restart'))
+      expect(invokedCommands()).not.toContain('request_app_quit')
       expect(window.localStorage.getItem(ONBOARDING_STEP_STORAGE_KEY)).toBe('3')
       beforeRestart.unmount()
 
@@ -657,17 +659,23 @@ describe('Onboarding', () => {
       expect(screen.queryByTestId('onboarding-next')).toBeNull()
     })
 
-    it('keeps the restart card and says so when Maekon cannot quit itself', async () => {
-      installBackend({ consent: AI_CONSENT, readiness: SAVED_AWAITING_RESTART, quitError: new Error('tray is gone') })
+    it('keeps the restart card and says so when Maekon cannot restart itself', async () => {
+      installBackend({
+        consent: AI_CONSENT,
+        readiness: SAVED_AWAITING_RESTART,
+        restartError: new Error('event loop is gone'),
+      })
       startAt(3)
       renderOnboarding()
 
       await expectAiPhase('restart')
-      fireEvent.click(screen.getByTestId('onboarding-ai-quit'))
+      fireEvent.click(screen.getByTestId('onboarding-ai-restart-now'))
 
-      expect(await screen.findByTestId('onboarding-ai-quit-failed')).toHaveTextContent(en.onboarding.ai.quitFailed)
+      expect(await screen.findByTestId('onboarding-ai-restart-failed')).toHaveTextContent(
+        en.onboarding.ai.restartFailed,
+      )
       expect(providerSection()).toHaveAttribute('data-phase', 'restart')
-      expect(screen.getByTestId('onboarding-ai-quit')).toBeEnabled()
+      expect(screen.getByTestId('onboarding-ai-restart-now')).toBeEnabled()
       // Restarting by hand still resumes setup on this step.
       expect(window.localStorage.getItem(ONBOARDING_STEP_STORAGE_KEY)).toBe('3')
     })

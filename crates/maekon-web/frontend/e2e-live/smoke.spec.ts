@@ -247,11 +247,13 @@ test.describe('Navigation', () => {
     await openAuthenticatedPage(page, '/')
     await page.waitForLoadState('domcontentloaded')
 
-    const navigation = page.getByRole('navigation')
+    // The hub bar above the page is a second nav (#14175), so name the rail itself.
+    const navigation = page.locator('[data-shell-left-rail="activity-bar"]')
     await expect(navigation).toBeVisible()
+    // The rail holds the main group, Settings and Privacy (#13736).
     const navItems = navigation.locator('button[data-testid^="nav-"]')
+    await expect(navItems).toHaveCount(3)
     const navItemCount = await navItems.count()
-    expect(navItemCount).toBeGreaterThanOrEqual(5)
 
     for (let index = 0; index < navItemCount; index += 1) {
       await navItems.nth(index).click()

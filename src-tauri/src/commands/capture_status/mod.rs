@@ -45,7 +45,7 @@ fn capture_status_response(
         paused,
         indicator_visible,
         consent_granted: consent.screen_capture,
-        permitted: crate::scheduler::capture_permitted_now(&state.config, &consent, paused),
+        permitted: crate::scheduler::capture_permitted_now(&state.live_config(), &consent, paused),
     }
 }
 
@@ -344,12 +344,27 @@ pub(crate) mod tests {
 
     impl PauseFixture {
         pub(crate) fn new(granted: bool) -> Self {
+            Self::build(granted, false)
+        }
+
+        pub(crate) fn with_config_manager(granted: bool) -> Self {
+            Self::build(granted, true)
+        }
+
+        fn build(granted: bool, wire_config_manager: bool) -> Self {
             let runtime = tokio::runtime::Runtime::new().unwrap();
             let dir = tempfile::tempdir().unwrap();
             let storage = Arc::new(
                 maekon_storage::sqlite::SqliteStorage::open(&dir.path().join("pause.db"), 1, None)
                     .unwrap(),
             );
+            let config_manager = wire_config_manager.then(|| {
+                maekon_core::config_manager::ConfigManager::with_paths(
+                    dir.path().join("config.json"),
+                    None,
+                )
+                .unwrap()
+            });
             let consent = Arc::new(ConsentManager::new(dir.path().join("consent.json")));
             if granted {
                 consent
@@ -370,6 +385,7 @@ pub(crate) mod tests {
                 runtime_handle: runtime.handle().clone(),
                 background_runtime: crate::bootstrap_runtime::spawn_background_runtime().unwrap(),
                 config: maekon_core::config::AppConfig::default_config(),
+                config_manager,
                 storage,
                 update_control: None,
                 update_action_tx,
@@ -510,6 +526,75 @@ pub(crate) mod tests {
             .unwrap(),
             Some(false)
         );
+    }
+
+    #[test]
+    fn capture_status_and_overlay_follow_live_privacy_mode_independently_of_pause() {
+        let fixture = PauseFixture::with_config_manager(true);
+        let state = &fixture.state;
+        let cm = state
+            .config_manager
+            .as_ref()
+            .expect("fixture must carry a live ConfigManager");
+
+        assert!(
+            super::capture_status_response(state, false, true).permitted,
+            "positive control: permitted before Privacy Mode"
+        );
+        assert!(crate::magic_overlay::effective_capture_permitted(
+            state, false
+        ));
+
+        // Flip privacy_mode=true via ConfigManager (frozen boot-time state.config stays false).
+        cm.update_with(|cfg| {
+            cfg.vision.privacy_mode = true;
+            Ok(())
+        })
+        .expect("enable privacy mode");
+        assert!(!state.config.vision.privacy_mode);
+        assert!(
+            !super::capture_status_response(state, false, true).permitted,
+            "capture_status_response must reflect live Privacy Mode"
+        );
+        assert!(
+            !crate::magic_overlay::effective_capture_permitted(state, false),
+            "overlay effective_capture_permitted must reflect live Privacy Mode"
+        );
+        assert_eq!(
+            apply_capture_pause_request(state, CapturePauseRequest::Tray).unwrap(),
+            None,
+            "tray pause toggle is unavailable while Privacy Mode blocks capture"
+        );
+        assert!(
+            !state.capture_paused.load(Ordering::Acquire),
+            "Privacy Mode must not overwrite capture_paused"
+        );
+
+        // Toggle IPC capture_paused=true, then release Privacy Mode -> pause veto persists.
+        assert_eq!(
+            apply_capture_pause_request(state, CapturePauseRequest::Ipc).unwrap(),
+            Some(true)
+        );
+        cm.update_with(|cfg| {
+            cfg.vision.privacy_mode = false;
+            Ok(())
+        })
+        .expect("disable privacy mode");
+        assert!(state.capture_paused.load(Ordering::Acquire));
+        assert!(
+            !super::capture_status_response(state, true, true).permitted,
+            "releasing Privacy Mode must preserve independent capture_paused veto"
+        );
+
+        // Unpause -> capture status and overlay become permitted again.
+        assert_eq!(
+            apply_capture_pause_request(state, CapturePauseRequest::Ipc).unwrap(),
+            Some(false)
+        );
+        assert!(super::capture_status_response(state, false, true).permitted);
+        assert!(crate::magic_overlay::effective_capture_permitted(
+            state, false
+        ));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Claude subprocess session -- serial `-p` calls with `--session-id`/`--continue`.
+//! Claude subprocess session -- serial `-p` calls with `--session-id`, then `--resume`.
 
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -40,7 +40,7 @@ use crate::session_adapters::prompt_payload::{
 use crate::session_adapters::task_guard::AbortOnDropJoin;
 use crate::subprocess_provider::{
     append_session_tool_restriction_flags, classify_subprocess_error_with_redactions,
-    DetectedSubprocessCli, SubprocessKind,
+    disable_claude_attachments, DetectedSubprocessCli, SubprocessKind,
 };
 use tracing::debug;
 
@@ -99,7 +99,8 @@ impl ClaudeSubprocessSession {
         response_schema: Option<&serde_json::Value>,
     ) -> Result<Command, CoreError> {
         let turn = self.turn_count.load(Ordering::Relaxed);
-        let system_prompt = (turn == 0).then_some(self.system_prompt.as_ref()).flatten();
+        // Older CLI versions do not keep the system prompt when they resume.
+        let system_prompt = self.system_prompt.as_ref();
         let schema_json = response_schema.map(serde_json::Value::to_string);
 
         // Guard against the Windows CreateProcess command-line length limit.
@@ -125,6 +126,7 @@ impl ClaudeSubprocessSession {
         // from stdin, keeping PII (history + context + attachment previews) out
         // of the process table (ps/Activity Monitor /proc/cmdline).
         cmd.arg("-p").arg("-");
+        disable_claude_attachments(&mut cmd);
         cmd.arg("--output-format").arg("stream-json");
         cmd.arg("--verbose");
         cmd.arg("--include-partial-messages");
@@ -133,11 +135,14 @@ impl ClaudeSubprocessSession {
         append_session_tool_restriction_flags(&mut cmd, &self.surface.surface_id);
         self.policy.append_command_flags(&mut cmd);
         cmd.arg("--model").arg(&self.model);
-        cmd.arg("--session-id").arg(&self.cli_session_id);
-
-        if turn > 0 {
-            cmd.arg("--continue");
-        }
+        // `--session-id` only starts a conversation. `--continue` would take the newest one in
+        // the folder, which another session may have started.
+        let session_flag = if turn == 0 {
+            "--session-id"
+        } else {
+            "--resume"
+        };
+        cmd.arg(session_flag).arg(&self.cli_session_id);
 
         if let Some(sp) = system_prompt {
             cmd.arg("--system-prompt").arg(sp);
@@ -502,7 +507,7 @@ mod tests {
     fn build_command_rejects_oversized_argv_arguments() {
         let oversized_system_prompt = "x".repeat(MAX_ARGV_PROMPT_BYTES + 1);
         let session = session_with_system_prompt(Some(oversized_system_prompt));
-        // turn_count == 0 → the system prompt is emitted as a bare argv value.
+        // The system prompt is emitted as a bare argv value.
         let err = session
             .build_command(None)
             .expect_err("oversized argv arguments must be rejected");
@@ -521,15 +526,55 @@ mod tests {
             .expect("argv arguments at exactly the limit must be accepted");
     }
 
-    #[test]
-    fn build_command_disables_claude_tools_for_conversation_sessions() {
-        let session = session_with_system_prompt(None);
-        let command = session.build_command(None).expect("command builds");
-        let args: Vec<String> = command
+    fn args_of(command: &Command) -> Vec<String> {
+        command
             .as_std()
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
+            .collect()
+    }
+
+    #[test]
+    fn build_command_turns_attachments_off() {
+        let session = session_with_system_prompt(None);
+        let command = session.build_command(None).expect("command builds");
+
+        assert!(command
+            .as_std()
+            .get_envs()
+            .any(|(name, value)| name == "CLAUDE_CODE_DISABLE_ATTACHMENTS"
+                && value == Some("1".as_ref())));
+    }
+
+    /// The CLI refuses `--session-id` together with `--continue` or `--resume`.
+    #[test]
+    fn build_command_resumes_its_own_conversation_after_the_first_message() {
+        let session = session_with_system_prompt(Some("Answer briefly.".to_string()));
+        let has = |args: &[String], flag: &str, value: &str| {
+            args.windows(2)
+                .any(|pair| pair[0] == flag && pair[1] == value)
+        };
+
+        let first = args_of(&session.build_command(None).expect("first message"));
+        assert!(has(&first, "--session-id", &session.cli_session_id));
+        assert!(!first.iter().any(|arg| arg == "--resume"));
+
+        session.turn_count.store(1, Ordering::Relaxed);
+        let second = args_of(&session.build_command(None).expect("second message"));
+        assert!(has(&second, "--resume", &session.cli_session_id));
+        assert!(!second
+            .iter()
+            .any(|arg| arg == "--session-id" || arg == "--continue"));
+
+        for args in [&first, &second] {
+            assert!(has(args, "--system-prompt", "Answer briefly."));
+        }
+    }
+
+    #[test]
+    fn build_command_disables_claude_tools_for_conversation_sessions() {
+        let session = session_with_system_prompt(None);
+        let args = args_of(&session.build_command(None).expect("command builds"));
 
         assert!(
             args.iter().any(|arg| arg == "--tools="),
@@ -537,7 +582,7 @@ mod tests {
         );
         assert!(
             !args.iter().any(|arg| arg == "--no-session-persistence"),
-            "conversation sessions keep --session-id/--continue semantics"
+            "a conversation has to be saved to be resumed"
         );
     }
 }

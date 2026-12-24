@@ -262,6 +262,10 @@ export interface AiSessionSettings {
   health_check_interval_secs: number
   /** Exact u64 decimal string; zero means unlimited; omission or null preserves the stored allowance. */
   daily_token_budget?: string | null
+  /** ACP execution mode new CLI chats start in; only modes that keep asking are accepted (#14325). */
+  acp_mode?: string | null
+  /** ACP thinking level new CLI chats start with (#14325). */
+  acp_thought_level?: string | null
 }
 
 export interface SuggestionSettings {

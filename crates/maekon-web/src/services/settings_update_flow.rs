@@ -539,4 +539,61 @@ mod tests {
             "config must retain the goal owned by the dedicated goals endpoint",
         );
     }
+
+    #[tokio::test]
+    async fn apply_enforces_managed_storage_retention_window_and_budget() {
+        use maekon_core::config::ManagedStorage;
+
+        let dir = TempDir::new().unwrap();
+        let cfg_path = dir.path().join("config.json");
+        let managed_path = dir.path().join("managed.json");
+        let managed = ManagedConfig {
+            storage: ManagedStorage {
+                min_retention_days: Some(14),
+                max_retention_days: Some(60),
+                max_storage_mb: Some(500),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        std::fs::write(&managed_path, serde_json::to_string(&managed).unwrap()).unwrap();
+
+        let cm = ConfigManager::with_paths(cfg_path, Some(managed_path)).unwrap();
+        let flow = flow_for(cm.clone());
+
+        for (bad_days, bad_mb, expected_field) in [
+            (7, 500, "storage.min_retention_days"),
+            (90, 500, "storage.max_retention_days"),
+            (30, 1_000, "storage.max_storage_mb"),
+        ] {
+            let settings = AppSettings {
+                retention_days: bad_days,
+                max_storage_mb: bad_mb,
+                ..Default::default()
+            };
+            let err = flow
+                .apply(&settings)
+                .await
+                .expect_err("locked storage policy violation must be rejected");
+            match err {
+                ApiError::BadRequest(msg) => {
+                    assert!(msg.contains(expected_field), "msg: {msg}");
+                    assert!(msg.contains("administrator"), "msg: {msg}");
+                }
+                other => panic!("expected BadRequest, got {other:?}"),
+            }
+        }
+        assert_eq!(cm.get().storage.retention_days, 30);
+        assert_eq!(cm.get().storage.max_storage_mb, 500);
+
+        let compliant = AppSettings {
+            retention_days: 45,
+            max_storage_mb: 500,
+            ..Default::default()
+        };
+        flow.apply(&compliant)
+            .await
+            .expect("retention change inside managed window must succeed");
+        assert_eq!(cm.get().storage.retention_days, 45);
+    }
 }

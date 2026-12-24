@@ -12,12 +12,16 @@
  * literal shown verbatim to a Korean user. Mapping them to UI-namespaced keys
  * here keeps the wire catalog honest while still localizing the message.
  *
- * The seven entries are the complete set of out-of-registry Tauri-layer codes
+ * The eight entries are the complete set of out-of-registry Tauri-layer codes
  * on this HEAD; `is_err_hedge`-style drift is caught by
  * `__tests__/tauriIpcErrors.test.ts`, which pins every mapped key across all
  * five locale files.
  *
  * - `auth.*` (`commands/auth.rs`) — introduced by #9459.
+ * - `auth.reauth_required` (`commands/reauth.rs`) — #14318: a re-auth settings
+ *   change that weakens the gate needs a fresh re-authentication first. The
+ *   web capture-history gate sends the same code over HTTP, and an
+ *   `ApiClientError` passes `isIpcError`, so the copy fits both surfaces.
  * - `storage.unavailable` (`commands/consent.rs::erase_all_local_data`) —
  *   GDPR Art. 17 erasure could not verify frame deletion. #9492 folded it in;
  *   it was the last of the four still rendering its Rust literal.
@@ -38,6 +42,7 @@ export const TAURI_IPC_ERROR_KEYS: Readonly<Record<string, string>> = {
   'auth.invalid_arguments': 'settings.account.login.errors.invalidArguments',
   'auth.token_manager_unavailable': 'settings.account.login.errors.tokenManagerUnavailable',
   'auth.feature_disabled': 'settings.account.login.notAvailable',
+  'auth.reauth_required': 'reauth.errors.required',
   'storage.unavailable': 'errors.ipc.storageUnavailable',
   'handoff.rejected': 'errors.ipc.handoffRejected',
   'handoff.no_handler': 'errors.ipc.handoffNoHandler',

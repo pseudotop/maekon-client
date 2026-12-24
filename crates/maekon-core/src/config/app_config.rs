@@ -140,6 +140,7 @@ impl AppConfig {
                 heartbeat_interval_ms: default_heartbeat_interval_ms(),
                 idle_threshold_secs: default_idle_threshold_secs(),
                 process_interval_secs: default_process_interval_secs(),
+                activity_events_enabled: true,
                 process_monitoring: true,
                 input_activity: true,
                 upload_enabled: false,

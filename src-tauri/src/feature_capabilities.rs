@@ -6,7 +6,7 @@ use std::time::Duration;
 use crate::runtime_state::SecretBackendCapabilities;
 use crate::subprocess_provider::{
     cli_discovery_report_for_detected, probe_for_surface_id, probe_known_cli_surfaces,
-    runtime_ready_for_surface, runtime_supported_for_surface, ProbedSubprocessCli,
+    runtime_ready_for_surface, runtime_supported_for_surface, CliProbeCache, ProbedSubprocessCli,
     SubprocessCliAuthStatus, SubprocessCliDependencyStatus, SubprocessCliDiscoveryReport,
 };
 use maekon_api_contracts::provider_specs::{
@@ -140,7 +140,10 @@ pub struct ProviderEndpointProbeResult {
     pub status_copy_key: Option<String>,
 }
 
-pub struct FeatureCapabilityState(pub SecretBackendCapabilities);
+pub struct FeatureCapabilityState {
+    pub(crate) secret_backend: SecretBackendCapabilities,
+    pub(crate) cli_probes: CliProbeCache,
+}
 
 pub(crate) struct ProviderCliDiagnosticsSnapshotProvider {
     secret_backend: SecretBackendCapabilities,
@@ -226,7 +229,7 @@ pub async fn build_feature_capability_snapshot(
     build_feature_capability_snapshot_with_probes(secret_backend, &detected_surfaces).await
 }
 
-async fn build_feature_capability_snapshot_with_probes(
+pub(crate) async fn build_feature_capability_snapshot_with_probes(
     secret_backend: &SecretBackendCapabilities,
     detected_surfaces: &[ProbedSubprocessCli],
 ) -> FeatureCapabilitySnapshot {
@@ -590,10 +593,23 @@ fn direct_http_runtime_status(
     None
 }
 
+// Use the same URL implementation as the HTTP clients. Never accept an
+// alternate scheme or credentials in the authority as an allowed destination.
+pub(crate) fn ai_http_host(endpoint: &str) -> Option<String> {
+    let url = reqwest::Url::parse(endpoint).ok()?;
+    match (url.scheme(), url.username(), url.password()) {
+        ("https" | "http", "", None) => url.host_str().map(str::to_owned),
+        _ => None,
+    }
+}
+
 async fn probe_surface_http_reachability_at_url(
     surface: &ProviderSurfaceSpec,
     probe_url: &str,
 ) -> Result<bool, String> {
+    maekon_core::config_manager::AiEgress::Probe
+        .check(probe_url)
+        .map_err(|error| error.to_string())?;
     let probe = surface.availability_probe.as_ref().ok_or_else(|| {
         format!(
             "Surface '{}' is missing availability_probe.",
@@ -1123,6 +1139,35 @@ fn dependency_status_wire(value: SubprocessCliDependencyStatus) -> &'static str 
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    #[test]
+    fn transport_uses_the_parsed_host_only() {
+        for (url, expected) in [
+            (
+                "https://EU.example.org:8443/v1?next=us.example.org",
+                "eu.example.org",
+            ),
+            ("http://[::1]:1234/api", "[::1]"),
+            ("https://[0:0:0:0:0:0:0:1]/", "[::1]"),
+            (
+                "https://allowed.test.evil.test/#allowed.test",
+                "allowed.test.evil.test",
+            ),
+            ("https://127.1:1234/api", "127.0.0.1"),
+        ] {
+            assert_eq!(ai_http_host(url).as_deref(), Some(expected));
+        }
+        for invalid in [
+            "https://allowed.test@other.test/",
+            "https://:secret@allowed.test/",
+            "ftp://allowed.test",
+            "https://",
+            "//allowed.test",
+            "garbage",
+        ] {
+            assert!(ai_http_host(invalid).is_none());
+        }
+    }
 
     fn backend_caps(
         oauth_available: bool,

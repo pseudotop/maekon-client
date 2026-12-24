@@ -454,6 +454,76 @@ impl SqliteStorage {
         Ok(changed > 0)
     }
 
+    /// Restore an acted, dismissed, or deferred unified suggestion back to `pending`.
+    /// Returns `true` if an undoable row was transitioned back to `pending`.
+    pub fn restore_unified_suggestion_pending(
+        &self,
+        suggestion_id: &str,
+    ) -> Result<bool, StorageError> {
+        self.conn.write_lock().run(false, |conn| {
+            let hlc = self
+                .clock
+                .next(conn)
+                .map_err(|e| StorageError::Internal(format!("hlc stamp (undo): {e}")))?;
+            let changed = conn
+                .execute(
+                    "UPDATE suggestions \
+                     SET acted_at = NULL, \
+                         dismissed_at = NULL, \
+                         state = 'pending', \
+                         resurface_at = NULL, \
+                         hlc_wall_ms = CASE WHEN source = 'LLM_SERVER' THEN hlc_wall_ms ELSE ?2 END, \
+                         hlc_counter = CASE WHEN source = 'LLM_SERVER' THEN hlc_counter ELSE ?3 END, \
+                         origin_device_id = CASE WHEN source = 'LLM_SERVER' THEN origin_device_id ELSE ?4 END \
+                     WHERE suggestion_id = ?1 \
+                       AND (acted_at IS NOT NULL OR dismissed_at IS NOT NULL OR state != 'pending')",
+                    rusqlite::params![suggestion_id, hlc.wall_ms, hlc.counter, hlc.device_id],
+                )
+                .map_err(|e| {
+                    StorageError::Internal(format!("suggestion undo restore failure: {e}"))
+                })?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Persist user-refined inline suggestion content before recording acceptance.
+    pub fn update_unified_suggestion_content(
+        &self,
+        suggestion_id: &str,
+        content: &str,
+    ) -> Result<bool, StorageError> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Ok(false);
+        }
+        self.conn.write_lock().run(false, |conn| {
+            let hlc = self
+                .clock
+                .next(conn)
+                .map_err(|e| StorageError::Internal(format!("hlc stamp (edit): {e}")))?;
+            let changed = conn
+                .execute(
+                    "UPDATE suggestions \
+                     SET content = ?2, \
+                         hlc_wall_ms = CASE WHEN source = 'LLM_SERVER' THEN hlc_wall_ms ELSE ?3 END, \
+                         hlc_counter = CASE WHEN source = 'LLM_SERVER' THEN hlc_counter ELSE ?4 END, \
+                         origin_device_id = CASE WHEN source = 'LLM_SERVER' THEN origin_device_id ELSE ?5 END \
+                     WHERE suggestion_id = ?1",
+                    rusqlite::params![
+                        suggestion_id,
+                        trimmed,
+                        hlc.wall_ms,
+                        hlc.counter,
+                        hlc.device_id
+                    ],
+                )
+                .map_err(|e| {
+                    StorageError::Internal(format!("suggestion content update failure: {e}"))
+                })?;
+            Ok(changed > 0)
+        })
+    }
+
     /// Check whether LLM_SERVER suggestions exist within the given lookback
     /// window. Used by the analysis loop to suppress local analysis when the
     /// server is actively sending suggestions.
@@ -744,5 +814,66 @@ impl SqliteStorage {
             debug!(id = %suggestion.suggestion_id, state, "suggestion persisted with state");
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::Utc;
+    use maekon_core::models::suggestion::{Priority, Suggestion, SuggestionSource, SuggestionType};
+
+    fn sample(id: &str, content: &str) -> Suggestion {
+        Suggestion {
+            suggestion_id: id.to_string(),
+            suggestion_type: SuggestionType::WorkGuidance,
+            content: content.to_string(),
+            priority: Priority::Medium,
+            confidence_score: 0.9,
+            relevance_score: 0.85,
+            is_actionable: true,
+            created_at: Utc::now(),
+            expires_at: None,
+            source: SuggestionSource::LlmLocal,
+            reasoning: None,
+            context_scope: None,
+        }
+    }
+
+    #[test]
+    fn restore_pending_and_update_content_cover_lifecycle_transitions() {
+        let s = SqliteStorage::open_in_memory(30).unwrap();
+        s.save_rule_suggestion_sync(&sample("acted-1", "Acted"))
+            .unwrap();
+        s.save_rule_suggestion_sync(&sample("dismissed-1", "Dismissed"))
+            .unwrap();
+        let until = Some("2099-01-01T00:00:00Z");
+        s.save_suggestion_with_state(&sample("deferred-1", "Deferred"), "deferred", until)
+            .unwrap();
+        s.save_rule_suggestion_sync(&sample("pending-1", "Original body"))
+            .unwrap();
+
+        assert!(s.mark_unified_suggestion_acted("acted-1").unwrap());
+        assert!(s.dismiss_unified_suggestion("dismissed-1").unwrap());
+        assert!(!s.restore_unified_suggestion_pending("pending-1").unwrap());
+        assert!(!s.restore_unified_suggestion_pending("missing-id").unwrap());
+        assert_eq!(s.list_suggestions(10).unwrap().len(), 1);
+
+        assert!(!s
+            .update_unified_suggestion_content("pending-1", "   \n\t ")
+            .unwrap());
+        assert_eq!(s.list_suggestions(10).unwrap()[0].content, "Original body");
+        assert!(!s
+            .update_unified_suggestion_content("missing-id", "Updated")
+            .unwrap());
+        assert!(s
+            .update_unified_suggestion_content("pending-1", "  Refined draft  ")
+            .unwrap());
+        assert_eq!(s.list_suggestions(10).unwrap()[0].content, "Refined draft");
+
+        assert!(s.restore_unified_suggestion_pending("acted-1").unwrap());
+        assert!(s.restore_unified_suggestion_pending("dismissed-1").unwrap());
+        assert!(s.restore_unified_suggestion_pending("deferred-1").unwrap());
+        assert_eq!(s.list_suggestions(10).unwrap().len(), 4);
     }
 }

@@ -279,6 +279,7 @@
     "readyToInstall": "准备安装",
     "error": "错误",
     "statusUnavailable": "无法获取更新状态",
+    "turnedOff": "更新检查已关闭。请在设置中开启，然后重启应用。离线模式下不会检查更新。",
     "statusCheckFailed": "无法获取更新信息。请检查网络或服务器状态后重试。",
     "actionFailed": "无法完成更新操作。请重试。",
     "technicalDetails": "技术详情",
@@ -350,7 +351,8 @@
     "missing": "未捕获此帧的截图。",
     "unavailable": "截图暂时不可用。",
     "retry": "重试",
-    "short": "不可用"
+    "short": "不可用",
+    "unread": "为保护个人信息，此画面已缩小到无法辨认文字后保存。"
   },
   "timeline": {
     "annotations": "备注",
@@ -413,7 +415,8 @@
       "title": "屏幕上的内容",
       "axis": "活动区间",
       "empty": "此范围内没有活动区间。区间在周期性检查点写入，因此最近的范围可能仍为空。",
-      "filtered": "正在显示所选区间的帧。再次点击可查看整个范围。"
+      "filtered": "正在显示所选区间的帧。再次点击可查看整个范围。",
+      "privacyGapLegend": "斜线区间：已暂停或隐私排除保护"
     }
   },
   "settings": {
@@ -629,6 +632,22 @@
     "language": "语言",
     "appearanceTitle": "外观主题",
     "appearanceDarkModeDesc": "在整个仪表板中使用深色主题。首次启动时遵循操作系统设置。",
+    "appearancePaletteLabel": "选择适合办公场景的工作室表面主题，更改将立即同步到所有窗口。",
+    "themeSystemName": "跟随系统设置",
+    "themeSystemDesc": "日间使用暖白纸张，夜间自动切换为精工黑曜石。",
+    "themeWarmName": "暖白纸张（推荐）",
+    "themeWarmDesc": "柔和护眼的米白纸感浅色主题，适合长时间表格与文档办公。",
+    "themeDaylightName": "日光银灰",
+    "themeDaylightDesc": "清爽明快的珍珠银浅色主题，具备锐利的炭黑对比度。",
+    "themeMistName": "柔雾石板",
+    "themeMistDesc": "与 Windows 11 桌面自然融合的沉稳冷灰蓝调。",
+    "themeObsidianName": "精工黑曜石",
+    "themeObsidianDesc": "适合夜间专注工作的深邃暖石墨深色主题。",
+    "shortcutHintsLabel": "显示键盘快捷键提示",
+    "shortcutHintsDesc": "在操作按钮旁显示按键提示，默认关闭以保持界面清爽。",
+    "technicalDetailsLabel": "技术详情",
+    "technicalDetailsToggleLabel": "默认展开技术详情",
+    "technicalDetailsToggleDesc": "自动展开诊断代码、文件哈希与进程详情等高级信息。",
     "korean": "한국어",
     "english": "English",
     "storageStats": "存储统计",
@@ -754,7 +773,7 @@
     "piiBasic": "基础 - 电子邮件、电话号码",
     "piiStandard": "标准 - + 信用卡号、身份证号",
     "piiStrict": "严格 - + API 密钥、IP、路径",
-    "piiDesc": "对采集数据中的个人信息进行脱敏处理",
+    "piiDesc": "保存前对个人信息进行脱敏处理。未检查文字的画面会缩小到无法辨认后再保存。",
     "excludedApps": "排除的应用（逗号分隔）",
     "excludedAppsRetroactiveNote": "在此添加应用不仅会阻止今后的捕获，还会删除已记录的该应用历史数据——截图、事件以及派生的 AI 摘要和嵌入向量。",
     "excludedAppsPlaceholder": "1Password, Discord, Slack",
@@ -857,7 +876,12 @@
       "acpDiscoveryFailed": "无法发现 ACP CLI 选项。请确认已安装并可访问 `agy`。",
       "acpNoModels": "CLI 未返回可用模型。",
       "acpMode": "执行模式",
-      "acpThoughtLevel": "思考深度"
+      "acpThoughtLevel": "思考深度",
+      "acpModeKeepsAsking": "仅显示 CLI 在修改文件或运行命令前仍会询问的模式。",
+      "ollamaFindingModels": "正在查找 Ollama 中已安装的模型…",
+      "ollamaNoModels": "Ollama 中还没有模型。请运行 `ollama pull {{model}}`，然后重新查找。",
+      "ollamaUnreachable": "无法连接 localhost:11434 上的 Ollama。请启动 Ollama 后重新查找，或直接输入模型名称。",
+      "ollamaFindAgain": "重新查找"
     },
     "viewSetupGuide": "查看设置向导",
     "viewSetupGuideDesc": "重新打开首次运行的设置向导。",
@@ -1266,7 +1290,7 @@
     "deleteAllDesc": "永久删除所有已采集数据。此操作不可撤销。",
     "deleteAllButton": "删除全部数据",
     "dataInfoTitle": "数据采集说明",
-    "dataInfo1": "所有数据仅存储在本地计算机上，不会发送到外部",
+    "dataInfo1": "记录保存在这台计算机上，只会通过已开启的连接发送到外部",
     "dataInfo2": "截图中的敏感信息（电子邮件、信用卡号等）会自动脱敏",
     "dataInfo3": "设置数据保留期限后，过期数据将被自动删除",
     "dataInfo4": "您可以随时在此页面查看和删除已采集的数据",
@@ -1486,7 +1510,11 @@
     "enter": "确认选择",
     "closeHint": "按 Esc 关闭",
     "toggleSidebar": "切换侧边栏",
-    "commandPalette": "命令面板"
+    "commandPalette": "命令面板",
+    "closeToTray": "最小化到托盘",
+    "quickSettings": "打开快速设置",
+    "taskDrawer": "切换后台任务抽屉",
+    "jumpHubs": "切换工作区中心 (1-4)"
   },
   "heatmap": {
     "title": "活动热力图",
@@ -1614,6 +1642,7 @@
   "backup": {
     "title": "备份 / 恢复",
     "description": "以 JSON 文件备份和恢复您的设置和数据。",
+    "scope": "不包含屏幕图像。帧元数据只保存截取时间、应用名称、窗口标题和识别出的文字，标题和文字中的个人信息会被掩码处理。",
     "includeData": "包含的数据",
     "settings": "设置",
     "tags": "标签",
@@ -2052,7 +2081,10 @@
         "providerError": "提供商未能完成回复。请检查 API 密钥和模型，然后重试。",
         "timeout": "提供商未在 30 秒内回复。请重试。",
         "failed": "Maekon 无法执行验证。请重试。"
-      }
+      },
+      "restartAction": "重新启动 Maekon",
+      "restartSaveFirst": "请先保存更改。重新启动会丢失未保存的更改。",
+      "restartFailed": "无法重新启动 Maekon。请从菜单栏或系统托盘退出，然后重新打开。"
     }
   },
   "focus": {
@@ -2455,7 +2487,9 @@
     }
   },
   "summaryProvenance": {
-    "digest": { "heuristic": "规则摘要" },
+    "digest": {
+      "heuristic": "规则摘要"
+    },
     "aiSegmentSummary": "AI 片段摘要",
     "aiSegmentUnavailable": "AI 片段摘要不可用",
     "aiDailyNarrative": "AI 每日叙述",
@@ -2804,10 +2838,10 @@
       "saving": "正在保存提供商…",
       "saveFailed": "无法保存提供商",
       "restartTitle": "重新启动 Maekon 以完成连接",
-      "restartDesc": "提供商已保存，重新启动后生效。退出 Maekon 并再次打开后，设置会从这一步继续，你可以在这里检查密钥。",
+      "restartDesc": "提供商已保存，重新启动后生效。Maekon 会自动关闭并重新打开，设置会从这一步继续，你可以在这里检查密钥。",
       "savedProvider": "已保存的提供商：{{name}}",
-      "quitButton": "退出 Maekon",
-      "quitFailed": "无法退出 Maekon。请从菜单栏或系统托盘退出，然后重新打开。",
+      "restartButton": "重新启动 Maekon",
+      "restartFailed": "无法重新启动 Maekon。请从菜单栏或系统托盘退出，然后重新打开。",
       "restartLater": "稍后重新启动",
       "changeProvider": "选择其他提供商",
       "blockedTitle": "暂时无法使用 AI",
@@ -3542,7 +3576,11 @@
     "errors": {
       "cancelled": "验证已取消。",
       "biometricUnavailable": "生物识别验证不可用。请输入您的 PIN。",
-      "failed": "验证失败，请重试。"
+      "failed": "验证失败，请重试。",
+      "required": "请先验证身份，然后重试。",
+      "wrongPin": "PIN 不正确。",
+      "pinLockedSeconds": "PIN 错误次数过多。请在 {{seconds}} 秒后重试。",
+      "pinLockedMinutes": "PIN 错误次数过多。请在 {{minutes}} 分钟后重试。"
     },
     "settings": {
       "sectionTitle": "捕获历史记录重新验证",
@@ -3563,11 +3601,18 @@
       "pinTooShort": "PIN 至少需要 4 个字符。",
       "pinSaved": "PIN 已保存。",
       "pinRemoved": "PIN 已删除。",
+      "confirmTitle": "验证身份",
+      "confirmDescription": "更改捕获历史记录的保护设置前，请先验证身份。",
+      "confirmReason": "更改捕获历史记录的保护设置",
       "save": "保存",
       "cancel": "取消",
       "biometricAvailable": "此设备支持{{kind}}。",
       "biometricUnavailable": "此设备不支持生物识别验证；请使用 PIN。"
-    }
+    },
+    "vaultBadge": "个人记录已锁定",
+    "vaultReassurance": "防止离开座位时他人查看您的历史画面。所有记录仅保存在本电脑中。",
+    "unlockedStatus": "记录已解锁 · 离开后 {{minutes}} 分钟内自动锁定",
+    "lockNow": "立即锁定"
   },
   "durableTasks": {
     "loading": "正在加载任务…",
@@ -3733,7 +3778,10 @@
     "description": "在本地审核和编辑合成分配草稿，然后打开邮件撰写窗口供人工最终决定。",
     "providerZero": "加载、编辑和保存不会调用邮件提供商。只有明确的审核操作会请求系统打开撰写窗口；Maekon绝不发送。",
     "externalBadge": "外部合成联系人",
-    "source": { "title": "从已确认分配加载", "receipt": "分配回执ID" },
+    "source": {
+      "title": "从已确认分配加载",
+      "receipt": "分配回执ID"
+    },
     "fields": {
       "organization": "外部组织",
       "contact": "外部联系人",
@@ -3741,7 +3789,11 @@
       "subject": "主题",
       "body": "正文"
     },
-    "editor": { "title": "本地可编辑草稿", "saved": "已保存到当前应用会话", "unsaved": "未保存的本地更改" },
+    "editor": {
+      "title": "本地可编辑草稿",
+      "saved": "已保存到当前应用会话",
+      "unsaved": "未保存的本地更改"
+    },
     "stale": {
       "body": "分配或合作方关系已更改。编辑和交接已锁定；请用最新确认回执重新生成或取消。",
       "latestReceipt": "最新确认分配回执ID"
@@ -3753,7 +3805,11 @@
       "noAttachment": "不会自动附加XLSX或其他文件。",
       "opened": "系统已接受撰写请求。Maekon没有发送消息。"
     },
-    "actions": { "generate": "生成草稿", "regenerate": "用最新回执重新生成", "reviewInMail": "在邮件应用中审核" },
+    "actions": {
+      "generate": "生成草稿",
+      "regenerate": "用最新回执重新生成",
+      "reviewInMail": "在邮件应用中审核"
+    },
     "errors": {
       "load": "无法加载或重新生成草稿。请检查登录账户、同意状态和回执。",
       "save": "无法保存本地会话副本。",
@@ -3772,11 +3828,23 @@
       "title": "原生文件边界",
       "body": "组织、映射和分配由服务器解析。输入模板和输出文件由原生对话框选择；WebView 不传递路径或 bearer token。"
     },
-    "source": { "title": "已确认分配", "receipt": "分配回执 ID" },
-    "actions": { "generate": "选择模板并创建草稿", "running": "准备中…" },
+    "source": {
+      "title": "已确认分配",
+      "receipt": "分配回执 ID"
+    },
+    "actions": {
+      "generate": "选择模板并创建草稿",
+      "running": "准备中…"
+    },
     "states": {
-      "running": { "title": "正在准备合成草稿", "body": "在原生文件选择前检查服务器门禁。" },
-      "error": { "title": "无法创建草稿", "body": "请检查登录、回执新鲜度、模板安全性和服务状态，然后重试。" },
+      "running": {
+        "title": "正在准备合成草稿",
+        "body": "在原生文件选择前检查服务器门禁。"
+      },
+      "error": {
+        "title": "无法创建草稿",
+        "body": "请检查登录、回执新鲜度、模板安全性和服务状态，然后重试。"
+      },
       "unsafeWorkbook": {
         "title": "工作簿安全检查失败",
         "body": "未保留输出。请检查所选模板和输出位置后重试。代码：{{code}}"
@@ -3793,9 +3861,18 @@
         "title": "尚未确认服务器上传状态",
         "body": "已确认此分配的本地文件和持久回执，详情如下。尚未确认服务器登记状态。重试前请检查登记状态。"
       },
-      "cancelled": { "title": "未创建文件", "body": "已取消原生选择器，未创建输出或回执。" },
-      "rejected": { "title": "服务器门禁拒绝了草稿", "body": "未写入工作簿。原因：{{reason}}" },
-      "headerDrift": { "title": "模板表头已变化", "body": "未写入输出。首个不匹配列：{{column}}" },
+      "cancelled": {
+        "title": "未创建文件",
+        "body": "已取消原生选择器，未创建输出或回执。"
+      },
+      "rejected": {
+        "title": "服务器门禁拒绝了草稿",
+        "body": "未写入工作簿。原因：{{reason}}"
+      },
+      "headerDrift": {
+        "title": "模板表头已变化",
+        "body": "未写入输出。首个不匹配列：{{column}}"
+      },
       "produced": {
         "title": "已创建合成 XLSX 草稿",
         "body": "作为演示证据使用前，请检查本地文件和以下固定哈希。",
@@ -3956,5 +4033,174 @@
   "agent": {
     "approvalTitle": "代理操作审批",
     "approvalTitleWithProvider": "{{provider}} 审批"
+  },
+  "luminaShell": {
+    "hubNavLabel": "工作区中心",
+    "hubCommandPrefix": "中心",
+    "backToWorkspace": "返回工作画面",
+    "showShortcutHintsToggle": "在按钮上显示快捷键提示",
+    "quickSettingsTitle": "快速设置",
+    "quickSettingsSubtitle": "无需离开当前画面即可调整常用设置。",
+    "quickSettingsShortcut": "快速设置 ({{key}},)",
+    "quickSettingsSearch": "筛选设置类别...",
+    "quickSettingsSavedState": "所有更改已保存",
+    "openFullSettings": "打开完整设置页面",
+    "statusBarTasks": "任务",
+    "taskDrawerTitle": "后台任务",
+    "taskDrawerClearCompleted": "清除已完成",
+    "taskDrawerEmptyTitle": "当前没有运行中的后台任务",
+    "taskDrawerEmptyHint": "导出、诊断和同步任务启动后会在此处显示进度，不会遮挡当前画面。",
+    "taskStatusRunning": "进行中",
+    "taskStatusCompleted": "已完成",
+    "taskStatusFailed": "需要关注",
+    "hubs": {
+      "now": {
+        "label": "今日",
+        "subtitle": "今日概览、专注度、待办与辅导",
+        "tabs": {
+          "overview": "概览",
+          "focus": "专注",
+          "tasks": "待办",
+          "coaching": "辅导",
+          "reports": "报告"
+        }
+      },
+      "memory": {
+        "label": "记录",
+        "subtitle": "时间线、即时搜索、回放与 AI 问答",
+        "tabs": {
+          "timeline": "时间线",
+          "search": "搜索",
+          "replay": "回放",
+          "chat": "询问 AI"
+        }
+      },
+      "automate": {
+        "label": "自动化",
+        "subtitle": "重复工作助手、剧本与文档草稿",
+        "tabs": {
+          "automation": "规则",
+          "playbooks": "剧本",
+          "recalibration": "活动校准",
+          "drafts": "文档草稿"
+        }
+      },
+      "shield": {
+        "label": "守护",
+        "subtitle": "本地数据控制、外发台账、审计与应用状态",
+        "tabs": {
+          "privacy": "数据保护",
+          "egress": "外发记录",
+          "audit": "审计与策略",
+          "system": "更新与支持"
+        }
+      }
+    },
+    "statusBarJobs": "后台作业",
+    "statusBarJobsHint": "后台作业 (Ctrl+J)",
+    "jobOpenExport": "打开备份",
+    "jobOpenDraft": "打开草稿",
+    "jobOpenUpdates": "打开更新",
+    "jobBackupRunning": "正在创建本地备份归档",
+    "jobBackupCompleted": "本地备份已下载",
+    "jobBackupFailed": "本地备份失败",
+    "jobRestoreRunning": "正在恢复备份归档",
+    "jobRestoreCompleted": "备份归档已恢复",
+    "jobRestoreFailed": "备份恢复失败",
+    "jobExportRunning": "正在导出完整可携数据归档",
+    "jobExportCompleted": "完整数据归档已导出",
+    "jobExportFailed": "完整数据导出失败",
+    "jobWbsRunning": "正在生成 WBS 工作簿草稿",
+    "jobWbsCompleted": "WBS 工作簿草稿已就绪",
+    "jobWbsFailed": "WBS 工作簿草稿生成失败",
+    "jobUpdateRunning": "正在检查并应用更新",
+    "jobUpdateCompleted": "更新检查已完成",
+    "jobUpdateFailed": "更新操作失败"
+  },
+  "luminaOverlay": {
+    "handoffBannerLabel": "从桌面轻提示继续编辑",
+    "handoffBadge": "接续自桌面建议",
+    "handoffCopyDraft": "复制草稿",
+    "handoffCopied": "已复制",
+    "handoffDraftLabel": "可编辑建议草稿",
+    "showInlinePreview": "预览并润色内容",
+    "hideInlinePreview": "收起内联预览",
+    "inlineEditorLabel": "编辑建议备注",
+    "inlineDiffModified": "已在本地修改",
+    "inlineDiffOriginal": "原始建议",
+    "refineInStudio": "在工作台打开",
+    "whisperPeekMode": "收起为单行轻提示",
+    "whisperExpand": "展开建议面板",
+    "whisperExpandShort": "查看",
+    "whisperPeekReady": "有 {{count}} 条建议待查看",
+    "undoReceiptAccepted": "已接受 · 剩余 {{seconds}} 秒可撤销",
+    "undoReceiptSnoozed": "已稍后提醒 · 剩余 {{seconds}} 秒可撤销",
+    "undoAction": "撤销",
+    "toastUndone": "已撤销刚才的操作",
+    "confirmPlainSummary": "允许 Maekon 在此设备上运行“{{process}}”吗？",
+    "confirmSafetyHint": "未经批准不会执行任何操作。随时按 Esc 即可安全拒绝。",
+    "confirmTechnicalArgs": "命令参数详情 ({{count}})",
+    "haloPrivacyTitle": "隐私保护与暂停",
+    "haloPrivacyAssurance": "敏感窗口与密码始终保留在本地并受到保护。",
+    "haloPause30m": "暂停 30 分钟",
+    "haloResumeNow": "立即恢复",
+    "haloResumeSoon": "将在 {{seconds}} 秒后恢复",
+    "haloExtend30m": "延长 30 分钟",
+    "haloOpenPrivacy": "排除规则",
+    "handoffContinueInChat": "在 AI 聊天中继续"
+  },
+  "luminaHubs": {
+    "autoStash": {
+      "bannerTitle": "继续编写已暂存的草稿",
+      "bannerDescription": "未保存关闭的编辑内容已自动暂存在本电脑中，不会丢失。",
+      "countBadge": "已暂存 {{count}} 项",
+      "kindEmail": "邮件草稿",
+      "kindWbs": "表格草稿",
+      "resumeAction": "继续编写",
+      "dismissAria": "清除暂存草稿",
+      "restoredNotice": "已恢复未保存的草稿修改。请核对并点击“保存”后再在邮件应用中打开。",
+      "savedPill": "已自动暂存"
+    },
+    "shield": {
+      "zeroUploadHeadline": "所选时间段内没有任何数据离开此电脑。",
+      "activeHeadline": "敏感应用跳过 {{captureBlocked}} 次 · 已拦截 {{blocked}} 次 · 已批准传输 {{uploaded}} 次 ({{bytes}})",
+      "plainReassurance": "此传输记录绝不会保存实际的屏幕画面或个人文本内容。",
+      "guardActiveBadge": "本地隐私保护已启用",
+      "technicalSummary": "账本校验元数据",
+      "chainPlainHint": "检查本地保护历史记录是否完好无损、未被篡改。",
+      "chainTechnicalSummary": "加密哈希链校验规范",
+      "metaRange": "时间范围: {{value}}",
+      "metaRecords": "账本记录: {{count}}",
+      "metaDestinations": "唯一目标: {{count}}",
+      "metaVerifiedCount": "已校验条目: {{count}}",
+      "metaLegacyCount": "旧版未链式条目: {{count}}"
+    },
+    "drafts": {
+      "emailTechnicalSummary": "草稿校验详情",
+      "wbsPlainSummary": "工作簿已保存到您选择的文件夹（已校验 {{rows}} 行）。",
+      "wbsTechnicalSummary": "校验哈希与回执详情",
+      "quoteTechnicalSummary": "文件哈希与单元格坐标",
+      "metaDraftId": "草稿 ID: {{value}}",
+      "metaRevision": "修订版本: {{value}}",
+      "metaDraftHash": "草稿 SHA-256: {{value}}",
+      "metaAssignmentHash": "分配 SHA-256: {{value}}"
+    }
+  },
+  "luminaOnboarding": {
+    "stageAtmosphere": "第 1/3 步 · 选择舒适的界面主题",
+    "stageTrustAndAi": "第 2/3 步 · 隐私保护与可选 AI",
+    "stageHaloGuide": "第 3/3 步 · 关闭窗口后的停靠位置",
+    "themePickerLabel": "选择适合办公的界面主题（随时可在设置中更改）",
+    "haloGuideTitle": "关闭主窗口后，Maekon 仍会在后台安静待命",
+    "haloGuideBody": "点击关闭(✕)时，窗口会缩小到屏幕底部居中的迷你状态条与系统托盘中，不会遮挡您的表格或文档。",
+    "haloPillPreview": "记录中 · 暂停30分钟",
+    "haloStudioWindow": "Maekon 主窗口",
+    "haloTrayBadge": "托盘",
+    "haloPreviewWindow": "预览窗口",
+    "haloPreviewShrink": "预览收缩到底栏",
+    "firstCloseToast": "Maekon 仍在屏幕底部状态条与系统托盘中安静为您提供帮助。",
+    "snapBottomNavAria": "半屏底部工作区导航",
+    "firstCloseReopen": "打开主窗口",
+    "firstCloseDismiss": "知道了"
   }
 }

@@ -238,3 +238,55 @@ impl RegimeReactionRecord {
     /// The reserved `regime_id` under which the global aggregate is persisted.
     pub const AGGREGATE_KEY: &'static str = "";
 }
+
+// ---------------------------------------------------------------------------
+// ADR-018-safe shadow policy persistence helpers (#14405)
+// ---------------------------------------------------------------------------
+
+/// Persisted shadow-promotion metadata stored outside `Regime`'s strict v31
+/// wire layout (ADR-018).
+///
+/// Keeping this separate — with explicit field-level `#[serde(default)]` on
+/// every optional shadow field — guarantees that legacy v31
+/// `regime_manager_state` JSON blobs deserialize cleanly with zero quarantine
+/// while preserving `Regime`'s fail-closed schema validation.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RegimeShadowMetadata {
+    #[serde(default)]
+    pub shadow_candidate: Option<TriggerParams>,
+    #[serde(default)]
+    pub previous_verified: Option<TriggerParams>,
+    #[serde(default)]
+    pub rollback_count: u64,
+}
+
+/// Extended snapshot pairing strict `Vec<Regime>` with optional shadow metadata.
+///
+/// Notice `regimes` intentionally omits `#[serde(default)]` so corrupt or
+/// truncated payloads still fail closed per ADR-018.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RegimeManagerPolicySnapshot {
+    pub regimes: Vec<Regime>,
+    #[serde(default)]
+    pub shadow_metadata: std::collections::HashMap<String, RegimeShadowMetadata>,
+}
+
+/// Hydrate a `regime_manager_state` JSON payload supporting both legacy v31
+/// `Vec<Regime>` array blobs and extended `RegimeManagerPolicySnapshot` objects.
+///
+/// Any missing required field on a v31 `Regime` entry returns `Err`, preserving
+/// ADR-018's fail-closed quarantine path instead of silently zero-filling state.
+pub fn hydrate_regime_manager_state_json(
+    json: &str,
+) -> Result<RegimeManagerPolicySnapshot, serde_json::Error> {
+    let trimmed = json.trim_start();
+    if trimmed.starts_with('[') {
+        let regimes: Vec<Regime> = serde_json::from_str(trimmed)?;
+        Ok(RegimeManagerPolicySnapshot {
+            regimes,
+            shadow_metadata: std::collections::HashMap::new(),
+        })
+    } else {
+        serde_json::from_str::<RegimeManagerPolicySnapshot>(trimmed)
+    }
+}

@@ -4,12 +4,14 @@ use maekon_core::error::CoreError;
 use maekon_core::models::event::EventBatch;
 use maekon_core::models::suggestion::SuggestionFeedback;
 use maekon_core::ports::api_client::{ApiClient, SessionCreateResponse};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tracing::{debug, warn};
 
 use crate::auth::TokenManager;
 use crate::error::NetworkError;
+use crate::user_context;
 use maekon_http_core::resilience::{
     extract_retry_after, jittered_backoff_delay, MAX_RETRY_AFTER_SECS,
 };
@@ -38,6 +40,9 @@ pub struct HttpApiClient {
     client: reqwest::Client,
     base_url: String,
     token_manager: Arc<TokenManager>,
+    client_id: Option<String>,
+    /// Number the server wants to see in the next upload.
+    sync_sequence: AtomicU64,
     max_retries: u32,
     timeout_ms: u64,
 }
@@ -95,8 +100,9 @@ pub fn build_reqwest_client_for_url(
     // could exfiltrate first-party credentials to the redirect target. Refusing
     // redirects is safe: auth/token endpoints are direct API endpoints that must
     // never legitimately 30x to another origin.
+    // ADR-099 D2 (#14207): unify outbound HTTP onto rustls (aws-lc-rs) for hybrid TLS 1.3 (X25519MLKEM768).
     let mut builder = reqwest::Client::builder()
-        .use_native_tls()
+        .use_rustls_tls()
         .redirect(reqwest::redirect::Policy::none());
     if let Some(t) = timeout {
         builder = builder.timeout(t);
@@ -165,6 +171,8 @@ impl HttpApiClient {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             token_manager,
+            client_id: None,
+            sync_sequence: AtomicU64::new(0),
             max_retries: DEFAULT_MAX_RETRIES,
             timeout_ms: timeout.as_millis() as u64,
         })
@@ -184,6 +192,8 @@ impl HttpApiClient {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             token_manager,
+            client_id: None,
+            sync_sequence: AtomicU64::new(0),
             max_retries: DEFAULT_MAX_RETRIES,
             timeout_ms: timeout.as_millis() as u64,
         })
@@ -191,6 +201,14 @@ impl HttpApiClient {
 
     pub fn with_max_retries(mut self, max_retries: u32) -> Self {
         self.max_retries = max_retries;
+        self
+    }
+
+    /// Name this app gives itself in uploads. Use the one its server session was
+    /// opened with.
+    #[must_use]
+    pub fn with_client_id(mut self, client_id: impl Into<String>) -> Self {
+        self.client_id = Some(client_id.into());
         self
     }
 
@@ -328,6 +346,19 @@ impl HttpApiClient {
     }
 }
 
+/// Read a small JSON answer. #6949: the size is capped (OOM guard).
+async fn read_json<T: serde::de::DeserializeOwned>(
+    resp: reqwest::Response,
+    what: &str,
+) -> Result<T, NetworkError> {
+    use maekon_http_core::outbound::{read_body_capped, MAX_AUTH_RESPONSE_BYTES};
+    let bytes = read_body_capped(resp, MAX_AUTH_RESPONSE_BYTES)
+        .await
+        .map_err(|e| NetworkError::Internal(format!("Failed to read {what} response: {e:?}")))?;
+    serde_json::from_slice(&bytes)
+        .map_err(|e| NetworkError::Internal(format!("Failed to parse {what} response: {e}")))
+}
+
 #[async_trait]
 impl ApiClient for HttpApiClient {
     async fn create_session(&self, client_id: &str) -> Result<SessionCreateResponse, CoreError> {
@@ -335,35 +366,17 @@ impl ApiClient for HttpApiClient {
 
         self.execute_with_retry(|| async {
             let req = self
-                .authorized_request(reqwest::Method::POST, "/user_context/sessions/")
+                .authorized_request(reqwest::Method::POST, user_context::SESSIONS)
                 .await?;
 
-            let body = serde_json::json!({ "client_id": client_id });
+            let user_id = self.token_manager.user_id().await.unwrap_or_default();
+            let body = user_context::open_session(&user_id, client_id);
             let resp = req.json(&body).send().await.map_err(|e| {
                 map_reqwest_error(e, "session create request failure", self.timeout_ms)
             })?;
 
             let resp = self.check_response(resp).await?;
-            // #6949: cap the session-create response body read (OOM guard)
-            let bytes = maekon_http_core::outbound::read_body_capped(
-                resp,
-                maekon_http_core::outbound::MAX_AUTH_RESPONSE_BYTES,
-            )
-            .await
-            .map_err(|e| match e {
-                maekon_http_core::outbound::BodyReadError::Transport(te) => {
-                    NetworkError::Internal(format!("Failed to read session response: {te}"))
-                }
-                maekon_http_core::outbound::BodyReadError::TooLarge { len, cap } => {
-                    NetworkError::Internal(format!(
-                        "Failed to parse session response: response too large ({len} > {cap})"
-                    ))
-                }
-            })?;
-            let session: SessionCreateResponse =
-                serde_json::from_slice::<SessionCreateResponse>(&bytes).map_err(|e| {
-                    NetworkError::Internal(format!("Failed to parse session response: {e}"))
-                })?;
+            let session: SessionCreateResponse = read_json(resp, "session").await?;
 
             debug!("session create success: session_id={}", session.session_id);
             Ok(session)
@@ -376,9 +389,8 @@ impl ApiClient for HttpApiClient {
         debug!("session ended request: session_id={session_id}");
 
         self.execute_with_retry(|| async {
-            let path = format!("/user_context/sessions/{session_id}");
             let req = self
-                .authorized_request(reqwest::Method::DELETE, &path)
+                .authorized_request(reqwest::Method::DELETE, &user_context::session(session_id))
                 .await?;
 
             let resp = req.send().await.map_err(|e| {
@@ -404,22 +416,39 @@ impl ApiClient for HttpApiClient {
         // every attempt — moving it inside the closure would produce a new UUID
         // per attempt and defeat the idempotency guarantee.
         let idempotency_key = uuid::Uuid::new_v4().to_string();
+        let client_id = self.client_id.as_deref().unwrap_or(&batch.session_id);
+        let sync_sequence = self.sync_sequence.load(Ordering::Relaxed);
+        let body = user_context::upload(client_id, sync_sequence, batch).map_err(|e| {
+            CoreError::from(NetworkError::Validation {
+                field: "events".to_string(),
+                message: format!("event cannot be written as JSON: {e}"),
+            })
+        })?;
 
         self.execute_with_retry(|| async {
             let req = self
-                .authorized_request(reqwest::Method::POST, "/user_context/batches")
+                .authorized_request(reqwest::Method::POST, user_context::BATCHES)
                 .await?;
 
             let resp = req
                 .header("Idempotency-Key", &idempotency_key)
-                .json(batch)
+                .json(&body)
                 .send()
                 .await
                 .map_err(|e| {
                     map_reqwest_error(e, "batch upload request failure", self.timeout_ms)
                 })?;
 
-            self.check_response(resp).await?;
+            let resp = self.check_response(resp).await?;
+            // The server answers 200 even when it could not store anything.
+            let stored: user_context::Stored = read_json(resp, "upload").await?;
+            self.sync_sequence
+                .store(stored.sync_sequence, Ordering::Relaxed);
+            if stored.processed_events == 0 && !batch.events.is_empty() {
+                return Err(NetworkError::ServiceUnavailable(
+                    "the server stored none of the uploaded events".to_string(),
+                ));
+            }
             debug!("batch upload success");
             Ok(())
         })
@@ -435,11 +464,12 @@ impl ApiClient for HttpApiClient {
 
         self.execute_with_retry(|| async {
             let req = self
-                .authorized_request(reqwest::Method::POST, "/user_context/suggestions/feedback")
+                .authorized_request(reqwest::Method::POST, user_context::FEEDBACK)
                 .await?;
+            let user_id = self.token_manager.user_id().await.unwrap_or_default();
 
             let resp = req
-                .json(feedback)
+                .json(&user_context::feedback(&user_id, feedback))
                 .send()
                 .await
                 .map_err(|e| map_reqwest_error(e, "feedback sent failure", self.timeout_ms))?;
@@ -455,9 +485,8 @@ impl ApiClient for HttpApiClient {
         debug!("heartbeat sent: {session_id}");
 
         self.execute_with_retry(|| async {
-            let path = format!("/user_context/sessions/{}/heartbeat", session_id);
             let req = self
-                .authorized_request(reqwest::Method::POST, &path)
+                .authorized_request(reqwest::Method::POST, &user_context::heartbeat(session_id))
                 .await?;
 
             let resp = req
@@ -771,7 +800,7 @@ mod tests {
         let (client, _login_mock) = setup_authed_client(&mut server).await;
 
         let mock = server
-            .mock("POST", "/user_context/sessions/")
+            .mock("POST", "/api/v1/user-context/sessions/")
             .with_status(200)
             .with_header("content-type", "application/json")
             .with_body(r#"{"session_id":"sess_123","user_id":"user_1","client_id":"cli_1","capabilities":["streaming"]}"#)
@@ -793,7 +822,7 @@ mod tests {
         let (client, _login_mock) = setup_authed_client(&mut server).await;
 
         let mock = server
-            .mock("DELETE", "/user_context/sessions/sess_123")
+            .mock("DELETE", "/api/v1/user-context/sessions/sess_123")
             .with_status(200)
             .create_async()
             .await;
@@ -813,7 +842,7 @@ mod tests {
         let (client, _login_mock) = setup_authed_client(&mut server).await;
 
         let mock = server
-            .mock("POST", "/user_context/batches")
+            .mock("POST", "/api/v1/user-context/batches/")
             .with_status(401)
             .with_body("Unauthorized")
             .create_async()
@@ -837,7 +866,7 @@ mod tests {
         let (client, _login_mock) = setup_authed_client(&mut server).await;
         let client = client.with_max_retries(0); // attempt failure
         let mock = server
-            .mock("POST", "/user_context/batches")
+            .mock("POST", "/api/v1/user-context/batches/")
             .with_status(429)
             .with_body("Too Many Requests")
             .create_async()
@@ -867,7 +896,7 @@ mod tests {
         let client = client.with_max_retries(0);
 
         let mock = server
-            .mock("POST", "/user_context/sessions/sess_1/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_1/heartbeat")
             .with_status(503)
             .with_body("Service Unavailable")
             .create_async()
@@ -887,7 +916,7 @@ mod tests {
         let (client, _login_mock) = setup_authed_client(&mut server).await;
 
         let mock = server
-            .mock("POST", "/user_context/sessions/sess_test/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_test/heartbeat")
             .with_status(200)
             .create_async()
             .await;
@@ -911,7 +940,7 @@ mod tests {
         let client = client.with_max_retries(0);
 
         let _mock = server
-            .mock("POST", "/user_context/sessions/sess_test/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_test/heartbeat")
             .with_status(403)
             .with_body("Forbidden")
             .create_async()
@@ -931,7 +960,7 @@ mod tests {
         let client = client.with_max_retries(0);
 
         let _mock = server
-            .mock("POST", "/user_context/sessions/sess_test/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_test/heartbeat")
             .with_status(408)
             .with_body("Request Timeout")
             .create_async()
@@ -951,7 +980,7 @@ mod tests {
         let client = client.with_max_retries(0);
 
         let _mock = server
-            .mock("POST", "/user_context/sessions/sess_test/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_test/heartbeat")
             .with_status(502)
             .with_body("Bad Gateway")
             .create_async()
@@ -971,7 +1000,7 @@ mod tests {
         let client = client.with_max_retries(0);
 
         let _mock = server
-            .mock("POST", "/user_context/sessions/sess_test/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_test/heartbeat")
             .with_status(504)
             .with_body("Gateway Timeout")
             .create_async()
@@ -993,7 +1022,7 @@ mod tests {
         let client = client.with_max_retries(0);
 
         let _mock = server
-            .mock("POST", "/user_context/sessions/sess_test/heartbeat")
+            .mock("POST", "/api/v1/user-context/sessions/sess_test/heartbeat")
             .with_status(500)
             .with_body("Internal Server Error")
             .create_async()
@@ -1088,7 +1117,7 @@ mod tests {
         // First call → 503 (retryable); second call → 200.
         // Both must carry a well-formed Idempotency-Key header.
         let mock = server
-            .mock("POST", "/user_context/batches")
+            .mock("POST", "/api/v1/user-context/batches/")
             .match_header(
                 "idempotency-key",
                 mockito::Matcher::Regex(uuid_regex.to_string()),
@@ -1100,12 +1129,13 @@ mod tests {
             .await;
 
         let mock_ok = server
-            .mock("POST", "/user_context/batches")
+            .mock("POST", "/api/v1/user-context/batches/")
             .match_header(
                 "idempotency-key",
                 mockito::Matcher::Regex(uuid_regex.to_string()),
             )
             .with_status(200)
+            .with_body(r#"{"processed_events":0}"#)
             .expect(1)
             .create_async()
             .await;

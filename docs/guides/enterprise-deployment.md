@@ -179,7 +179,12 @@ Reference Group Policy templates are published under [`docs/gpo/`](../gpo/):
 
 Install by copying `maekon.admx` into the Central Store (`%SystemRoot%\PolicyDefinitions` or the domain SYSVOL Central Store) and `maekon.adml` into the matching `en-US\` subfolder. The policies then appear under **Computer Configuration → Administrative Templates → Maekon**, writing values under `HKLM\Software\Policies\Maekon`.
 
-> **Status (E20-45 #4837 / E74 #7438):** these are *reference* templates. (1) They were authored on a non-Windows host — validate with `admchk.exe` (or load in `gpedit.msc`) before production rollout. (2) The registry values they set are **not yet auto-translated** into `managed.json`; a registry→`managed.json` bridge is future work. Until that ships, the **enforced** policy path is the `managed.json` file distributed via MDM (see [Managed Policy Lock](#managed-policy-lock-managedjson) below). The ADMX template documents the legacy/high-signal subset; `managed.json` schema v2 is the complete enforced contract.
+> **Status (E20-45 #4837 / E74 #7438)** — These reference templates cover
+> a subset of settings. Validate them with `admchk.exe` or load them in
+> `gpedit.msc` before rollout. Maekon does not automatically translate
+> registry values into `managed.json`. Use MDM to distribute the enforced
+> [managed policy](#managed-policy-lock-managedjson), including the schema v3
+> host list when required.
 
 ### 4. Auto-Start via Registry
 
@@ -316,20 +321,18 @@ not the app — is the tamper barrier):
 (Override the path for testing/staging with the `MAEKON_MANAGED_CONFIG_PATH`
 environment variable.)
 
-**JSON Schema** (E20-45 #4837): a published schema for `managed.json` lives at
-[`docs/contracts/managed.schema.json`](../contracts/managed.schema.json). Point
-your editor (VS Code: add a `$schema` key or a `json.schemas` mapping) or your MDM
-config-authoring tooling at it for validation + autocomplete of the lockable
-fields and their enum values. The schema mirrors the runtime contract: known
-fields are strictly typed and enum-constrained, unknown keys are tolerated for
-forward-compatibility, and `schema_version` is pinned to the version the client
-supports (a newer version is rejected fail-closed at load). A unit test
-(`published_json_schema_covers_every_lockable_field`) keeps the schema in lockstep
-with the lockable allowlist — adding a new locked field without updating the schema
-fails the build.
+**JSON Schema** (E20-45 #4837) — Configure your editor or MDM authoring tool
+to validate `managed.json` against the
+[published schema](../contracts/managed.schema.json). The client checks
+the types and allowed values of known settings. It accepts unknown keys in a
+supported version and rejects future versions. Version 3 adds
+`provider_surfaces.allowed_hosts`. Set `schema_version` to `3` explicitly
+when using this field. Existing policies without it can keep version 1 or 2,
+or omit the version. The `published_json_schema_covers_every_lockable_field`
+test checks that the schema includes every lockable field.
 
-**Lockable fields** (schema v2 allowlist — each is optional; omit to leave it
-user-controlled):
+**Lockable fields** — Each setting is optional. Leave a field out to retain
+its existing behavior.
 
 | Field | Type | Effect when locked |
 |-------|------|--------------------|
@@ -337,16 +340,20 @@ user-controlled):
 | `privacy.min_pii_filter_level` | `"Off"`/`"Basic"`/`"Standard"`/`"Strict"` | Enforces a minimum PII floor without lowering stricter user settings |
 | `telemetry.enabled` | bool | Forces telemetry on/off |
 | `telemetry.crash_reports` | bool | Forces crash-report inclusion |
-| `vision.capture_enabled` | bool | Forces screen capture on/off |
+| `vision.capture_enabled` | bool | Forces screen pixel capture, dashcam thumbnails, OCR, and accessibility tree extraction on/off ([ADR-037](../architecture/ADR-037-event-only-managed-capture-gate.md)). Locking `false` keeps consented lightweight activity metadata events (`Event::Window`, `Event::Context`, process/input/clipboard/file snapshots) operational unless `features.activity_events` is `"disabled"`; locking `true` still requires employee `screen_capture` consent (`CONS-PC02`). |
 | `audio.cloud_stt_policy` | `"allow"`/`"require_admin_approval"`/`"disabled"` | Forces the cloud-STT egress policy |
 | `update.enabled` | bool | Locking `false` is a fleet update kill-switch |
 | `update.min_allowed_version` / `update.max_allowed_version` | string | Pins updater version floor/ceiling |
-| `features.automation` / `external_ocr_llm` / `telemetry` / `sync` | `"disabled"`/`"allowed_with_user_consent"` | Disables high-risk surfaces or leaves local consent/runtime gates in force; policy cannot enable a feature by itself |
+| `features.activity_events` / `automation` / `external_ocr_llm` / `telemetry` / `sync` | `"disabled"`/`"allowed_with_user_consent"` | Disables surfaces fleet-wide (`"disabled"`) or leaves local user toggles and consent/runtime gates in force (`"allowed_with_user_consent"`); policy cannot enable collection by itself (`CONS-PC02`) |
 | reserved feature pins (`browser_verification`, `record_to_template`, `remote_observe_approve`) | n/a | Not accepted until their runtime gates are wired; recognized reserved pins fail closed instead of silently advertising an unenforced lock |
 | `permission_profiles.allowed_profiles` / `denied_profiles` | string array | Controls built-in reviewed automation permission-profile availability; deny wins and non-compliant legacy sandbox profiles are clamped to the strictest allowed built-in profile |
-| `provider_surfaces.allowlist` | string array | Allows only listed `provider_surface.*` IDs for remote OCR/LLM; empty plus `enforce=true` is default-deny |
+| `provider_surfaces.allowlist` | string array | Allows only listed `provider_surface.*` IDs for remote OCR/LLM. An empty list with `enforce=true` denies all provider IDs. |
+| `provider_surfaces.allowed_hosts` | string array | Restricts [AI destination hosts](#managed-ai-destination-hosts) independently of `enforce`. An empty list blocks all destinations. |
 | `sandbox_network.*` | bool/string | Requires sandboxing, raises sandbox strictness, or denies network/local bind authority; local target/bind denial conservatively disables legacy sandbox network access |
 | `audit.min_retention_days` / `audit.export_required` | integer/bool | Enforces audit-retention floor and enterprise export requirement metadata |
+| `storage.retention_days` | integer (`>= 1`) | Pins local activity-history retention (`storage.retention_days`) to an exact day count |
+| `storage.min_retention_days` / `storage.max_retention_days` | integer (`>= 1`) | Enforces a minimum floor and/or maximum ceiling on `storage.retention_days` without preventing user adjustments inside the allowed window (`min > max` or conflicting `retention_days` fails closed) |
+| `storage.max_storage_mb` | integer (`100..=10000`) | Pins the on-disk frame storage budget (`storage.max_storage_mb`) so size eviction cannot undercut or exceed the enterprise budget |
 | `signature.require_signature` / `bundle_signature` / `key_id` | bool/string/string | Fails closed when a required signed bundle is missing its signature metadata |
 
 **Example** — lock privacy/telemetry/capture for a regulated fleet:
@@ -358,6 +365,7 @@ user-controlled):
   "telemetry": { "enabled": false, "crash_reports": false },
   "vision": { "capture_enabled": false },
   "features": {
+    "activity_events": "allowed_with_user_consent",
     "automation": "disabled",
     "external_ocr_llm": "disabled",
     "sync": "disabled"
@@ -374,6 +382,10 @@ user-controlled):
   "audit": {
     "min_retention_days": 90,
     "export_required": true
+  },
+  "storage": {
+    "retention_days": 30,
+    "max_storage_mb": 500
   }
 }
 ```
@@ -386,13 +398,60 @@ user-controlled):
   *intended* locks; silently ignoring it would be fail-open on privacy/telemetry).
 - `signature.require_signature=true` without `signature.bundle_signature` ⇒
   **fail-closed**.
-- Unknown extra keys are tolerated, so a newer policy file does not brick an
-  older client.
+- Unknown extra keys are tolerated within a supported schema version.
 - Locks take effect at next launch (`managed.json` is read once at startup).
 
 > ADMX templates (managed via GPO) and staged-rollout cohorts build on this layer.
 > The `managed.json` file remains the enforced contract until a registry bridge
 > is shipped.
+
+### Event-Only Managed Profile (Zero Screen Pixels)
+
+When your organization wants to deploy Maekon across corporate workstations **without capturing screenshots, OCR text, or accessibility trees**, lock `"vision": { "capture_enabled": false }` in `managed.json` and leave `"features": { "activity_events": "allowed_with_user_consent" }` (or omit `features.activity_events`):
+
+- **Guaranteed zero screen pixels**: Screen pixel grabs, dashcam ring-buffer thumbnails, OCR runs, and focused-element accessibility tree reads remain strictly `0`, any transient capture buffers in RAM are zeroized, and OS screen-recording permission banners are suppressed ([ADR-037](../architecture/ADR-037-event-only-managed-capture-gate.md)).
+- **Consented activity events still work**: Employees who grant `app_usage_analytics` (and optionally `window_title_collection`, `process_monitoring`, `input_activity`, `clipboard_monitoring`, or `file_access_monitoring`) still record foreground app/window switch events and opted-in activity metadata, with PII masked according to `privacy.pii_filter_level` / `privacy.min_pii_filter_level`.
+- **Top-level user consent (`CONS-PC02`)**: `managed.json` never collects events without employee consent. Before an employee grants consent (or after they revoke it), zero events and zero pixels are recorded. To hard-disable activity events as well, set `"features": { "activity_events": "disabled" }`.
+- **IT & Employee Disclosure Table**: Share the code-verified [Enterprise Data Collection Inventory](../contracts/enterprise-data-collection-inventory.md) ([한국어](../contracts/enterprise-data-collection-inventory.ko.md)) during internal security review and employee onboarding.
+
+### Managed AI destination hosts
+
+Roll out a client that supports schema version 3 before distributing this
+policy. Earlier readers reject a future version. Existing v1, v2 and
+unversioned files can continue without a host list. To limit AI traffic to
+two approved hosts, deploy this `managed.json` and restart Maekon.
+
+```json
+{
+  "schema_version": 3,
+  "provider_surfaces": {
+    "allowed_hosts": ["ocr.example.org", "ai.eu.example.org"]
+  }
+}
+```
+
+- Omit `allowed_hosts` to preserve the existing destination behavior. An empty
+  array blocks all provider requests, including loopback. `null` is invalid.
+- List exact host names in ASCII, canonical IPv4 addresses or bracketed IPv6
+  literals. Use punycode for international domain names. Host matching ignores
+  ASCII case and ports. A parent domain does not authorize its subdomains.
+  Omit schemes, paths, wildcards and credentials.
+- The policy applies independently of `provider_surfaces.enforce`. Selecting
+  a provider or granting consent does not override it. Configure the actual
+  destination of each OCR, language model, cloud transcription, embedding and
+  model discovery request, including any fallback or OAuth transport. A
+  provider redirect cannot authorize a different host. With a host list in
+  place, Maekon blocks external CLI and ACP calls whose destination it cannot
+  verify.
+- A regional name restricts the selected endpoint. Verify where the provider
+  processes and stores data separately. Maekon does not infer a region from
+  an IP address.
+
+Check **Settings → General** or **Support** for affected features. A denied
+request produces a `ManagedAiEgress` entry with disposition `blocked`, zero
+bytes and a feature category. It excludes the URL and credentials. Viewing
+diagnostics alone does not create a denial. Validate the policy with an
+approved request and a denied request before rolling it out to the fleet.
 
 ### Remote kill-switch (disable updates via MDM)
 

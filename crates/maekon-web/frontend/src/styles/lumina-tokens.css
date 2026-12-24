@@ -1,0 +1,326 @@
+/*
+ * Maekon Lumina v5 — Unified Semantic & Machined Surface Token System
+ * Shared across all 3 WebView entries: index.html, overlay.html, tracking-panel.html.
+ *
+ * Curated Studio Themes:
+ *   1. warm     — Warm Paper (Recommended Light Default: zero eye-glare for office/Excel work)
+ *   2. daylight — Daylight Silver (Crisp neutral studio light)
+ *   3. mist     — Soft Mist (Windows 11 Mica-harmonized cool slate)
+ *   4. obsidian — Machined Obsidian (LCH warm graphite dark studio)
+ */
+
+:root,
+:root[data-theme="warm"] {
+  /* Solid Machined Primary CTA & Brand Anchor (Espresso Charcoal) */
+  --cta-bg: 28 25 23; /* #1C1917 */
+  --cta-hover: 41 37 36; /* #292524 */
+  --cta-ink: 250 248 244; /* #FAF8F4 */
+
+  --brand: 28 25 23; /* #1C1917 — WCAG 15.8:1 vs white, >= 3:1 Switch track */
+  --brand-hover: 41 37 36; /* #292524 */
+  --brand-text: 28 25 23; /* #1C1917 */
+  --brand-signal: 87 83 78; /* #57534E — restrained warm graphite focus/indicator */
+  --brand-bar: 28 25 23; /* #1C1917 */
+
+  /* Warm Paper Neutral Surfaces */
+  --surface-base: 253 252 249; /* #FDFCF9 — clean warm sheet / thumb */
+  --surface-elevated: 255 255 255; /* #FFFFFF — elevated card surface */
+  --surface-muted: 237 233 226; /* #EDE9E2 — subtle control / recessed input */
+  --surface-inset: 243 240 234; /* #F3F0EA — recessed well / rail */
+  --surface-sunken: 250 248 244; /* #FAF8F4 — Warm Paper main workspace canvas */
+  --surface-overlay: 255 254 251; /* #FFFEFB — floating dialog / overlay surface */
+
+  /* Content Hierarchy (Warm Stone Ink) */
+  --content: 24 22 20; /* #181614 — 16.5:1 on Warm Paper */
+  --content-strong: 41 37 36; /* #292524 */
+  --content-secondary: 87 83 78; /* #57534E — 7.1:1 WCAG AAA */
+  --content-tertiary: 120 113 108; /* #78716C — 4.6:1 WCAG AA & >= 3.2:1 Switch off-track */
+  --content-muted: 140 133 127; /* #8C857F */
+  --content-inverse: 255 255 255; /* #FFFFFF */
+
+  /* Hairline Borders */
+  --border: 214 211 205; /* #D6D3CD */
+  --border-muted: 231 227 220; /* #E7E3DC */
+  --border-strong: 168 162 158; /* #A8A29E */
+
+  /* Restrained Semantic Accents (WCAG AA verified on Warm Paper) */
+  --semantic-success: 21 128 61; /* #15803D */
+  --semantic-warning: 180 83 9; /* #B45309 */
+  --semantic-error: 185 28 28; /* #B91C1C */
+  --semantic-info: 29 78 216; /* #1D4ED8 */
+  --semantic-error-hover: 153 27 27; /* #991B1B */
+  --semantic-warning-hover: 146 64 14; /* #92400E */
+
+  /* Micro-LED Status Dots */
+  --status-connected: 22 163 74; /* #16A34A */
+  --status-connecting: 217 119 6; /* #D97706 */
+  --status-disconnected: 120 113 108; /* #78716C */
+  --status-error: 220 38 38; /* #DC2626 */
+
+  /* Interactive States */
+  --hover: 243 240 234; /* #F3F0EA */
+  --active: 231 227 220; /* #E7E3DC */
+
+  /* Machined Surface Lighting & Shadows */
+  --lumina-card-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.85),
+    0 0 0 1px rgb(28 25 23 / 0.07),
+    0 1px 2px 0 rgb(28 25 23 / 0.04);
+  --lumina-hero-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.95),
+    0 0 0 1px rgb(28 25 23 / 0.09),
+    0 8px 24px -6px rgb(28 25 23 / 0.08);
+  --lumina-well-shadow:
+    inset 0 1px 2px 0 rgb(28 25 23 / 0.06),
+    0 0 0 1px rgb(28 25 23 / 0.06);
+  --lumina-btn-secondary-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.9),
+    0 0 0 1px rgb(28 25 23 / 0.11),
+    0 1px 2px 0 rgb(28 25 23 / 0.05);
+  --lumina-kbd-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.9),
+    0 1px 0 0 rgb(28 25 23 / 0.14),
+    0 0 0 1px rgb(28 25 23 / 0.12);
+}
+
+:root[data-theme="daylight"] {
+  --cta-bg: 9 9 11; /* #09090B */
+  --cta-hover: 39 39 42; /* #27272A */
+  --cta-ink: 255 255 255; /* #FFFFFF */
+
+  --brand: 9 9 11; /* #09090B */
+  --brand-hover: 39 39 42; /* #27272A */
+  --brand-text: 9 9 11; /* #09090B */
+  --brand-signal: 82 82 91; /* #52525B */
+  --brand-bar: 24 24 27; /* #18181B */
+
+  --surface-base: 255 255 255; /* #FFFFFF */
+  --surface-elevated: 255 255 255; /* #FFFFFF */
+  --surface-muted: 235 238 242; /* #EBEEF2 */
+  --surface-inset: 241 243 246; /* #F1F3F6 */
+  --surface-sunken: 246 247 249; /* #F6F7F9 */
+  --surface-overlay: 255 255 255; /* #FFFFFF */
+
+  --content: 9 9 11; /* #09090B */
+  --content-strong: 24 24 27; /* #18181B */
+  --content-secondary: 82 82 91; /* #52525B */
+  --content-tertiary: 113 113 122; /* #71717A */
+  --content-muted: 142 142 150; /* #8E8E96 */
+  --content-inverse: 255 255 255; /* #FFFFFF */
+
+  --border: 212 212 216; /* #D4D4D8 */
+  --border-muted: 228 228 231; /* #E4E4E7 */
+  --border-strong: 161 161 170; /* #A1A1AA */
+
+  --hover: 244 244 245; /* #F4F4F5 */
+  --active: 228 228 231; /* #E4E4E7 */
+
+  --lumina-card-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.9),
+    0 0 0 1px rgb(9 9 11 / 0.07),
+    0 1px 2px 0 rgb(9 9 11 / 0.04);
+  --lumina-hero-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 1),
+    0 0 0 1px rgb(9 9 11 / 0.09),
+    0 8px 24px -6px rgb(9 9 11 / 0.08);
+  --lumina-well-shadow:
+    inset 0 1px 2px 0 rgb(9 9 11 / 0.06),
+    0 0 0 1px rgb(9 9 11 / 0.06);
+  --lumina-btn-secondary-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 1),
+    0 0 0 1px rgb(9 9 11 / 0.11),
+    0 1px 2px 0 rgb(9 9 11 / 0.05);
+  --lumina-kbd-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 1),
+    0 1px 0 0 rgb(9 9 11 / 0.14),
+    0 0 0 1px rgb(9 9 11 / 0.12);
+}
+
+:root[data-theme="mist"] {
+  --cta-bg: 24 34 50; /* #182232 */
+  --cta-hover: 39 53 76; /* #27354C */
+  --cta-ink: 248 250 252; /* #F8FAFC */
+
+  --brand: 30 41 59; /* #1E293B */
+  --brand-hover: 51 65 85; /* #334155 */
+  --brand-text: 30 41 59; /* #1E293B */
+  --brand-signal: 71 85 105; /* #475569 */
+  --brand-bar: 30 41 59; /* #1E293B */
+
+  --surface-base: 248 250 252; /* #F8FAFC */
+  --surface-elevated: 255 255 255; /* #FFFFFF */
+  --surface-muted: 223 231 240; /* #DFE7F0 */
+  --surface-inset: 229 236 244; /* #E5ECF4 */
+  --surface-sunken: 238 243 248; /* #EEF3F8 */
+  --surface-overlay: 252 254 255; /* #FCFEFF */
+
+  --content: 15 23 42; /* #0F172A */
+  --content-strong: 30 41 59; /* #1E293B */
+  --content-secondary: 71 85 105; /* #475569 */
+  --content-tertiary: 100 116 139; /* #64748B */
+  --content-muted: 124 139 161; /* #7C8BA1 */
+  --content-inverse: 255 255 255; /* #FFFFFF */
+
+  --border: 203 213 225; /* #CBD5E1 */
+  --border-muted: 219 228 238; /* #DBE4EE */
+  --border-strong: 148 163 184; /* #94A3B8 */
+
+  --hover: 232 239 247; /* #E8EFF7 */
+  --active: 219 228 238; /* #DBE4EE */
+
+  --lumina-card-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.9),
+    0 0 0 1px rgb(15 23 42 / 0.07),
+    0 1px 2px 0 rgb(15 23 42 / 0.04);
+  --lumina-hero-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.95),
+    0 0 0 1px rgb(15 23 42 / 0.09),
+    0 8px 24px -6px rgb(15 23 42 / 0.08);
+  --lumina-well-shadow:
+    inset 0 1px 2px 0 rgb(15 23 42 / 0.06),
+    0 0 0 1px rgb(15 23 42 / 0.06);
+  --lumina-btn-secondary-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.95),
+    0 0 0 1px rgb(15 23 42 / 0.11),
+    0 1px 2px 0 rgb(15 23 42 / 0.05);
+  --lumina-kbd-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.95),
+    0 1px 0 0 rgb(15 23 42 / 0.14),
+    0 0 0 1px rgb(15 23 42 / 0.12);
+}
+
+:root.dark,
+:root[data-theme="obsidian"] {
+  /* Inverted Solid Pearl Primary CTA (#FAFAFA on #09090B ink = 19.0:1) */
+  --cta-bg: 250 250 250; /* #FAFAFA */
+  --cta-hover: 228 228 231; /* #E4E4E7 */
+  --cta-ink: 9 9 11; /* #09090B */
+
+  /* Machined Gunmetal Brand Anchor: >= 3.19:1 vs surface-elevated AND >= 5.72:1 vs white */
+  --brand: 99 102 114; /* #636672 */
+  --brand-hover: 118 122 135; /* #767A87 */
+  --brand-text: 228 228 234; /* #E4E4EA */
+  --brand-signal: 161 161 174; /* #A1A1AE */
+  --brand-bar: 21 21 26; /* #15151A */
+
+  /* 5-Step LCH Warm Graphite Surfaces */
+  --surface-sunken: 8 8 10; /* #08080A — deepest workspace canvas */
+  --surface-inset: 11 11 14; /* #0B0B0E — recessed well / activity rail */
+  --surface-base: 14 14 18; /* #0E0E12 — base shell / switch thumb */
+  --surface-elevated: 21 21 26; /* #15151A — machined card surface */
+  --surface-muted: 27 27 33; /* #1B1B21 — subtle control / recessed input */
+  --surface-overlay: 24 24 30; /* #18181E — floating dialog / overlay surface */
+
+  /* Content Hierarchy */
+  --content: 244 244 246; /* #F4F4F6 — 17.5:1 on Obsidian */
+  --content-strong: 228 228 234; /* #E4E4EA */
+  --content-secondary: 166 168 179; /* #A6A8B3 — 8.1:1 WCAG AAA */
+  --content-tertiary: 130 133 146; /* #828592 — 4.96:1 WCAG AA vs surface-elevated & >= 3.67:1 Switch off-track */
+  --content-muted: 110 113 126; /* #6E717E */
+  --content-inverse: 255 255 255; /* #FFFFFF */
+
+  /* Specular Rim & Hairline Borders */
+  --border: 42 43 52; /* #2A2B34 */
+  --border-muted: 34 35 43; /* #22232B */
+  --border-strong: 63 65 78; /* #3F414E */
+
+  /* Semantic Accents (Dark-tuned LCH) */
+  --semantic-success: 74 222 128; /* #4ADE80 */
+  --semantic-warning: 251 191 36; /* #FBBF24 */
+  --semantic-error: 248 113 113; /* #F87171 */
+  --semantic-info: 96 165 250; /* #60A5FA */
+  --semantic-error-hover: 239 68 68; /* #EF4444 */
+  --semantic-warning-hover: 245 158 11; /* #F59E0B */
+
+  /* Micro-LED Status Dots */
+  --status-connected: 52 211 153; /* #34D399 */
+  --status-connecting: 251 191 36; /* #FBBF24 */
+  --status-disconnected: 122 125 138; /* #7A7D8A */
+  --status-error: 248 113 113; /* #F87171 */
+
+  /* Interactive States */
+  --hover: 31 32 40; /* #1F2028 */
+  --active: 39 40 50; /* #272832 */
+
+  /* Machined Obsidian Specular Top Rim & Shadows */
+  --lumina-card-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.06),
+    0 0 0 1px rgb(255 255 255 / 0.07),
+    0 2px 6px 0 rgb(0 0 0 / 0.35);
+  --lumina-hero-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.1),
+    0 0 0 1px rgb(255 255 255 / 0.1),
+    0 12px 32px -8px rgb(0 0 0 / 0.55);
+  --lumina-well-shadow:
+    inset 0 1px 3px 0 rgb(0 0 0 / 0.55),
+    0 0 0 1px rgb(255 255 255 / 0.05);
+  --lumina-btn-secondary-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.07),
+    0 0 0 1px rgb(255 255 255 / 0.1),
+    0 1px 2px 0 rgb(0 0 0 / 0.4);
+  --lumina-kbd-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.08),
+    0 1px 0 0 rgb(0 0 0 / 0.65),
+    0 0 0 1px rgb(255 255 255 / 0.11);
+}
+
+/* ── Machined Surface & Tactile Physics Classes ── */
+.lumina-card {
+  box-shadow: var(--lumina-card-shadow);
+}
+
+.lumina-card-hero {
+  box-shadow: var(--lumina-hero-shadow);
+}
+
+.lumina-well {
+  background-color: rgb(var(--surface-inset));
+  box-shadow: var(--lumina-well-shadow);
+}
+
+.lumina-btn-tactile {
+  transition:
+    background-color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 90ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.lumina-btn-tactile:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.lumina-btn-primary {
+  background-color: rgb(var(--cta-bg));
+  color: rgb(var(--cta-ink));
+  box-shadow:
+    inset 0 1px 0 0 rgb(255 255 255 / 0.16),
+    0 1px 2px 0 rgb(0 0 0 / 0.12);
+}
+
+.lumina-btn-primary:hover:not(:disabled) {
+  background-color: rgb(var(--cta-hover));
+}
+
+.lumina-btn-secondary {
+  box-shadow: var(--lumina-btn-secondary-shadow);
+}
+
+.lumina-kbd {
+  box-shadow: var(--lumina-kbd-shadow);
+  font-variant-numeric: tabular-nums;
+}
+
+.lumina-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lumina-btn-tactile {
+    transition: none;
+  }
+
+  .lumina-btn-tactile:active:not(:disabled) {
+    transform: none;
+  }
+}

@@ -136,6 +136,9 @@ pub struct QueuedUpload {
     pub storage_id: String,
     /// The upload payload (post egress-policy transformation).
     pub event: Event,
+    /// Private pre-mask title evidence bound to `storage_id` and `event`.
+    /// Never serialized into wire `EventBatch` or `Event` payloads.
+    pub provenance: Option<UploadProvenance>,
 }
 
 /// Port for uploading events to the server in batches.
@@ -169,6 +172,22 @@ pub trait BatchSink: Send + Sync {
     /// Return the number of events dropped since the last call and reset the counter.
     fn take_dropped_since_last(&self) -> usize {
         0
+    }
+
+    /// Return storage ids permanently excluded by live upload policy since the
+    /// last call and reset the buffer. Kept strictly separate from uploaded ids.
+    fn take_blocked_since_last(&self) -> Vec<String>;
+
+    /// Return whether `storage_id` is currently queued or in-flight/retrying in
+    /// this sink so DB backlog recovery never admits duplicate queue copies.
+    fn contains_pending(&self, _storage_id: &str) -> bool {
+        false
+    }
+
+    /// Maximum additional items backlog recovery may admit while staying below
+    /// the sink's queue pressure warning threshold.
+    fn recovery_headroom(&self) -> usize {
+        usize::MAX
     }
 }
 
@@ -244,5 +263,89 @@ mod tests {
                 assert_eq!(context.window_title, "delegate-mutated");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn dyn_batch_sink_separates_uploaded_and_blocked_ids_without_wire_provenance() {
+        use crate::models::event::EventBatch;
+        use std::sync::{Arc, Mutex};
+
+        struct SplittingSink {
+            queued: Mutex<Vec<QueuedUpload>>,
+            blocked: Mutex<Vec<String>>,
+        }
+
+        #[async_trait]
+        impl BatchSink for SplittingSink {
+            fn enqueue(&self, item: QueuedUpload) {
+                self.queued.lock().unwrap().push(item);
+            }
+
+            fn enqueue_many(&self, items: Vec<QueuedUpload>) {
+                self.queued.lock().unwrap().extend(items);
+            }
+
+            async fn flush(&self) -> Result<Vec<String>, CoreError> {
+                let items = std::mem::take(&mut *self.queued.lock().unwrap());
+                let mut uploaded = Vec::new();
+                let mut blocked = self.blocked.lock().unwrap();
+                for item in items {
+                    if item.provenance.is_some() {
+                        uploaded.push(item.storage_id);
+                    } else {
+                        blocked.push(item.storage_id);
+                    }
+                }
+                Ok(uploaded)
+            }
+
+            fn take_blocked_since_last(&self) -> Vec<String> {
+                std::mem::take(&mut *self.blocked.lock().unwrap())
+            }
+        }
+
+        let event = Event::Context(Default::default());
+        let proof = UploadProvenance::new("allow-id", &event, [5; 32], true, true)
+            .expect("bound provenance");
+        let sink: Arc<dyn BatchSink> = Arc::new(SplittingSink {
+            queued: Mutex::new(Vec::new()),
+            blocked: Mutex::new(Vec::new()),
+        });
+        let allow = QueuedUpload {
+            storage_id: "allow-id".into(),
+            event: event.clone(),
+            provenance: Some(proof),
+        };
+        let block = QueuedUpload {
+            storage_id: "block-id".into(),
+            event: event.clone(),
+            provenance: None,
+        };
+        let batch_json = serde_json::to_string(&EventBatch {
+            session_id: "sess".into(),
+            events: vec![allow.event.clone()],
+            created_at: chrono::Utc::now(),
+        })
+        .expect("serialize wire batch");
+        for private_key in [
+            "upload_provenance",
+            "event_fingerprint",
+            "title_policy_fingerprint",
+            "title_information_lost",
+            "title_allowed",
+        ] {
+            assert!(
+                !batch_json.contains(private_key),
+                "wire EventBatch must never expose private proof field {private_key}"
+            );
+        }
+
+        sink.enqueue_many(vec![allow, block]);
+        assert!(!sink.contains_pending("allow-id"));
+        assert_eq!(sink.recovery_headroom(), usize::MAX);
+        let uploaded = sink.flush().await.expect("flush succeeds");
+        assert_eq!(uploaded, vec!["allow-id".to_string()]);
+        assert_eq!(sink.take_blocked_since_last(), vec!["block-id".to_string()]);
+        assert!(sink.take_blocked_since_last().is_empty());
     }
 }

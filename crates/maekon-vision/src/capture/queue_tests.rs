@@ -35,6 +35,13 @@ impl CaptureGuard for Guard {
         Some(DISPLAY)
     }
 
+    // These tests check sizes and authority, so the picture keeps the size that was asked for.
+    fn config_snapshot(&self) -> Option<Arc<maekon_core::config::AppConfig>> {
+        let mut config = maekon_core::config::AppConfig::default_config();
+        config.privacy.pii_filter_level = maekon_core::config::PiiFilterLevel::Off;
+        Some(Arc::new(config))
+    }
+
     fn check(&self, access: CaptureAccess) -> Result<(), CoreError> {
         let allowed = match access {
             CaptureAccess::CurrentScene => self.current_scene.load(Ordering::SeqCst),

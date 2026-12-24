@@ -33,6 +33,7 @@ pub mod error;
 pub use error::StorageError;
 
 pub mod audit_chain;
+pub mod course_evidence_reader;
 pub mod encryption;
 pub mod env_secret_store;
 pub mod file_secret_store;

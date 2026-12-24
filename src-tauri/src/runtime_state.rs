@@ -611,6 +611,10 @@ pub struct AppState {
     // `[lib]` target enabler; behavior-neutral).
     pub(crate) background_runtime: Arc<crate::bootstrap_runtime::ManagedBackgroundRuntime>,
     pub config: AppConfig,
+    /// Shared live configuration manager. Populated by the composition root so
+    /// runtime capture, overlay, and status gates observe Settings mutations
+    /// immediately instead of reading the boot-time `config` clone (#13865).
+    pub(crate) config_manager: Option<ConfigManager>,
     pub storage: Arc<SqliteStorage>,
     pub update_control: Option<UpdateControl>,
     pub update_action_tx: tokio::sync::mpsc::UnboundedSender<UpdateAction>,
@@ -654,6 +658,18 @@ pub struct AppState {
     /// the current regime set and hand it to `regime_storage.save_all`.
     /// Populated by the composition root; `None` only in test builders.
     pub regime_manager_snapshot: Option<Arc<parking_lot::Mutex<maekon_analysis::RegimeManager>>>,
+}
+
+impl AppState {
+    /// Returns the live configuration snapshot when wired to `ConfigManager`,
+    /// falling back to the boot-time `config` copy only in isolated test
+    /// fixtures without a `ConfigManager`.
+    pub(crate) fn live_config(&self) -> Arc<AppConfig> {
+        self.config_manager
+            .as_ref()
+            .map(ConfigManager::snapshot)
+            .unwrap_or_else(|| Arc::new(self.config.clone()))
+    }
 }
 
 pub struct OAuthState(pub Option<Arc<dyn OAuthPort>>);
@@ -744,7 +760,10 @@ pub(crate) struct ManagedStateBuilder {
 }
 
 impl ManagedStateBuilder {
-    pub(crate) fn new(app_state: AppState, config_runtime_state: ConfigRuntimeState) -> Self {
+    pub(crate) fn new(mut app_state: AppState, config_runtime_state: ConfigRuntimeState) -> Self {
+        app_state
+            .config_manager
+            .get_or_insert_with(|| config_runtime_state.config_manager().clone());
         let audio_runtime_state =
             AudioRuntimeState::disabled(config_runtime_state.config_manager().clone());
         Self {
@@ -875,8 +894,10 @@ impl ManagedStateBuilder {
             self.capability_profile.provider_backend_kind,
             self.capability_profile.fallback_backend_kind,
         ));
-        let feature_capability_state =
-            crate::feature_capabilities::FeatureCapabilityState(secret_backend_state.0.clone());
+        let feature_capability_state = crate::feature_capabilities::FeatureCapabilityState {
+            secret_backend: secret_backend_state.0.clone(),
+            cli_probes: Default::default(),
+        };
 
         ManagedStateRegistration {
             app_state: self.app_state,
@@ -1041,6 +1062,7 @@ mod tests {
                 background_runtime: crate::bootstrap_runtime::spawn_background_runtime()
                     .expect("background runtime"),
                 config: AppConfig::default_config(),
+                config_manager: None,
                 storage,
                 update_control: None,
                 update_action_tx,
@@ -1079,6 +1101,26 @@ mod tests {
             "unavailable"
         );
         assert!(!registration.secret_backend_state.0.oauth_available);
+        assert!(
+            !registration.app_state.live_config().vision.privacy_mode,
+            "live_config starts from ConfigManager default"
+        );
+        registration
+            .config_runtime_state
+            .config_manager()
+            .update_with(|cfg| {
+                cfg.vision.privacy_mode = true;
+                Ok(())
+            })
+            .expect("enable privacy mode via ConfigManager");
+        assert!(
+            registration.app_state.live_config().vision.privacy_mode,
+            "AppState::live_config must observe live ConfigManager mutations"
+        );
+        assert!(
+            !registration.app_state.config.vision.privacy_mode,
+            "boot-time AppState.config snapshot remains unchanged for restart-pending checks"
+        );
     }
 
     #[test]

@@ -70,9 +70,82 @@ pub fn is_top_level_or_gone(window: isize, root: isize) -> bool {
     root == 0 || root == window
 }
 
+/// Per-frame limit on temporary metadata, independent of desktop area.
+/// Larger reports lose tracking for this poll and trigger resynchronization.
+/// One MiB holds 65,536 RECT records or 43,690 move records.
+pub const MAX_FRAME_BYTES: u32 = 1 << 20;
+
+/// Element capacity needed to hold `offered` metadata bytes of `stride`-byte records.
+pub fn record_capacity(offered: u32, stride: usize) -> Option<usize> {
+    if stride == 0 || offered > MAX_FRAME_BYTES {
+        return None;
+    }
+    Some((offered as usize).div_ceil(stride))
+}
+
+/// The driver reports bytes, not elements. The offer may include another
+/// kind of record; only the used part must be a multiple of this stride.
+pub fn record_count(offered: u32, used: u32, stride: usize) -> Option<usize> {
+    if stride == 0
+        || offered > MAX_FRAME_BYTES
+        || used > offered
+        || !(used as usize).is_multiple_of(stride)
+    {
+        return None;
+    }
+    Some(used as usize / stride)
+}
+
+/// Whether the combined byte size of move and dirty metadata arrays fits within
+/// `offered` (`TotalMetadataBufferSize`) and [`MAX_FRAME_BYTES`].
+pub fn within_frame_budget(offered: u32, move_bytes: usize, dirty_bytes: usize) -> bool {
+    offered <= MAX_FRAME_BYTES
+        && move_bytes
+            .checked_add(dirty_bytes)
+            .is_some_and(|total| total <= offered as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_counts_are_exact_for_each_kind_of_metadata() {
+        assert_eq!(record_capacity(0, 16), Some(0));
+        assert_eq!(record_capacity(1, 0), None);
+        assert_eq!(record_capacity(40, 16), Some(3));
+        assert_eq!(record_capacity(40, 24), Some(2));
+        assert_eq!(record_capacity(1_048_576, 16), Some(65_536));
+        assert_eq!(record_capacity(1_048_577, 16), None);
+        assert_eq!(record_count(40, 0, 16), Some(0));
+        assert_eq!(record_count(40, 16, 16), Some(1));
+        assert_eq!(record_count(40, 24, 24), Some(1));
+        assert_eq!(record_count(48, 48, 16), Some(3));
+        assert_eq!(record_count(48, 48, 24), Some(2));
+        assert_eq!(record_count(40, 32, 24), None);
+        assert_eq!(record_count(40, 48, 24), None);
+        assert_eq!(record_count(0, 0, 0), None);
+        assert_eq!(record_count(1_048_576, 1_048_576, 16), Some(65_536));
+        assert_eq!(record_count(1_048_576 + 16, 1_048_576 + 16, 16), None);
+        assert_eq!(record_count(1_048_577, 16, 16), None);
+        assert_eq!(record_count(u32::MAX, u32::MAX, 16), None);
+    }
+
+    #[test]
+    fn combined_frame_budget_enforces_limit_sum_and_overflow() {
+        assert!(within_frame_budget(0, 0, 0));
+        assert!(within_frame_budget(40, 24, 16));
+        assert!(within_frame_budget(48, 24, 16));
+        assert!(!within_frame_budget(40, 24, 32));
+        assert!(!within_frame_budget(40, 32, 24));
+        assert!(within_frame_budget(1_048_576, 1_048_576, 0));
+        assert!(within_frame_budget(1_048_576, 24, 16));
+        assert!(!within_frame_budget(1_048_577, 0, 0));
+        assert!(!within_frame_budget(1_048_577, 24, 16));
+        assert!(!within_frame_budget(40, usize::MAX, 1));
+        assert!(!within_frame_budget(40, 1, usize::MAX));
+        assert!(!within_frame_budget(1_048_576, usize::MAX, 16));
+    }
 
     fn rect(left: i64, top: i64, right: i64, bottom: i64) -> ScreenRect {
         ScreenRect {

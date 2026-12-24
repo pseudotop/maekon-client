@@ -795,6 +795,12 @@
           "markdownDescription": "Enables the request_app_quit command without any pre-configured scope."
         },
         {
+          "description": "Enables the request_app_restart command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-request-app-restart",
+          "markdownDescription": "Enables the request_app_restart command without any pre-configured scope."
+        },
+        {
           "description": "Enables the request_chat_suggestions command without any pre-configured scope.",
           "type": "string",
           "const": "allow-request-chat-suggestions",
@@ -1675,6 +1681,12 @@
           "type": "string",
           "const": "deny-request-app-quit",
           "markdownDescription": "Denies the request_app_quit command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the request_app_restart command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-request-app-restart",
+          "markdownDescription": "Denies the request_app_restart command without any pre-configured scope."
         },
         {
           "description": "Denies the request_chat_suggestions command without any pre-configured scope.",

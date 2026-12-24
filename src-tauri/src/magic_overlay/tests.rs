@@ -294,36 +294,33 @@ fn passive_overlay_window_exists_only_for_visible_coaching() {
 }
 
 #[test]
-fn macos_pointer_context_does_not_create_a_fullscreen_overlay() {
+fn pointer_context_creates_a_fullscreen_overlay_only_on_windows() {
     assert!(!pointer_context_overlay_supported("macos"));
     assert!(pointer_context_overlay_supported("windows"));
-    assert!(pointer_context_overlay_supported("linux"));
+    assert!(!pointer_context_overlay_supported("linux"));
 }
 
 #[test]
-fn pointer_context_overlay_action_fails_closed_on_macos() {
-    assert_eq!(
-        pointer_context_overlay_action("macos", false),
-        PointerContextOverlayAction::Suppress
-    );
-    assert_eq!(
-        pointer_context_overlay_action("macos", true),
-        PointerContextOverlayAction::Suppress
-    );
+fn pointer_context_overlay_action_fails_closed_on_macos_and_linux() {
+    for target_os in ["macos", "linux"] {
+        for enabled in [false, true] {
+            assert_eq!(
+                pointer_context_overlay_action(target_os, enabled),
+                PointerContextOverlayAction::Suppress,
+                "{target_os}, enabled={enabled}"
+            );
+        }
+    }
 }
 
 #[test]
-fn pointer_context_overlay_action_preserves_non_macos_updates() {
+fn pointer_context_overlay_action_preserves_windows_updates() {
     assert_eq!(
         pointer_context_overlay_action("windows", false),
         PointerContextOverlayAction::EmitOnly
     );
     assert_eq!(
         pointer_context_overlay_action("windows", true),
-        PointerContextOverlayAction::ShowAndEmit
-    );
-    assert_eq!(
-        pointer_context_overlay_action("linux", true),
         PointerContextOverlayAction::ShowAndEmit
     );
 }
@@ -425,4 +422,41 @@ fn control_events_keep_app_wide_broadcast() {
         screen_content_event_target("overlay:suggestions-changed"),
         None
     );
+}
+
+#[test]
+fn effective_capture_permitted_observes_live_config_privacy_mode() {
+    let fixture = crate::commands::capture_status::tests::PauseFixture::with_config_manager(true);
+    let cm = fixture
+        .state
+        .config_manager
+        .as_ref()
+        .expect("live ConfigManager");
+    assert!(effective_capture_permitted(&fixture.state, false));
+
+    cm.update_with(|cfg| {
+        cfg.vision.privacy_mode = true;
+        Ok(())
+    })
+    .expect("enable privacy mode");
+    assert!(
+        !effective_capture_permitted(&fixture.state, false),
+        "live Privacy Mode must close the passive border gate"
+    );
+    assert_eq!(
+        passive_tracking_surface_policy(
+            "windows",
+            effective_capture_permitted(&fixture.state, false),
+            true,
+            false
+        ),
+        PassiveTrackingSurfacePolicy::Hidden
+    );
+
+    cm.update_with(|cfg| {
+        cfg.vision.privacy_mode = false;
+        Ok(())
+    })
+    .expect("disable privacy mode");
+    assert!(effective_capture_permitted(&fixture.state, false));
 }

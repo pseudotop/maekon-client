@@ -87,6 +87,15 @@ export function minutesFromSeconds(secs: number): number {
   return Math.round(wholeSeconds(secs) / SECONDS_PER_MINUTE)
 }
 
+/**
+ * Whole minutes rounded up, for copy that promises an upper bound such as
+ * "locks within N minutes" or "try again in N minutes" (#14323). Rounding
+ * down or to the nearest minute would promise less time than is left.
+ */
+export function minutesUpFromSeconds(secs: number): number {
+  return Number.isFinite(secs) && secs > 0 ? Math.ceil(secs / SECONDS_PER_MINUTE) : 0
+}
+
 /** Fractional hours in `secs`, for comparing a seconds total with a value the API counts in hours (#13738). */
 export function hoursFromSeconds(secs: number): number {
   return wholeSeconds(secs) / SECONDS_PER_HOUR

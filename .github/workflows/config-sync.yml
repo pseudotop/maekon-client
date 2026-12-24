@@ -11,6 +11,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 # This job is a required branch ruleset check, so it must report on every PR.
 # No untrusted inputs used in run: blocks — all paths are static
 jobs:

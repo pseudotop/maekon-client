@@ -6,6 +6,7 @@
 use crate::feature_capabilities::{
     FeatureAvailability, FeatureCapability, FeatureCapabilitySnapshot, ProviderCliReadiness,
 };
+use maekon_api_contracts::provider_specs::ProviderTransportKind;
 use maekon_core::ai_readiness::{
     evaluate_ai_readiness, AiCapabilityId, AiConsentField, AiConsentReadiness,
     AiInvocationGuardState, AiModelAvailability, AiProviderAuthReadiness, AiProviderDetection,
@@ -15,6 +16,7 @@ use maekon_core::ai_readiness::{
 use maekon_core::config::{
     AiAccessMode, AiProviderConfig, AiProviderType, AppConfig, ExternalApiEndpoint, OcrProviderType,
 };
+use maekon_core::config_manager::AiEgress;
 
 /// Build the shared Chat, OCR-derived suggestion, and summary snapshot.
 #[cfg(test)]
@@ -52,7 +54,9 @@ pub(crate) async fn probe_local_chat_preflight(config: &AiProviderConfig) -> Loc
     };
 
     let target = resolve_local_llm_target(config);
-    if !maekon_http_core::outbound::host_is_loopback(&target.base_url) {
+    if !maekon_http_core::outbound::host_is_loopback(&target.base_url)
+        || AiEgress::blocked(&target.base_url)
+    {
         return unavailable_local_chat_preflight();
     }
     let resolved_model = target
@@ -167,14 +171,18 @@ pub(crate) fn build_ai_readiness_snapshot_with_local_preflight(
     // session factory has no OAuth port, while Settings binds `llm_api` to a
     // managed OAuth credential in ProviderOAuth mode. That mode reports the
     // mismatch instead of a verification that cannot succeed.
+    let mut chat_axes = http_provider_axes(provider_snapshot, &current.ai_provider);
+    // A mismatched saved provider can make Chat use the catalog fallback URL.
+    if crate::ai_invocation_evidence::HttpChatTarget::resolve(&current.ai_provider)
+        .is_some_and(|target| AiEgress::blocked(&target.url))
+    {
+        chat_axes.invocation = AiProviderInvocationReadiness::Unavailable;
+    }
     let mut chat_http_dimensions = dimensions(
         access_mode,
         access_mode == AiAccessMode::ProviderApiKey,
         endpoint_or_profile_configured(&current.ai_provider),
-        with_http_chat_invocation_evidence(
-            http_provider_axes(provider_snapshot, &current.ai_provider),
-            http_chat_invocation_verified,
-        ),
+        with_http_chat_invocation_evidence(chat_axes, http_chat_invocation_verified),
         if http_chat_invocation_verified {
             AiModelAvailability::Available
         } else {
@@ -407,7 +415,10 @@ fn cli_axes_from_readiness(readiness: &[ProviderCliReadiness]) -> ProviderReadin
         };
     }
 
-    let invocation = if readiness.contains(&ProviderCliReadiness::InvocationReady) {
+    // A successful CLI probe cannot attest the subprocess's destination.
+    let invocation = if AiEgress::unverifiable_blocked() {
+        AiProviderInvocationReadiness::Unavailable
+    } else if readiness.contains(&ProviderCliReadiness::InvocationReady) {
         AiProviderInvocationReadiness::Ready
     } else if readiness.iter().any(|value| {
         matches!(
@@ -469,28 +480,52 @@ fn http_provider_axes(
         snapshot,
         config.llm_api.as_ref(),
         config.access_mode == AiAccessMode::ProviderOAuth,
+        ProviderTransportKind::Llm,
     )
+}
+
+/// Managed credentials replace the saved URL with the catalog transport.
+/// Readiness and the IPC diagnostics must inspect the same destination.
+pub(crate) fn managed_oauth_transport_url(
+    api: Option<&ExternalApiEndpoint>,
+    kind: ProviderTransportKind,
+) -> Option<&'static str> {
+    use maekon_core::provider_surface::{
+        default_provider_surface_id, provider_surface_spec, ProviderSurfaceTransport,
+    };
+
+    let (provider, id) = match api {
+        // Mirror oauth_llm_endpoint's normalization of stale saved providers.
+        Some(api) if kind == ProviderTransportKind::Llm => {
+            (AiProviderType::OpenAi, api.surface_id.as_deref()?)
+        }
+        Some(api) => (api.provider_type, api.surface_id.as_deref()?),
+        None => (
+            AiProviderType::OpenAi,
+            default_provider_surface_id(AiProviderType::OpenAi, AiAccessMode::ProviderOAuth)?,
+        ),
+    };
+    if provider_surface_spec(id)?.transport != ProviderSurfaceTransport::ManagedOAuth {
+        return None;
+    }
+    maekon_api_contracts::provider_specs::resolved_transport_spec(provider, Some(id), kind)
+        .ok()
+        .map(|spec| spec.url.as_str())
 }
 
 fn http_endpoint_axes(
     snapshot: &FeatureCapabilitySnapshot,
     endpoint: Option<&ExternalApiEndpoint>,
     oauth_mode: bool,
+    kind: ProviderTransportKind,
 ) -> ProviderReadinessAxes {
-    let Some(endpoint) = endpoint else {
+    let Some(endpoint) = endpoint.filter(|api| !api.endpoint.trim().is_empty()) else {
         return ProviderReadinessAxes {
             detection: AiProviderDetection::NotDetected,
             auth: AiProviderAuthReadiness::Required,
             invocation: AiProviderInvocationReadiness::Unavailable,
         };
     };
-    if endpoint.endpoint.trim().is_empty() {
-        return ProviderReadinessAxes {
-            detection: AiProviderDetection::NotDetected,
-            auth: AiProviderAuthReadiness::Required,
-            invocation: AiProviderInvocationReadiness::Unavailable,
-        };
-    }
 
     let auth = if oauth_mode {
         selected_feature(snapshot, endpoint)
@@ -505,14 +540,21 @@ fn http_endpoint_axes(
     } else {
         AiProviderAuthReadiness::Required
     };
-    let invocation = selected_feature(snapshot, endpoint)
-        .map(|feature| match feature.availability {
-            FeatureAvailability::Unavailable => AiProviderInvocationReadiness::Unavailable,
-            FeatureAvailability::Available | FeatureAvailability::PartiallyAvailable => {
-                AiProviderInvocationReadiness::Unverified
-            }
-        })
-        .unwrap_or(AiProviderInvocationReadiness::Unverified);
+    // Check policy without recording an attempted invocation. Saved evidence
+    // can elevate only Unverified, never a destination blocked by policy.
+    let transport = if oauth_mode {
+        managed_oauth_transport_url(Some(endpoint), kind)
+    } else {
+        None
+    };
+    let invocation = if AiEgress::blocked(transport.unwrap_or(&endpoint.endpoint))
+        || selected_feature(snapshot, endpoint)
+            .is_some_and(|feature| feature.availability == FeatureAvailability::Unavailable)
+    {
+        AiProviderInvocationReadiness::Unavailable
+    } else {
+        AiProviderInvocationReadiness::Unverified
+    };
     ProviderReadinessAxes {
         detection: AiProviderDetection::NotRequired,
         auth,
@@ -592,6 +634,7 @@ fn ocr_provider_axes(
         snapshot,
         config.ocr_api.as_ref(),
         config.access_mode == AiAccessMode::ProviderOAuth,
+        ProviderTransportKind::Ocr,
     )
 }
 

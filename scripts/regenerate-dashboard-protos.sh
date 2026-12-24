@@ -57,7 +57,10 @@ edition = "2021"
 # Pinned like regenerate-protos.sh (#13550). tonic-prost-build 0.14.9 adds
 # blanket #[allow(clippy::all)] attributes, so an unpinned "0.14" makes the
 # public gRPC gate report drift; 0.14.6 reproduces the committed output.
+# It only asks for tonic-build ^0.14.6, and 0.14.11 adds
+# #[allow(clippy::double_must_use)] to every client, so pin both.
 tonic-prost-build = "=0.14.6"
+tonic-build = "=0.14.6"
 CARGO
 
 mkdir -p "$TEMP_DIR/src"

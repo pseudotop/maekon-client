@@ -9,13 +9,15 @@ mod idle;
 mod overlay;
 
 // Re-export the full public surface previously provided by the flat helpers.rs.
+#[cfg(feature = "local-suggestions")]
 pub(super) use analysis::enqueue_and_surface;
-pub(super) use analysis::handle_event_analysis;
-// #7914: uniform learned-relevance gating seam shared by every LOCAL producer.
-// Producers name only the `relevance_gates` builder; the returned
-// `RelevanceGates` value flows to `enqueue_and_surface` via type inference, so
-// the type itself does not need re-exporting here.
-pub(super) use analysis::relevance_gates;
+pub(super) use analysis::{
+    enqueue_and_surface_with_capture_origin, handle_event_analysis_with_capture_origin,
+    EventAnalysisWorker,
+};
+// The detached event job owns its regime and scorer. Reconstruct the borrowed
+// gate view inside that job after snapshotting the learned acceptance rate.
+pub(super) use analysis::{regime_acceptance_rate, relevance_gates, RelevanceGates};
 pub(crate) use audit::record_to_segment_summary;
 pub(super) use audit::{audit_consent_and_pii_changes, build_segment_stats_snapshot};
 pub(super) use capture::{
@@ -400,6 +402,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl FrameProcessor for StaticFrameProcessor {
+        async fn capture_authorized(
+            &self,
+            request: &CaptureRequest,
+            permit: &maekon_core::ports::vision::CapturePermit,
+        ) -> Result<ProcessedFrame, CoreError> {
+            permit.check(maekon_core::ports::vision::CaptureAccess::Retain)?;
+            self.capture_and_process(request).await
+        }
         async fn capture_and_process(
             &self,
             _: &CaptureRequest,
@@ -415,6 +425,14 @@ mod tests {
 
     #[async_trait::async_trait]
     impl FrameProcessor for RecordingFrameProcessor {
+        async fn capture_authorized(
+            &self,
+            request: &CaptureRequest,
+            permit: &maekon_core::ports::vision::CapturePermit,
+        ) -> Result<ProcessedFrame, CoreError> {
+            permit.check(maekon_core::ports::vision::CaptureAccess::Retain)?;
+            self.capture_and_process(request).await
+        }
         async fn capture_and_process(
             &self,
             capture_request: &CaptureRequest,
@@ -472,6 +490,7 @@ mod tests {
             &sqlite,
             "test-session",
             &FrameCapturePolicy {
+                permit: &super::capture::allowed_test_capture(),
                 pause: &maekon_core::ports::vision::CapturePauseState::new(Arc::new(
                     AtomicBool::new(false),
                 )),
@@ -564,6 +583,7 @@ mod tests {
             &sqlite,
             "test-session",
             &FrameCapturePolicy {
+                permit: &super::capture::allowed_test_capture(),
                 pause: &maekon_core::ports::vision::CapturePauseState::new(Arc::new(
                     AtomicBool::new(false),
                 )),
@@ -627,6 +647,7 @@ mod tests {
             &sqlite,
             "test-session",
             &FrameCapturePolicy {
+                permit: &super::capture::allowed_test_capture(),
                 pause: &maekon_core::ports::vision::CapturePauseState::new(Arc::new(
                     AtomicBool::new(false),
                 )),
@@ -673,6 +694,7 @@ mod tests {
             &sqlite,
             "test-session",
             &FrameCapturePolicy {
+                permit: &super::capture::allowed_test_capture(),
                 pause: &maekon_core::ports::vision::CapturePauseState::new(Arc::new(
                     AtomicBool::new(false),
                 )),
@@ -717,6 +739,7 @@ mod tests {
             &sqlite,
             "test-session",
             &FrameCapturePolicy {
+                permit: &super::capture::allowed_test_capture(),
                 pause: &maekon_core::ports::vision::CapturePauseState::new(Arc::new(
                     AtomicBool::new(false),
                 )),
@@ -783,6 +806,7 @@ mod tests {
             &sqlite,
             "test-session",
             &FrameCapturePolicy {
+                permit: &super::capture::allowed_test_capture(),
                 pause: &maekon_core::ports::vision::CapturePauseState::new(Arc::new(
                     AtomicBool::new(false),
                 )),

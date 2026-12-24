@@ -10,6 +10,7 @@
 //!   detection.rs — build_detection_payload + visibility filtering
 
 mod detection;
+mod pointer_window;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -26,8 +27,10 @@ use maekon_core::config::OverlayMode;
 use maekon_core::models::coaching::{CoachingMessage, DismissAction};
 use maekon_core::ports::foreground_window::ForegroundFullscreenProbe;
 use parking_lot::Mutex;
+use pointer_window::PointerWindow;
 use serde::Serialize;
 use std::sync::Arc;
+use std::time::Instant;
 use tauri::{AppHandle, Emitter, Manager, Runtime};
 use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
@@ -50,7 +53,7 @@ pub(crate) enum PassiveOverlayWindowPolicy {
 }
 
 pub(crate) fn passive_overlay_window_policy(
-    coaching_visible: bool,
+    content_visible: bool,
     cua_safe_mode: bool,
 ) -> PassiveOverlayWindowPolicy {
     // #11647: capture permission alone must never keep a display-sized,
@@ -59,7 +62,7 @@ pub(crate) fn passive_overlay_window_policy(
     // frame instead of the desktop. Only actual overlay content may require
     // this surface; the tray, tracking panel, and main-window status continue
     // to communicate passive capture state.
-    if coaching_visible && !cua_safe_mode {
+    if content_visible && !cua_safe_mode {
         PassiveOverlayWindowPolicy::FullScreenClickThrough
     } else {
         PassiveOverlayWindowPolicy::Hidden
@@ -72,8 +75,12 @@ pub(crate) fn passive_overlay_window_policy(
 /// normal shareable window. Maekon therefore keeps pointer context in its
 /// captured event data on macOS without projecting it through an auxiliary
 /// full-screen GUI surface (#11647).
+///
+/// On Linux some window managers (Xfwm, Openbox) wrap the overlay in a frame
+/// window that takes the pointer for the whole display, even though the overlay
+/// itself lets it through. A highlight after every click must not cost the next one.
 pub(crate) fn pointer_context_overlay_supported(_target_os: &str) -> bool {
-    _target_os != "macos"
+    _target_os == "windows"
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -150,7 +157,7 @@ pub(crate) fn effective_capture_permitted(
         state.capture.consent_manager.as_ref(),
     )
     .permissions_snapshot();
-    crate::scheduler::capture_permitted_now(&state.config, &consent, capture_paused)
+    crate::scheduler::capture_permitted_now(&state.live_config(), &consent, capture_paused)
 }
 
 pub(crate) fn sync_passive_tracking_surface<R: Runtime>(
@@ -255,6 +262,7 @@ pub struct MagicOverlayHandle {
     app_handle: AppHandle,
     state: Arc<RwLock<OverlayState>>,
     last_fullscreen_policy: Arc<Mutex<Option<OverlayFullscreenPolicyPayload>>>,
+    pointer_window: Arc<Mutex<PointerWindow>>,
 }
 
 impl MagicOverlayHandle {
@@ -270,6 +278,7 @@ impl MagicOverlayHandle {
                 automation_confirm_active: false,
             })),
             last_fullscreen_policy: Arc::new(Mutex::new(None)),
+            pointer_window: Arc::default(),
         }
     }
 
@@ -331,7 +340,6 @@ impl MagicOverlayHandle {
             .unwrap_or(false)
     }
 
-    #[cfg(debug_assertions)]
     pub(crate) fn window_exists(&self) -> bool {
         self.app_handle.get_webview_window(OVERLAY_LABEL).is_some()
     }
@@ -581,11 +589,13 @@ impl MagicOverlayHandle {
     ///   1. Automation Confirm — full-screen interactive (modal backdrop)
     ///   2. Detection — full-screen interactive (inspection mode)
     ///   3. Suggestions Panel — compact right-edge strip interactive
-    ///   4. Visible coaching — full-screen click-through
+    ///   4. Visible coaching or click highlight — full-screen click-through
     ///   5. Idle — hidden
+    // Drives a real window. `passive_overlay_window_policy` and `PointerWindow` are measured.
+    #[mutants::skip]
     fn apply_window_layout(&self, state: &OverlayState) {
         let passive_policy = passive_overlay_window_policy(
-            state.visible,
+            state.visible || self.pointer_window.lock().is_needed(),
             crate::app_runtime_launch::cua_safe_mode_enabled(),
         );
         let window_required = state.automation_confirm_active
@@ -861,16 +871,7 @@ impl MagicOverlayHandle {
     pub fn emit_pointer_context(&self, payload: OverlayPointerContextPayload) {
         match pointer_context_overlay_action(std::env::consts::OS, payload.enabled) {
             PointerContextOverlayAction::Suppress => return,
-            PointerContextOverlayAction::ShowAndEmit => {
-                if let Err(e) = self.ensure_window() {
-                    debug!("ensure_window failed for pointer context: {e}");
-                } else if let Some(window) = self.app_handle.get_webview_window(OVERLAY_LABEL) {
-                    let _ = window.set_ignore_cursor_events(true);
-                    if let Err(e) = show_overlay_window(&window) {
-                        debug!("pointer context window show failed: {e}");
-                    }
-                }
-            }
+            PointerContextOverlayAction::ShowAndEmit => self.keep_window_for_pointer(),
             PointerContextOverlayAction::EmitOnly => {}
         }
 
@@ -882,6 +883,31 @@ impl MagicOverlayHandle {
         {
             debug!("failed to emit overlay:pointer-context-update: {e}");
         }
+    }
+
+    /// Shows the window for the click highlight and removes it a while after the last click.
+    /// A window that is already up keeps its layout: an open panel must stay clickable.
+    #[mutants::skip]
+    fn keep_window_for_pointer(&self) {
+        let removal_pending = self.pointer_window.lock().extend(Instant::now());
+        if !self.window_exists() {
+            match self.state.try_read() {
+                Ok(state) => self.apply_window_layout(&state),
+                Err(_) => debug!("overlay state busy; click highlight skipped"),
+            }
+        }
+        if removal_pending {
+            return;
+        }
+        let overlay = self.clone();
+        tauri::async_runtime::spawn(async move {
+            loop {
+                let until = overlay.pointer_window.lock().release(Instant::now());
+                let Some(until) = until else { break };
+                tokio::time::sleep_until(until.into()).await;
+            }
+            overlay.apply_window_layout(&*overlay.state.read().await);
+        });
     }
 
     pub fn emit_heatmap(&self, grid: Vec<f32>) {

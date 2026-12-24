@@ -1,6 +1,8 @@
 //! Native capture observations use exact window identities and one coordinate
 //! space. Missing observations must never become an empty, successful scene.
 
+mod native;
+pub use native::{observe_windows, switchable_windows, window_now};
 use std::collections::HashSet;
 
 use maekon_core::ports::vision::{

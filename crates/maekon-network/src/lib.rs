@@ -101,9 +101,11 @@ pub mod ollama_discovery;
 pub mod process_tree;
 pub mod provider_model_catalog_client;
 pub mod remote_embedding_client;
+pub mod server_session;
 pub mod sse_client;
 
 pub mod sync;
+pub(crate) mod user_context;
 pub mod wbs_assignment_candidates;
 pub mod wbs_xlsx_client;
 

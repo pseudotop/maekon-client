@@ -1,3 +1,4 @@
+use super::capture_scene::names_to_judge;
 use super::validate_capture_scene;
 use maekon_core::config::PrivacyConfig;
 use maekon_core::error::CoreError;
@@ -193,4 +194,18 @@ fn capture_scene_checks_last_window_in_a_large_inventory() {
     validate_capture_scene(&policy, &observed).unwrap();
     observed.windows.last_mut().unwrap().app_name = "Private fixture".into();
     assert_denied(&policy, &observed);
+}
+
+#[test]
+fn capture_scene_judges_windows_that_share_application_and_title_once() {
+    let mut observed = scene();
+    for native_id in 100..754 {
+        let mut window = observed.windows[1].clone();
+        window.native_id = native_id;
+        observed.windows.push(window);
+    }
+    assert_eq!(names_to_judge(&observed.windows).len(), 2);
+    observed.windows[3].title.push_str(" 2");
+    observed.windows[4].app_name.push_str(" 2");
+    assert_eq!(names_to_judge(&observed.windows).len(), 4);
 }

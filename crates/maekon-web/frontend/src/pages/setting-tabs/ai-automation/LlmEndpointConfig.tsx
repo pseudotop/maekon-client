@@ -29,6 +29,7 @@ export default function LlmEndpointConfig({
   showDirectApiFields,
   showManagedHttpFields,
   showSubprocessFields,
+  onAcpSessionOptionChange,
 }: EndpointConfigProps) {
   const { t } = useTranslation()
   const isAcpSubprocess = Boolean(
@@ -36,9 +37,10 @@ export default function LlmEndpointConfig({
   )
   const [acpStatus, setAcpStatus] = useState<'idle' | 'discovering' | 'success' | 'error' | 'auth_required'>('idle')
   const [acpData, setAcpData] = useState<AcpSurfaceDiscoveryResponse | null>(null)
-  const [acpMode, setAcpMode] = useState('')
-  const [acpThoughtLevel, setAcpThoughtLevel] = useState('')
   const acpGenRef = useRef(0)
+  // #14325: the mode and thinking level are saved settings, not screen state.
+  const acpMode = formData.ai_session.acp_mode ?? ''
+  const acpThoughtLevel = formData.ai_session.acp_thought_level ?? ''
 
   const currentSurfaceId = surface?.surface_id ?? ''
   useEffect(() => {
@@ -46,8 +48,6 @@ export default function LlmEndpointConfig({
     acpGenRef.current += 1
     setAcpStatus('idle')
     setAcpData(null)
-    setAcpMode('')
-    setAcpThoughtLevel('')
   }, [currentSurfaceId])
 
   const handleDiscoverAcp = async () => {
@@ -62,8 +62,16 @@ export default function LlmEndpointConfig({
       const thoughtOption = data.config_options.find(
         (opt) => opt.id === 'thought_level' || opt.category === 'thought_level',
       )
-      setAcpMode(data.current_mode_id ?? data.available_modes[0]?.id ?? '')
-      setAcpThoughtLevel(thoughtOption?.current_value ?? thoughtOption?.options[0]?.value ?? '')
+      // Keep a saved choice the CLI still offers; otherwise start from what the CLI uses now.
+      if (!data.available_modes.some((mode) => mode.id === acpMode)) {
+        onAcpSessionOptionChange?.('acp_mode', data.current_mode_id ?? data.available_modes[0]?.id ?? null)
+      }
+      if (!thoughtOption?.options.some((opt) => opt.value === acpThoughtLevel)) {
+        onAcpSessionOptionChange?.(
+          'acp_thought_level',
+          thoughtOption?.current_value ?? thoughtOption?.options[0]?.value ?? null,
+        )
+      }
       if (!formData.ai_provider.llm_api?.model?.trim()) {
         const defaultModel = data.current_model_id ?? data.available_models[0]?.model_id ?? null
         if (defaultModel) {
@@ -247,7 +255,7 @@ export default function LlmEndpointConfig({
                           id="settings-acp-mode"
                           data-testid="settings-acp-mode"
                           value={acpMode}
-                          onChange={(e) => setAcpMode(e.target.value)}
+                          onChange={(e) => onAcpSessionOptionChange?.('acp_mode', e.target.value || null)}
                         >
                           {acpModes.map((mode) => (
                             <option key={mode.id} value={mode.id}>
@@ -255,6 +263,7 @@ export default function LlmEndpointConfig({
                             </option>
                           ))}
                         </Select>
+                        <FieldHint>{t('settings.ai.acpModeKeepsAsking')}</FieldHint>
                       </div>
                     )}
                     {acpThoughtOption && acpThoughtOption.options.length > 0 && (
@@ -269,7 +278,7 @@ export default function LlmEndpointConfig({
                           id="settings-acp-thought-level"
                           data-testid="settings-acp-thought-level"
                           value={acpThoughtLevel}
-                          onChange={(e) => setAcpThoughtLevel(e.target.value)}
+                          onChange={(e) => onAcpSessionOptionChange?.('acp_thought_level', e.target.value || null)}
                         >
                           {acpThoughtOption.options.map((opt) => (
                             <option key={opt.value} value={opt.value}>

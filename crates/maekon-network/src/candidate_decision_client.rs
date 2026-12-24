@@ -51,6 +51,9 @@ impl JevCandidateDecisionClient {
         question: Question<'_>,
         api_key: &str,
     ) -> Result<(Vec<u8>, String), BackendFailure> {
+        maekon_core::config_manager::AiEgress::Llm
+            .check(&self.endpoint)
+            .map_err(|_| failure(DecisionUnavailable::ConsentOrPolicyDenied, false))?;
         if api_key.is_empty() || api_key.len() > 4096 {
             return Err(failure(DecisionUnavailable::CredentialUnavailable, false));
         }

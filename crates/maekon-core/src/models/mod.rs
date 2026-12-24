@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod agent_fleet;
 pub mod ai_session;
 pub mod ai_summary;
 pub mod analysis;
@@ -36,6 +37,7 @@ pub mod gui_interaction;
 pub mod integration;
 pub mod intent;
 pub mod intent_execution;
+pub mod live_session;
 pub mod memory_graph;
 pub mod memory_vault;
 pub mod ocr_context;

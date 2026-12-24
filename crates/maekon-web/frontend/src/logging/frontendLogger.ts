@@ -11,9 +11,10 @@ const MAX_CONTEXT_LEN = 8000
 
 let coreInvokePromise: Promise<typeof import('@tauri-apps/api/core').invoke> | null = null
 
-function getOriginalConsoleMethod(level: 'warn' | 'error') {
-  return console[level].bind(console)
-}
+// Bound before the bridge replaces them: reporting a refused log through the replaced
+// `console.warn` sends another log, which is refused as well, without end.
+const originalWarn = console.warn.bind(console)
+const originalError = console.error.bind(console)
 
 function serializeValue(value: unknown): string {
   if (value instanceof Error) {
@@ -79,7 +80,7 @@ async function invokeDesktopLog(
 
 export function logFrontend(surface: string, level: FrontendLogLevel, message: string, context?: string): void {
   void invokeDesktopLog(surface, level, truncate(message, MAX_MESSAGE_LEN), context).catch((error) => {
-    getOriginalConsoleMethod('warn')('record_frontend_log failed:', error)
+    originalWarn('record_frontend_log failed:', error)
   })
 }
 
@@ -89,9 +90,6 @@ export function installFrontendLogBridge(surface: string): void {
   const patchedWindow = window as WindowWithFrontendBridge
   if (patchedWindow.__maekonFrontendBridgeInstalled__) return
   patchedWindow.__maekonFrontendBridgeInstalled__ = true
-
-  const originalWarn = getOriginalConsoleMethod('warn')
-  const originalError = getOriginalConsoleMethod('error')
 
   console.warn = (...args: unknown[]) => {
     originalWarn(...args)

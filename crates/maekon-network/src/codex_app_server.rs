@@ -707,6 +707,9 @@ impl AppServerProcess {
             }
             #[cfg(not(unix))]
             {
+                // The release app has no console, so Windows would open a terminal window.
+                #[cfg(windows)]
+                command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
                 command.kill_on_drop(true);
                 command
                     .spawn()

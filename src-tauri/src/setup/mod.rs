@@ -46,6 +46,10 @@ where
 }
 
 /// Tauri setup function — runs before the Agent + WebServer initialization in gui_runner.rs.
+// Composition-root setup requires a live Tauri `App` / WebView windowing host
+// unavailable on headless mutants runners; its config-watch and decision logic
+// stays mutation-tested in `commands::analysis` and `tray_watch`.
+#[mutants::skip]
 pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(debug_assertions)]
     {
@@ -93,6 +97,9 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     // needs the `Arc<dyn ConsentManagerPort>`, which only exists once
     // `AppRuntimeLaunchBuilder::build_and_spawn` has wired the capture context.
     let config_manager_for_telemetry = bundle.config_manager.clone();
+    // #9853: keep a cheap clone for the config-driven local embedding model
+    // hot-reload watch task, spawned once `EmbeddingRuntimeState` is registered.
+    let config_manager_for_embedding = bundle.config_manager.clone();
 
     let AppRuntimeLaunchResult {
         frontend_web_port,
@@ -111,6 +118,17 @@ pub fn init(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         .build_and_spawn()?;
 
     state_builder.build().register_on(app);
+
+    // #9853: subscribe to ConfigManager updates so changing
+    // `analysis.embedding.local_model` automatically triggers a lazy ONNX
+    // reload without requiring a manual UI button.
+    let embedding_watch_handle = crate::commands::analysis::spawn_embedding_model_watch_task(
+        &config_manager_for_embedding,
+        app.state::<crate::runtime_state::EmbeddingRuntimeState>()
+            .inner()
+            .clone(),
+    );
+    app.manage(embedding_watch_handle);
 
     // #5056: consent-gated bus-driven telemetry reconcile task. Spawned here —
     // AFTER state registration — so the `Arc<dyn ConsentManagerPort>` wired into the
@@ -428,6 +446,16 @@ mod tests {
         assert!(
             main_src.contains("RunEvent::Reopen"),
             "lib.rs's run() must handle RunEvent::Reopen for macOS dock icon clicks"
+        );
+    }
+
+    #[test]
+    fn setup_spawns_embedding_model_watch_task() {
+        let setup_src = include_str!("mod.rs");
+
+        assert!(
+            setup_src.contains("spawn_embedding_model_watch_task"),
+            "setup::init must wire spawn_embedding_model_watch_task for #9853 local_model hot-reload"
         );
     }
 }

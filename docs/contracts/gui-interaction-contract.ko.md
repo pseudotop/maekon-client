@@ -18,6 +18,7 @@ GUI V2 인터랙션 API의 버전화된 HTTP 계약을 정의합니다
 3. 필드 변경이 깨지는 경우 새 스키마 버전 문자열이 필요합니다.
 4. 스트림이 아닌 엔드포인트는 세션 생성을 제외하고 `x-gui-session-token` 헤더가 필요합니다.
 5. 브라우저 SSE 클라이언트는 `/events`에 path-scoped `maekon_gui_session_token` 쿠키를 사용해야 하며 capability 토큰을 URL에 넣으면 안 됩니다.
+6. `prepare_execution`은 `automation.gui.ticket.v1` 스키마만 허용하며 단가 입력 전용 일회용 티켓(`automation.gui.price_write_ticket.v1`, [`price-write-approval.ko.md`](./price-write-approval.ko.md) 참조) 등 다른 버전은 `422 Unprocessable` (`TicketInvalid`)로 상호 거부합니다.
 
 ## 엔드포인트
 

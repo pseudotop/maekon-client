@@ -15,6 +15,11 @@ pub fn spawn(device_tx: crossbeam_channel::Sender<DeviceEvent>) {
     let xlib = xlib::Xlib::open().unwrap();
     let xinput2 = xinput2::XInput2::open().unwrap();
     let display = (xlib.XOpenDisplay)(ptr::null());
+    // The X server can refuse a second connection, for example when it has too many clients.
+    if display.is_null() {
+      log::warn!("Raw key events are unavailable: the X11 display could not be opened");
+      return;
+    }
     let root = (xlib.XDefaultRootWindow)(display);
     // TODO Add more device event mask
     let mask = xinput2::XI_RawKeyPressMask | xinput2::XI_RawKeyReleaseMask;

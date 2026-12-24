@@ -60,6 +60,9 @@ impl GatewayCandidateDecisionClient {
         key: &str,
         guard: &dyn CandidateAttemptGuard,
     ) -> Result<(Vec<u8>, String), GatewayFailure> {
+        maekon_core::config_manager::AiEgress::Llm
+            .check(&self.endpoint)
+            .map_err(|_| GatewayFailure::new(DecisionUnavailable::ConsentOrPolicyDenied, false))?;
         if key.is_empty() || key.len() > 4096 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(GatewayFailure::new(
                 DecisionUnavailable::CredentialUnavailable,

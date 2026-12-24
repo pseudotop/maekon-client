@@ -381,8 +381,12 @@ root.mainloop()
     }
 }
 
+// The changed-line mutation lane runs on Linux, where this function does not exist.
 #[cfg(target_os = "windows")]
+#[mutants::skip]
 fn spawn_windows_overlay(payload_path: &PathBuf) -> Result<Child, CoreError> {
+    use std::os::windows::process::CommandExt;
+
     const POWERSHELL_OVERLAY_SCRIPT: &str = r#"
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -414,12 +418,15 @@ foreach ($target in $json.targets) {
         $form.BackColor = $color
         $form.Opacity = 0.70
         $form.Location = New-Object System.Drawing.Point($rect.X, $rect.Y)
-        $form.Size = New-Object System.Drawing.Size([Math]::Max(1,$rect.W), [Math]::Max(1,$rect.H))
+        $form.Tag = New-Object System.Drawing.Size([Math]::Max(1,$rect.W), [Math]::Max(1,$rect.H))
         $forms += $form
     }
 }
 
 foreach ($form in $forms) {
+    # A form is created no smaller than a title bar (136x39 px), so it is sized after that.
+    $null = $form.Handle
+    $form.Size = $form.Tag
     $null = $form.Show()
 }
 
@@ -440,6 +447,9 @@ foreach ($form in $forms) {
 
     let command_script = format!("& {{ {POWERSHELL_OVERLAY_SCRIPT} }}");
     Command::new(powershell_path)
+        // The release app has no console, so a terminal window would stay open next to the
+        // highlight. The highlight itself is a window of its own.
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",

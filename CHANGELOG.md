@@ -7,6 +7,166 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.1-rc.14] - 2026-12-24
+
+### Upgrading from rc.13
+
+- Existing rc.13 installations on the Pre-release (RC) update channel will
+  detect rc.14 once published. The local database format does not change.
+  Before launching rc.14 with an existing profile, quit Maekon and keep a
+  separate backup of your profile directory (including the hidden `.db_key`
+  file on Linux).
+- macOS: as with rc.13, install this release from the DMG or PKG. The in-app
+  updater replaces only the executable inside the app, which has not been
+  verified to keep the app's code signature intact.
+- With the personal information filter on (the default), most newly saved
+  screens are now too small to read (see Security). Screens saved by earlier
+  versions stay as they are until their retention period ends.
+- If you signed in to a server and turned on collection consent and external
+  sending, your activity events now reach that server, including events still
+  waiting on this computer within your retention period (30 days by default).
+  Earlier versions sent them to addresses the server does not have, so nothing
+  arrived. Both settings are off by default.
+- Linux: Maekon no longer captures the screen in a Wayland session, because it
+  cannot check there whether an excluded app is visible. Use an X11 session
+  for screen capture.
+- Your light theme becomes Warm Paper and your dark theme becomes Machined
+  Obsidian. You can choose another theme in Settings.
+
+### Added
+
+- Four themes, Warm Paper, Daylight Silver, Soft Mist, and Machined Obsidian,
+  plus Match System. A change applies at once to every Maekon window, and
+  first-run setup lets you pick one.
+- Four workspace hubs, Today, Memory, Automate, and Shield, group the screens
+  you use most. Alt+1 to Alt+4 switches between them. Every previous address
+  and the side panel still work.
+- Quick Settings (Ctrl+, or Cmd+,) opens over the current screen, and
+  Background tasks (Ctrl+J or Cmd+J) shows backups, restores, exports, WBS
+  drafts, and updates while you keep working.
+- Desktop suggestions start as one quiet line. You can preview and edit a
+  suggestion there, undo an accepted or snoozed one for five seconds, and
+  continue in the main window or in Chat with the same draft.
+- The Halo bar pauses capture for 30 minutes, counts down before it resumes,
+  and lets you extend the pause.
+- Email and WBS drafts you leave unfinished are kept on this computer, and the
+  Dashboard offers to resume them. A resumed draft still has to be saved and
+  confirmed before it opens in your mail app.
+- "Lock now" locks your capture history at once, and the timeline hatches
+  gaps of two minutes or more in which nothing was captured.
+- Purchase quote review can guide you to the price you checked. Read-only
+  guidance rechecks both saved files and shows the unit price for up to five
+  minutes. On Windows it can also read the table in one window that you
+  choose and outline the matching price field; you enter the price yourself.
+  With a local speech model installed you can also hold a button and speak.
+  Maekon shows the recognized text but does not act on it yet, and the
+  recording stays on this computer and is not saved.
+- Managed deployments: `managed.json` can now limit external AI requests to
+  the hosts you list, lock how long and how much activity history is kept, and
+  turn off screen capture while still recording the activity events that each
+  person consented to.
+
+### Changed
+
+- The main window can now be as narrow as 520 pixels, so it fits next to a
+  spreadsheet in half a screen. Below 720 pixels the four hubs move to a bar
+  at the bottom.
+- Capture history stays unlocked for the idle time you set, even when you hide
+  the window and come back. After five wrong PINs Maekon waits before it
+  accepts another, from 30 seconds up to one hour, also after a restart.
+- After you connect an AI provider, Maekon can close and open again on its own
+  instead of asking you to do it.
+- Ollama models are chosen from the ones installed on this computer. The mode
+  and thinking level of an installed AI CLI are saved and used for new
+  sessions, and only modes that still ask before acting are offered.
+- Search results open enlarged, jump to the same moment in the timeline, and
+  copy recognized text.
+- Backups restore without a size limit of 2 MB. A backup of up to 4 GB is read
+  from a private temporary file instead of memory.
+- When the computer is short of memory, Maekon captures less often or pauses,
+  and starts again step by step when memory frees up.
+- Changing the local embedding model takes effect without a restart when both
+  models use the same vector size.
+- Connections now use one TLS library on every system, with hybrid
+  post-quantum key exchange where the server supports it, and secure
+  WebSocket connections are verified by the operating system.
+- LAN sync creates P-384 certificates that last one year on new devices.
+  Devices that already have a certificate keep it and stay paired.
+
+### Fixed
+
+- Windows: the frame that shows recording is on no longer keeps the processor
+  and memory busy. On one test PC, Maekon went from 94% of a core to under 1%,
+  and its web views from 337% to about 1%.
+- Clicking no longer opens a new hidden window each time. On Linux that window
+  blocked every click for about two seconds.
+- Maekon no longer starts every installed AI CLI each time you open a screen
+  or while its window is closed, and on Windows it no longer opens empty
+  terminal windows.
+- Capture needs less processor time when many windows are open, or when a
+  window title contains "error" or a moving symbol.
+- Offline mode no longer checks for updates. When update checks are off, the
+  Updates page says so instead of reporting a failure.
+- The processor use that Maekon shows for itself is now correct on Windows.
+- Highlights on Windows are drawn as a thin outline instead of thick bars that
+  covered the target.
+- Window changes in the same millisecond are all recorded.
+- Screen text recognition on Windows keeps line breaks and reads small text
+  better.
+- macOS 13 to 26: Maekon now reads Korean text on the screen. It had asked
+  macOS for a fast mode that cannot read Korean, so Korean came out as wrong
+  letters. Search and the masking of personal information in saved screens use
+  this text. On our Korean test pictures, wrong characters fell from 80% to 4%.
+  Reading one screen now takes longer and uses more memory.
+- Chat with the Claude CLI now answers every message. The CLI had refused all
+  messages after the first one.
+- Linux: Maekon no longer closes when it cannot open the X11 display.
+
+### Security
+
+- Screens whose text was not checked are saved too small to read when the
+  personal information filter is on. Earlier versions could keep a screen at
+  full size without masking it when recognition was not allowed, not
+  available, or skipped for a less important moment. Very large digits, about
+  64 pixels or more, can still be guessed from such a picture.
+- The filter now masks whole Korean driver's license numbers, Korean street and
+  lot addresses, the Korean passport format in use since December 2021, and
+  passport numbers and IBANs that are followed by Korean text without a space.
+- Changing or removing the capture history PIN, turning the lock off, or
+  making the idle time longer now needs a recent PIN or biometric check.
+- Privacy Mode now also stops manual capture, reading of on-screen elements,
+  and a recording in progress as soon as you turn it on.
+- On Windows, an excluded app that is visible behind the active window now
+  also blocks capture.
+- Queued events are checked against your current privacy settings again before
+  every attempt to send them.
+- The Claude CLI no longer adds files that are only named in the text that
+  Maekon gives it. The CLI could do this by itself, and Maekon did not mask or
+  record those files. The CLI still follows your own Claude Code setup, such as
+  `CLAUDE.md` files and hooks.
+- The tools that build and test the interface use patched versions: `semver`
+  7.8.6 and 6.3.2 (GHSA-rfgr-cjwv-66j6), `postcss-selector-parser` 6.1.6
+  (GHSA-67xj-gfww-g738), and `parse5` 8.1.1 (GHSA-wp8c-jm64-5g84). `cheerio`,
+  which brought in affected versions of `css-what` and `domutils`, is no longer
+  installed. None of these tools run in the installed app.
+
+### Known issues
+
+- Not yet checked on installed builds: the lock screen, two monitors, and
+  macOS. The changes above were tested on one Windows 11 PC and on Linux, and
+  the Korean text fix on one Mac.
+- On macOS 27, and on macOS 12 or earlier, Korean text on the screen still comes
+  out as wrong letters. The mode that reads Korean is reported to hang or find
+  no text on macOS 27, so Maekon keeps the fast mode there. Older versions of
+  macOS cannot read Korean.
+- Suggestions made by the server do not appear in the app yet.
+- An account created by invitation or SSO cannot give the server's collection
+  consent from the app yet, so its events stay on this computer.
+- With the personal information filter on, automation cannot find on-screen text
+  in apps that offer no accessibility information. Earlier versions could
+  return the wrong position there. Automation is off by default.
+- The first click after a pause of a minute is not marked on screen.
+
 ## [0.0.1-rc.13] - 2026-12-05
 
 ### Upgrading from rc.12

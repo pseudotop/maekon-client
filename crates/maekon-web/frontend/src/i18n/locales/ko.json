@@ -227,6 +227,7 @@
     "readyToInstall": "설치 준비 완료",
     "error": "오류",
     "statusUnavailable": "업데이트 상태를 불러오지 못했습니다",
+    "turnedOff": "업데이트 확인이 꺼져 있습니다. 설정에서 켠 다음 앱을 다시 시작하면 확인합니다. 오프라인 모드에서는 확인하지 않습니다.",
     "statusCheckFailed": "업데이트 정보를 가져오지 못했습니다. 네트워크 또는 서버 상태를 확인한 뒤 다시 시도하세요.",
     "actionFailed": "업데이트 작업을 완료하지 못했습니다. 다시 시도하세요.",
     "technicalDetails": "기술 세부 정보",
@@ -298,7 +299,8 @@
     "missing": "이 프레임에 대해 캡처된 스크린샷이 없습니다.",
     "unavailable": "스크린샷을 일시적으로 사용할 수 없습니다.",
     "retry": "다시 시도",
-    "short": "사용 불가"
+    "short": "사용 불가",
+    "unread": "개인정보를 보호하려고 글자를 읽을 수 없게 줄여 저장한 화면입니다."
   },
   "timeline": {
     "annotations": "메모",
@@ -361,7 +363,8 @@
       "title": "화면에 있던 작업",
       "axis": "활동 구간",
       "empty": "이 범위에 활동 구간이 없습니다. 구간은 주기적 체크포인트에 기록되므로 아주 최근 범위는 비어 있을 수 있습니다.",
-      "filtered": "선택한 구간의 프레임만 보고 있습니다. 다시 클릭하면 전체 범위로 돌아갑니다."
+      "filtered": "선택한 구간의 프레임만 보고 있습니다. 다시 클릭하면 전체 범위로 돌아갑니다.",
+      "privacyGapLegend": "빗금 구간: 일시정지·자동 눈감기 보호됨"
     }
   },
   "settings": {
@@ -577,6 +580,22 @@
     "language": "언어",
     "appearanceTitle": "화면 테마",
     "appearanceDarkModeDesc": "대시보드 전체에 어두운 색상 테마를 사용합니다. 첫 실행 시에는 운영체제 설정을 따릅니다.",
+    "appearancePaletteLabel": "작업 환경에 맞는 스튜디오 색상 테마를 선택하세요. 모든 창에 즉시 적용됩니다.",
+    "themeSystemName": "시스템 설정 자동 연동",
+    "themeSystemDesc": "낮에는 웜 페이퍼, 밤에는 마신드 옵시디언으로 자동 전환합니다.",
+    "themeWarmName": "웜 페이퍼 (추천)",
+    "themeWarmDesc": "장시간 엑셀·문서 작업 시 눈부심을 줄여주는 따뜻한 미색 종이 톤입니다.",
+    "themeDaylightName": "데이라이트 실버",
+    "themeDaylightDesc": "선명한 차콜 대비를 갖춘 깔끔한 스튜디오 실버 라이트 테마입니다.",
+    "themeMistName": "소프트 미스트",
+    "themeMistDesc": "Windows 11 바탕화면과 자연스럽게 어우러지는 차분한 슬레이트 톤입니다.",
+    "themeObsidianName": "마신드 옵시디언",
+    "themeObsidianDesc": "야간 집중 작업에 적합한 깊은 웜 그라파이트 다크 테마입니다.",
+    "shortcutHintsLabel": "키보드 단축키 안내 표시",
+    "shortcutHintsDesc": "버튼 옆에 단축키 캡을 함께 표시합니다. 화면을 깔끔하게 유지하도록 기본값은 꺼져 있습니다.",
+    "technicalDetailsLabel": "기술 상세 정보",
+    "technicalDetailsToggleLabel": "기술 상세 정보 기본 펼침",
+    "technicalDetailsToggleDesc": "진단 코드, 파일 해시, 프로세스 정보 등 고급 항목을 기본적으로 펼쳐서 보여줍니다.",
     "korean": "한국어",
     "english": "English",
     "viewSetupGuide": "설정 가이드 다시 보기",
@@ -751,7 +770,7 @@
     "piiBasic": "Basic - 이메일, 전화번호",
     "piiStandard": "Standard - + 신용카드, 주민번호",
     "piiStrict": "Strict - + API 키, IP, 경로",
-    "piiDesc": "수집 데이터에서 개인정보를 마스킹합니다",
+    "piiDesc": "저장하기 전에 개인정보를 가립니다. 글자를 확인하지 않은 화면은 읽을 수 없게 줄여 저장합니다.",
     "excludedApps": "제외할 앱 (쉼표 구분)",
     "excludedAppsRetroactiveNote": "앱을 여기에 추가하면 앞으로의 캡처뿐 아니라 이미 기록된 해당 앱의 이력(스크린샷, 이벤트, 파생된 AI 요약 및 임베딩)도 함께 삭제됩니다.",
     "excludedAppsPlaceholder": "1Password, Discord, Slack",
@@ -956,7 +975,12 @@
       "acpDiscoveryFailed": "ACP CLI 옵션을 불러오지 못했습니다. `agy`가 설치되어 실행 가능한지 확인하세요.",
       "acpNoModels": "CLI가 반환한 사용 가능한 모델이 없습니다.",
       "acpMode": "실행 모드",
-      "acpThoughtLevel": "사고 수준"
+      "acpThoughtLevel": "사고 수준",
+      "acpModeKeepsAsking": "CLI가 파일을 고치거나 명령을 실행하기 전에 계속 묻는 모드만 보여 줍니다.",
+      "ollamaFindingModels": "Ollama에 설치된 모델을 찾는 중…",
+      "ollamaNoModels": "Ollama에 설치된 모델이 아직 없습니다. `ollama pull {{model}}`을 실행한 뒤 다시 찾아보세요.",
+      "ollamaUnreachable": "localhost:11434의 Ollama에 연결하지 못했습니다. Ollama를 켠 뒤 다시 찾거나, 모델 이름을 직접 적으세요.",
+      "ollamaFindAgain": "다시 찾기"
     },
     "audio": {
       "title": "오디오 & 음성 인식",
@@ -1214,7 +1238,7 @@
     "deleteAllDesc": "모든 수집된 데이터를 영구적으로 삭제합니다. 이 작업은 되돌릴 수 없습니다.",
     "deleteAllButton": "모든 데이터 삭제",
     "dataInfoTitle": "데이터 수집 안내",
-    "dataInfo1": "모든 데이터는 로컬 컴퓨터에만 저장되며 외부로 전송되지 않습니다",
+    "dataInfo1": "기록은 이 컴퓨터에 저장되고, 켜 둔 연결로만 밖으로 나갑니다",
     "dataInfo2": "스크린샷에서 민감한 정보(이메일, 신용카드 번호 등)는 자동으로 마스킹됩니다",
     "dataInfo3": "설정에서 보존 기간을 지정하면 오래된 데이터가 자동으로 삭제됩니다",
     "dataInfo4": "언제든지 이 페이지에서 수집된 데이터를 확인하고 삭제할 수 있습니다",
@@ -1434,7 +1458,11 @@
     "enter": "선택 확인",
     "closeHint": "Esc 키를 눌러 닫기",
     "toggleSidebar": "사이드바 토글",
-    "commandPalette": "커맨드 팔레트"
+    "commandPalette": "커맨드 팔레트",
+    "closeToTray": "트레이로 닫기",
+    "quickSettings": "빠른 설정 열기",
+    "taskDrawer": "백그라운드 작업 창 전환",
+    "jumpHubs": "작업 공간 허브 전환 (1~4)"
   },
   "heatmap": {
     "title": "활동 히트맵",
@@ -1562,6 +1590,7 @@
   "backup": {
     "title": "백업 / 복원",
     "description": "설정과 데이터를 JSON 파일로 백업하고 복원할 수 있습니다.",
+    "scope": "화면 이미지는 들어가지 않습니다. 프레임 메타데이터는 캡처 시각, 앱 이름, 창 제목, 인식된 글자만 담으며, 제목과 글자 속 개인정보는 마스킹됩니다.",
     "includeData": "백업할 데이터 선택",
     "settings": "설정",
     "tags": "태그",
@@ -2000,7 +2029,10 @@
         "providerError": "제공자가 응답을 끝내지 못했습니다. API 키와 모델을 확인한 뒤 다시 시도하세요.",
         "timeout": "제공자가 30초 안에 응답하지 않았습니다. 다시 시도하세요.",
         "failed": "Maekon이 확인을 실행하지 못했습니다. 다시 시도하세요."
-      }
+      },
+      "restartAction": "Maekon 다시 시작",
+      "restartSaveFirst": "먼저 변경 사항을 저장하세요. 다시 시작하면 저장하지 않은 변경은 사라집니다.",
+      "restartFailed": "Maekon을 다시 시작하지 못했습니다. 메뉴 막대나 시스템 트레이에서 종료한 뒤 다시 여세요."
     }
   },
   "settingsOAuth": {
@@ -2084,7 +2116,9 @@
     }
   },
   "summaryProvenance": {
-    "digest": { "heuristic": "규칙 기반 다이제스트" },
+    "digest": {
+      "heuristic": "규칙 기반 다이제스트"
+    },
     "aiSegmentSummary": "AI 구간 요약",
     "aiSegmentUnavailable": "AI 구간 요약 사용 불가",
     "aiDailyNarrative": "AI 일일 내러티브",
@@ -2752,10 +2786,10 @@
       "saving": "제공자를 저장하는 중…",
       "saveFailed": "제공자를 저장하지 못했습니다",
       "restartTitle": "연결을 마치려면 Maekon을 다시 시작하세요",
-      "restartDesc": "제공자를 저장했고, 다시 시작하면 적용됩니다. Maekon을 종료한 뒤 다시 열면 이 단계에서 이어서 키를 확인할 수 있습니다.",
+      "restartDesc": "제공자를 저장했고, 다시 시작하면 적용됩니다. Maekon이 스스로 닫혔다가 다시 열리며, 이 단계에서 이어서 키를 확인할 수 있습니다.",
       "savedProvider": "저장한 제공자: {{name}}",
-      "quitButton": "Maekon 종료",
-      "quitFailed": "Maekon을 종료하지 못했습니다. 메뉴 막대나 시스템 트레이에서 종료한 뒤 다시 여세요.",
+      "restartButton": "Maekon 다시 시작",
+      "restartFailed": "Maekon을 다시 시작하지 못했습니다. 메뉴 막대나 시스템 트레이에서 종료한 뒤 다시 여세요.",
       "restartLater": "나중에 다시 시작",
       "changeProvider": "다른 제공자 선택",
       "blockedTitle": "아직 AI를 쓸 수 없습니다",
@@ -3473,8 +3507,8 @@
     "memoryGb": "메모리 (GB)"
   },
   "reauth": {
-    "title": "본인 확인",
-    "description": "캡처 이력을 열람하려면 재인증하세요.",
+    "title": "내 기록 보관함 열기",
+    "description": "자리 비움 중 다른 사람이 볼 수 없도록 지난 화면을 안전하게 잠가 두었습니다.",
     "reason": "캡처 이력 열람",
     "useBiometric": "{{kind}}(으)로 잠금 해제",
     "biometricGeneric": "생체 인증",
@@ -3490,7 +3524,11 @@
     "errors": {
       "cancelled": "인증이 취소되었습니다.",
       "biometricUnavailable": "생체 인증을 사용할 수 없습니다. PIN을 입력하세요.",
-      "failed": "인증에 실패했습니다. 다시 시도하세요."
+      "failed": "인증에 실패했습니다. 다시 시도하세요.",
+      "required": "먼저 본인 확인을 한 뒤 다시 시도하세요.",
+      "wrongPin": "PIN이 맞지 않습니다.",
+      "pinLockedSeconds": "PIN을 여러 번 틀렸습니다. {{seconds}}초 뒤에 다시 시도하세요.",
+      "pinLockedMinutes": "PIN을 여러 번 틀렸습니다. {{minutes}}분 뒤에 다시 시도하세요."
     },
     "settings": {
       "sectionTitle": "캡처 이력 재인증",
@@ -3511,11 +3549,18 @@
       "pinTooShort": "PIN은 4자 이상이어야 합니다.",
       "pinSaved": "PIN이 저장되었습니다.",
       "pinRemoved": "PIN이 삭제되었습니다.",
+      "confirmTitle": "본인 확인",
+      "confirmDescription": "캡처 이력 보호 설정을 바꾸기 전에 본인인지 확인합니다.",
+      "confirmReason": "캡처 이력 보호 설정 변경",
       "save": "저장",
       "cancel": "취소",
       "biometricAvailable": "이 기기에서 {{kind}}을(를) 사용할 수 있습니다.",
       "biometricUnavailable": "이 기기에서는 생체 인증을 사용할 수 없습니다. PIN을 사용하세요."
-    }
+    },
+    "vaultBadge": "개인 기록 보호 잠금 중",
+    "vaultReassurance": "잠깐 자리를 비워도 주변 사람이 지난 화면을 열람할 수 없습니다. 모든 기록은 이 PC 안에만 안전하게 보관됩니다.",
+    "unlockedStatus": "보관함 열림 · 자리를 비워도 {{minutes}}분 안에 자동 잠금",
+    "lockNow": "지금 바로 잠그기"
   },
   "durableTasks": {
     "loading": "작업을 불러오는 중…",
@@ -3681,7 +3726,10 @@
     "description": "합성 배정 초안을 로컬에서 검토·수정한 뒤 최종 사람 판단을 위해 메일 앱 작성 화면을 엽니다.",
     "providerZero": "불러오기·편집·저장은 메일 서비스 제공자를 호출하지 않습니다. 명시적 검토 동작만 OS 작성 화면을 열며 Maekon은 발송하지 않습니다.",
     "externalBadge": "외부 합성 담당자",
-    "source": { "title": "확정 배정에서 불러오기", "receipt": "배정 영수증 ID" },
+    "source": {
+      "title": "확정 배정에서 불러오기",
+      "receipt": "배정 영수증 ID"
+    },
     "fields": {
       "organization": "외부 조직",
       "contact": "외부 담당자",
@@ -3705,7 +3753,11 @@
       "noAttachment": "XLSX 등 어떤 파일도 자동 첨부하지 않습니다.",
       "opened": "OS가 작성 화면 요청을 수락했습니다. Maekon은 메시지를 발송하지 않았습니다."
     },
-    "actions": { "generate": "초안 생성", "regenerate": "최신 영수증으로 재생성", "reviewInMail": "메일 앱에서 검토" },
+    "actions": {
+      "generate": "초안 생성",
+      "regenerate": "최신 영수증으로 재생성",
+      "reviewInMail": "메일 앱에서 검토"
+    },
     "errors": {
       "load": "초안을 불러오거나 재생성하지 못했습니다. 로그인 계정·동의·영수증 상태를 확인하세요.",
       "save": "로컬 세션 사본을 저장하지 못했습니다.",
@@ -3724,10 +3776,19 @@
       "title": "네이티브 파일 경계",
       "body": "조직·매핑·배정은 서버가 해석합니다. 입력 템플릿과 출력 파일은 네이티브 대화상자에서 선택하며 WebView는 경로나 bearer token을 전달하지 않습니다."
     },
-    "source": { "title": "확정 배정", "receipt": "배정 영수증 ID" },
-    "actions": { "generate": "템플릿 선택 후 초안 만들기", "running": "준비 중…" },
+    "source": {
+      "title": "확정 배정",
+      "receipt": "배정 영수증 ID"
+    },
+    "actions": {
+      "generate": "템플릿 선택 후 초안 만들기",
+      "running": "준비 중…"
+    },
     "states": {
-      "running": { "title": "합성 초안 준비 중", "body": "네이티브 파일 선택 전에 서버 게이트를 확인하고 있습니다." },
+      "running": {
+        "title": "합성 초안 준비 중",
+        "body": "네이티브 파일 선택 전에 서버 게이트를 확인하고 있습니다."
+      },
       "error": {
         "title": "초안을 만들 수 없습니다",
         "body": "로그인 계정, 영수증 최신성, 템플릿 안전성, 서비스 상태를 확인한 뒤 다시 시도하세요."
@@ -3972,5 +4033,174 @@
   "agent": {
     "approvalTitle": "에이전트 작업 승인",
     "approvalTitleWithProvider": "{{provider}} 승인"
+  },
+  "luminaShell": {
+    "hubNavLabel": "작업 공간 허브",
+    "hubCommandPrefix": "허브",
+    "backToWorkspace": "작업 화면으로 돌아가기",
+    "showShortcutHintsToggle": "버튼에 단축키 안내 표시",
+    "quickSettingsTitle": "빠른 설정",
+    "quickSettingsSubtitle": "현재 작업 화면을 벗어나지 않고 필요한 설정만 바로 조정합니다.",
+    "quickSettingsShortcut": "빠른 설정 ({{key}},)",
+    "quickSettingsSearch": "설정 항목 찾기...",
+    "quickSettingsSavedState": "모든 변경 사항이 저장됨",
+    "openFullSettings": "전체 설정 페이지로 열기",
+    "statusBarTasks": "작업",
+    "taskDrawerTitle": "백그라운드 작업",
+    "taskDrawerClearCompleted": "완료 항목 비우기",
+    "taskDrawerEmptyTitle": "진행 중인 백그라운드 작업이 없습니다",
+    "taskDrawerEmptyHint": "내보내기·진단·동기화 작업이 시작되면 화면을 가리지 않고 여기서 진행 상황을 알려드립니다.",
+    "taskStatusRunning": "진행 중",
+    "taskStatusCompleted": "완료됨",
+    "taskStatusFailed": "확인 필요",
+    "hubs": {
+      "now": {
+        "label": "오늘",
+        "subtitle": "오늘의 요약, 집중도, 할 일과 코칭",
+        "tabs": {
+          "overview": "요약",
+          "focus": "집중",
+          "tasks": "할 일",
+          "coaching": "코칭",
+          "reports": "리포트"
+        }
+      },
+      "memory": {
+        "label": "기록",
+        "subtitle": "타임라인, 빠른 검색, 다시보기와 AI 질의",
+        "tabs": {
+          "timeline": "타임라인",
+          "search": "검색",
+          "replay": "다시보기",
+          "chat": "AI 질문"
+        }
+      },
+      "automate": {
+        "label": "자동화",
+        "subtitle": "반복 업무 도우미, 플레이북과 문서 초안",
+        "tabs": {
+          "automation": "자동화 규칙",
+          "playbooks": "플레이북",
+          "recalibration": "분류 보정",
+          "drafts": "문서 초안"
+        }
+      },
+      "shield": {
+        "label": "보호",
+        "subtitle": "로컬 데이터 관리, 외부 전송 장부, 감사와 앱 상태",
+        "tabs": {
+          "privacy": "데이터 보호",
+          "egress": "외부 전송 기록",
+          "audit": "감사 및 정책",
+          "system": "업데이트 및 지원"
+        }
+      }
+    },
+    "statusBarJobs": "작업 현황",
+    "statusBarJobsHint": "백그라운드 작업 (Ctrl+J)",
+    "jobOpenExport": "백업 화면 열기",
+    "jobOpenDraft": "초안 열기",
+    "jobOpenUpdates": "업데이트 열기",
+    "jobBackupRunning": "로컬 백업 아카이브 생성 중",
+    "jobBackupCompleted": "로컬 백업 다운로드 완료",
+    "jobBackupFailed": "로컬 백업 생성 실패",
+    "jobRestoreRunning": "백업 아카이브 복원 중",
+    "jobRestoreCompleted": "백업 아카이브 복원 완료",
+    "jobRestoreFailed": "백업 복원 실패",
+    "jobExportRunning": "전체 데이터 이동권 아카이브 내보내는 중",
+    "jobExportCompleted": "전체 데이터 아카이브 내보내기 완료",
+    "jobExportFailed": "전체 데이터 내보내기 실패",
+    "jobWbsRunning": "WBS 워크북 초안 생성 중",
+    "jobWbsCompleted": "WBS 워크북 초안 준비 완료",
+    "jobWbsFailed": "WBS 워크북 초안 생성 실패",
+    "jobUpdateRunning": "업데이트 확인 및 적용 중",
+    "jobUpdateCompleted": "업데이트 확인 완료",
+    "jobUpdateFailed": "업데이트 작업 실패"
+  },
+  "luminaOverlay": {
+    "handoffBannerLabel": "바탕화면 제안에서 이어서 작업",
+    "handoffBadge": "바탕화면 제안 이어쓰기",
+    "handoffCopyDraft": "초안 복사",
+    "handoffCopied": "복사됨",
+    "handoffDraftLabel": "편집 가능한 제안 초안",
+    "showInlinePreview": "미리보기 및 문구 다듬기",
+    "hideInlinePreview": "미리보기 접기",
+    "inlineEditorLabel": "제안 문구 수정",
+    "inlineDiffModified": "로컬에서 수정됨",
+    "inlineDiffOriginal": "원본 제안",
+    "refineInStudio": "스튜디오에서 열기",
+    "whisperPeekMode": "한 줄 피크 모드로 접기",
+    "whisperExpand": "제안 카드 펼치기",
+    "whisperExpandShort": "보기",
+    "whisperPeekReady": "준비된 제안 {{count}}건",
+    "undoReceiptAccepted": "수락 완료 · {{seconds}}초 내 취소 가능",
+    "undoReceiptSnoozed": "보류 완료 · {{seconds}}초 내 취소 가능",
+    "undoAction": "실행 취소",
+    "toastUndone": "방금 작업을 되돌렸습니다",
+    "confirmPlainSummary": "이 기기에서 \"{{process}}\" 실행을 허용할까요?",
+    "confirmSafetyHint": "승인하기 전에는 아무 작업도 실행되지 않습니다. 언제든 Esc를 누르면 안전하게 거부됩니다.",
+    "confirmTechnicalArgs": "실행 인자 상세 ({{count}}개)",
+    "haloPrivacyTitle": "안심 보호 및 일시정지",
+    "haloPrivacyAssurance": "민감한 창과 비밀번호는 기기 밖으로 나가지 않으며 안전하게 보호됩니다.",
+    "haloPause30m": "30분 멈춤",
+    "haloResumeNow": "바로 켜기",
+    "haloResumeSoon": "{{seconds}}초 뒤 다시 켜집니다",
+    "haloExtend30m": "30분 연장",
+    "haloOpenPrivacy": "제외 앱 설정",
+    "handoffContinueInChat": "AI 채팅에서 이어가기"
+  },
+  "luminaHubs": {
+    "autoStash": {
+      "bannerTitle": "작성 중이던 초안 이어쓰기",
+      "bannerDescription": "저장 전 닫힌 작업 내용을 이 PC에 자동 임시보관해 두었습니다.",
+      "countBadge": "임시보관 {{count}}건",
+      "kindEmail": "메일 초안",
+      "kindWbs": "엑셀 초안",
+      "resumeAction": "이어쓰기",
+      "dismissAria": "임시보관 초안 비우기",
+      "restoredNotice": "임시보관된 작성 내용을 복원했습니다. 내용을 확인하고 [저장]을 눌러야 메일 앱으로 전달할 수 있습니다.",
+      "savedPill": "자동 임시보관됨"
+    },
+    "shield": {
+      "zeroUploadHeadline": "선택한 기간 동안 이 PC 밖으로 나간 데이터가 없습니다.",
+      "activeHeadline": "민감 앱 자동 눈감기 {{captureBlocked}}건 · 차단 {{blocked}}건 · 승인된 전송 {{uploaded}}건 ({{bytes}})",
+      "plainReassurance": "이 전송 내역에는 실제 화면 내용이나 개인 문구가 절대 기록되지 않습니다.",
+      "guardActiveBadge": "로컬 안심 보호 작동 중",
+      "technicalSummary": "원장 검증 메타데이터 보기",
+      "chainPlainHint": "내 PC의 보호 기록이 중간에 변경되거나 훼손되지 않았는지 안전하게 점검합니다.",
+      "chainTechnicalSummary": "암호화 해시 체인 검증 명세",
+      "metaRange": "조회 구간: {{value}}",
+      "metaRecords": "원장 레코드: {{count}}",
+      "metaDestinations": "고유 목적지: {{count}}",
+      "metaVerifiedCount": "검증된 항목: {{count}}",
+      "metaLegacyCount": "레거시 미연결 항목: {{count}}"
+    },
+    "drafts": {
+      "emailTechnicalSummary": "초안 무결성 검증 정보",
+      "wbsPlainSummary": "선택한 폴더에 엑셀 파일이 안전하게 저장되었습니다 ({{rows}}행 검증 완료).",
+      "wbsTechnicalSummary": "검증 해시 및 영수증 원본 정보",
+      "quoteTechnicalSummary": "파일 해시 및 원본 셀 좌표 보기",
+      "metaDraftId": "초안 ID: {{value}}",
+      "metaRevision": "개정 번호: {{value}}",
+      "metaDraftHash": "초안 SHA-256: {{value}}",
+      "metaAssignmentHash": "배정 SHA-256: {{value}}"
+    }
+  },
+  "luminaOnboarding": {
+    "stageAtmosphere": "1/3단계 · 편안한 화면 분위기 선택",
+    "stageTrustAndAi": "2/3단계 · 안심 보호 및 선택형 AI 연결",
+    "stageHaloGuide": "3/3단계 · 창을 닫은 뒤 다시 찾는 위치",
+    "themePickerLabel": "눈이 편안한 화면 분위기를 골라보세요 (언제든 바꿀 수 있어요)",
+    "haloGuideTitle": "창을 닫아도 프로그램이 완전히 꺼지지 않아요",
+    "haloGuideBody": "닫기(✕)를 누르면 엑셀·문서 화면을 가리지 않도록 화면 하단 중앙 작은 바(및 시스템 트레이)로 작게 줄어들어 조용히 계속 도와드립니다.",
+    "haloPillPreview": "기록 중 · 30분 멈춤",
+    "haloStudioWindow": "Maekon 메인 창",
+    "haloTrayBadge": "트레이",
+    "haloPreviewWindow": "창 크기 보기",
+    "haloPreviewShrink": "하단 바 수축 보기",
+    "firstCloseToast": "화면 하단 작은 바와 시스템 트레이에서 계속 조용히 도와드려요.",
+    "snapBottomNavAria": "반화면 하단 워크스페이스 탐색",
+    "firstCloseReopen": "메인 창 열기",
+    "firstCloseDismiss": "확인"
   }
 }

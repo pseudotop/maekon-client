@@ -83,4 +83,13 @@ describe('Updates page', () => {
     await screen.findByText(stage('updates.downloading'))
     expect(screen.getByRole('button', { name: checkNow() })).toBeDisabled()
   })
+
+  it('disables Check now while updates are turned off', async () => {
+    mockFetchUpdateStatus.mockResolvedValue({ ...status('Idle'), enabled: false, message: null })
+
+    renderStatusPage()
+
+    await screen.findByText(i18n.t('updates.turnedOff'))
+    expect(screen.getByRole('button', { name: checkNow() })).toBeDisabled()
+  })
 })

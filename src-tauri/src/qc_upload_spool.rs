@@ -560,6 +560,7 @@ fn queued_uploads(events: &[Event]) -> Vec<QueuedUpload> {
         .map(|event| QueuedUpload {
             storage_id: storage_event_id(&event),
             event,
+            provenance: None,
         })
         .collect()
 }

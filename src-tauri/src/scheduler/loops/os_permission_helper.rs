@@ -90,3 +90,12 @@ fn emit_transition<R: Runtime>(
         }
     }
 }
+
+/// Read the scheduler's actual battery veto at the time the capture permit is used.
+pub(crate) fn capture_environment() -> maekon_vision::capture_authority::CaptureEnvironment {
+    maekon_vision::capture_authority::CaptureEnvironment {
+        now: chrono::Local::now(),
+        battery_saver_active: crate::scheduler::schedule::BATTERY_SAVER_ACTIVE
+            .load(std::sync::atomic::Ordering::Relaxed),
+    }
+}

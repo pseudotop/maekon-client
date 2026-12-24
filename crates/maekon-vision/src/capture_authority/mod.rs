@@ -1,6 +1,7 @@
 //! Live, revocable capture authority. The composition root supplies native
 //! observations and the same clock/power state used by the capture scheduler.
 
+use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
@@ -17,8 +18,10 @@ use maekon_core::ports::vision::{
     CaptureObserver, CapturePauseState, CapturePermit, CaptureScene, CaptureWindow,
 };
 
-use crate::privacy::capture_scene::{same_bounds, same_foreground};
+use crate::privacy::capture_scene::same_bounds;
 use crate::privacy::validate_capture_scene;
+
+mod window;
 
 /// Required runtime inputs, not a replacement policy decision. Capture policy
 /// remains in `maekon_core::capture_gate`; callers cannot bypass it with a bool.
@@ -49,11 +52,44 @@ struct PolicyBinding {
     pause_epoch: u64,
 }
 
+// A permit may outlive a tick in the ring. Keep a keyed comparison value,
+// never the observed title, including when title collection is disabled.
+struct ForegroundBinding {
+    native_id: u64,
+    pid: u32,
+    app_name: String,
+    key: RandomState,
+    title: u64,
+    bounds: WindowBounds,
+}
+
+impl ForegroundBinding {
+    fn bind(window: CaptureWindow) -> Self {
+        let key = RandomState::new();
+        Self {
+            native_id: window.native_id,
+            pid: window.pid,
+            app_name: window.app_name,
+            title: key.hash_one(&window.title),
+            key,
+            bounds: window.bounds,
+        }
+    }
+
+    fn matches(&self, window: &CaptureWindow) -> bool {
+        self.native_id == window.native_id
+            && self.pid == window.pid
+            && self.app_name == window.app_name
+            && same_bounds(window.bounds, self.bounds)
+            && self.title == self.key.hash_one(&window.title)
+    }
+}
+
 struct LiveCaptureGuard {
     state: Arc<LiveState>,
     policy: PolicyBinding,
     permission_epoch: u64,
-    foreground: CaptureWindow,
+    foreground: ForegroundBinding,
     display_id: u32,
     display_bounds: WindowBounds,
 }
@@ -94,6 +130,23 @@ impl LiveState {
             }
             Err(_) => Err(capture_denied("native capture scene unavailable")),
         }
+    }
+
+    /// The policy of this moment, if it allows access at all.
+    fn bind_policy(&self) -> Result<PolicyBinding, CoreError> {
+        let (config, config_epoch) = self.config.capture_policy_snapshot()?;
+        let policy = PolicyBinding {
+            config,
+            config_epoch,
+            consent_id: self
+                .consent
+                .effective_consent()
+                .ok_or_else(|| capture_denied("capture consent unavailable"))?
+                .consent_id,
+            pause_epoch: self.pause.snapshot()?,
+        };
+        self.check_policy(&policy)?;
+        Ok(policy)
     }
 
     fn check_policy(&self, binding: &PolicyBinding) -> Result<ConsentPermissions, CoreError> {
@@ -147,19 +200,7 @@ impl LiveState {
 
 impl CaptureAuthority for LiveCaptureAuthority {
     fn authorize(&self, expected: Option<&WindowInfo>) -> Result<CapturePermit, CoreError> {
-        let (config, config_epoch) = self.state.config.capture_policy_snapshot()?;
-        let policy = PolicyBinding {
-            config,
-            config_epoch,
-            consent_id: self
-                .state
-                .consent
-                .effective_consent()
-                .ok_or_else(|| capture_denied("capture consent unavailable"))?
-                .consent_id,
-            pause_epoch: self.state.pause.snapshot()?,
-        };
-        self.state.check_policy(&policy)?;
+        let policy = self.state.bind_policy()?;
         let permission_epoch = self.state.permission_epoch()?;
         let scene = self.state.observe(None)?;
         validate_capture_scene(&policy.config.privacy, &scene)?;
@@ -177,7 +218,7 @@ impl CaptureAuthority for LiveCaptureAuthority {
             state: self.state.clone(),
             policy,
             permission_epoch,
-            foreground: scene.foreground,
+            foreground: ForegroundBinding::bind(scene.foreground),
             display_id: scene.display_id,
             display_bounds: scene.display_bounds,
         };
@@ -185,6 +226,14 @@ impl CaptureAuthority for LiveCaptureAuthority {
         // publication during it must not mint an already invalid permit.
         guard.check(CaptureAccess::Retain)?;
         Ok(CapturePermit::new(Arc::new(guard)))
+    }
+
+    fn choosable_windows(&self) -> Result<Vec<CaptureWindow>, CoreError> {
+        window::choosable(&self.state)
+    }
+
+    fn authorize_window(&self, native_id: u64) -> Result<CapturePermit, CoreError> {
+        window::authorize(&self.state, native_id)
     }
 
     fn toggle_pause(&self) -> Result<bool, CoreError> {
@@ -211,7 +260,7 @@ impl CaptureGuard for LiveCaptureGuard {
             validate_capture_scene(&self.policy.config.privacy, &scene)?;
             if scene.display_id != self.display_id
                 || !same_bounds(scene.display_bounds, self.display_bounds)
-                || !same_foreground(&scene.foreground, &self.foreground)
+                || !self.foreground.matches(&scene.foreground)
             {
                 return Err(capture_denied("capture scene changed"));
             }

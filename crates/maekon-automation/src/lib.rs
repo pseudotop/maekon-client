@@ -39,6 +39,7 @@ pub mod local_llm;
 pub mod overlay;
 pub mod policy;
 pub mod presets;
+pub mod price_write_approval;
 pub mod record_template;
 pub mod resolver;
 pub mod sandbox;

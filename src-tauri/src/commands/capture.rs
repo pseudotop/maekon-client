@@ -6,8 +6,7 @@ use maekon_core::models::context::WindowBounds;
 use maekon_core::models::focused_element::{AccessibilityElement, ElementRect};
 use maekon_core::models::frame::ImagePayload;
 use maekon_core::ports::consent_manager::ConsentGate;
-use maekon_core::ports::vision::CaptureRequest;
-use serde::Serialize;
+use maekon_core::ports::vision::{CaptureAccess, CapturePermit, CaptureRequest};
 use std::sync::atomic::Ordering;
 #[cfg(target_os = "macos")]
 use std::sync::OnceLock;
@@ -16,115 +15,13 @@ use tauri::command;
 use crate::ipc_error::IpcError;
 use crate::runtime_state::AppState;
 
+mod types;
+pub use types::*;
+
 #[cfg(target_os = "macos")]
 static AX_FOCUS_OBSERVER: OnceLock<
     parking_lot::Mutex<Option<maekon_vision::accessibility::FocusObserverHandle>>,
 > = OnceLock::new();
-
-// ── A2: Scene Analysis DTOs ──────────────────────────────────────────
-
-#[derive(Debug, Clone, Serialize)]
-pub struct SceneAnalysisResponse {
-    pub app_name: String,
-    pub window_title: String,
-    pub timestamp: String,
-    pub accessibility: Option<AccessibilitySnapshot>,
-    pub ocr_regions: Vec<OcrRegionDto>,
-    pub gui_elements: Vec<GuiElementDto>,
-    pub work_type: Option<String>,
-}
-
-pub(crate) struct CurrentSceneSnapshot {
-    pub(crate) response: SceneAnalysisResponse,
-    pub(crate) observed_at: chrono::DateTime<chrono::Utc>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AccessibilitySnapshot {
-    pub focused_element: Option<FocusedElementDto>,
-    pub element_count: usize,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct GuiElementDto {
-    pub role: String,
-    pub label: Option<String>,
-    pub bounds: Option<(i32, i32, u32, u32)>,
-    /// Classification confidence for the inferred element type (0.0-1.0).
-    pub type_confidence: f32,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct FocusedElementDto {
-    pub role: String,
-    pub label: Option<String>,
-    pub extracted_text: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct OcrRegionDto {
-    pub text: String,
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-    pub confidence: f32,
-}
-
-#[derive(Serialize)]
-pub struct ManualCaptureResponse {
-    pub success: bool,
-    pub frame_id: Option<String>,
-    pub timestamp: String,
-    pub resolution: Option<(u32, u32)>,
-    pub ocr_text: Option<String>,
-}
-
-#[derive(Serialize)]
-pub struct AccessibilityTreeSnapshotResponse {
-    pub ok: bool,
-    pub requested_app_name: Option<String>,
-    pub active_app_name: String,
-    pub active_window_title: String,
-    pub active_app_bundle_id: Option<String>,
-    pub matches_requested_app: bool,
-    pub permission_granted: bool,
-    pub extractor_name: Option<String>,
-    pub max_depth: u32,
-    pub max_elements: usize,
-    pub element_count: usize,
-    pub elements: Vec<AccessibilityTreeElementDto>,
-    pub error_code: Option<String>,
-    pub error_message: Option<String>,
-    pub timestamp: String,
-}
-
-#[derive(Serialize)]
-pub struct AxFocusObserverResponse {
-    pub ok: bool,
-    pub requested_app_name: Option<String>,
-    pub observed_pid: Option<u32>,
-    pub running: bool,
-    pub focus_changed: bool,
-    pub error_code: Option<String>,
-    pub error_message: Option<String>,
-    pub timestamp: String,
-}
-
-#[derive(Serialize)]
-pub struct AccessibilityTreeElementDto {
-    pub role: String,
-    pub label: Option<String>,
-    pub bounds: Option<ElementRectDto>,
-}
-
-#[derive(Serialize)]
-pub struct ElementRectDto {
-    pub x: f32,
-    pub y: f32,
-    pub width: f32,
-    pub height: f32,
-}
 
 impl From<ElementRect> for ElementRectDto {
     fn from(rect: ElementRect) -> Self {
@@ -186,6 +83,7 @@ enum ManualCaptureGateError {
     WindowBoundsRequired,
     CaptureDisabled,
     ScreenCaptureConsentMissing,
+    PrivacyModeActive,
     CapturePaused,
     ExcludedApp,
     PrivacyGateBlocked,
@@ -201,6 +99,7 @@ impl ManualCaptureGateError {
             Self::ScreenCaptureConsentMissing => {
                 "Manual capture blocked because screen capture consent is missing"
             }
+            Self::PrivacyModeActive => "Manual capture blocked because Privacy Mode is active",
             Self::CapturePaused => "Manual capture blocked because capture is paused",
             Self::ExcludedApp => {
                 "Manual capture blocked because the active app is excluded by privacy settings"
@@ -224,6 +123,15 @@ pub(crate) fn manual_capture_permissions(state: &AppState) -> ConsentPermissions
     ConsentGate::from_ref(state.capture.consent_manager.as_ref()).permissions_snapshot()
 }
 
+/// Title kept with a manual capture: masked, or empty without title consent.
+fn recorded_title(config: &AppConfig, permissions: &ConsentPermissions, title: &str) -> String {
+    if permissions.window_title_collection {
+        maekon_vision::privacy::sanitize_title_with_level(title, config.privacy.pii_filter_level)
+    } else {
+        String::new()
+    }
+}
+
 /// Own-field gate (#4802): gates the OCR text of a manual capture on the
 /// ocr_processing consent.
 ///
@@ -236,6 +144,22 @@ fn gate_manual_ocr_text(ocr_text: Option<String>, ocr_permitted: bool) -> Option
         ocr_text
     } else {
         None
+    }
+}
+
+/// Picture and OCR text of a manual capture. A screen whose text was not read arrives as a
+/// small picture (#14609), which is kept like any other.
+fn manual_picture(
+    payload: Option<&ImagePayload>,
+    ocr_permitted: bool,
+) -> (Option<Vec<u8>>, Option<String>) {
+    match payload {
+        Some(ImagePayload::Full { data, ocr_text, .. }) => (
+            BASE64.decode(data).ok(),
+            gate_manual_ocr_text(ocr_text.clone(), ocr_permitted),
+        ),
+        Some(ImagePayload::Thumbnail { data, .. }) => (BASE64.decode(data).ok(), None),
+        _ => (None, None),
     }
 }
 
@@ -256,6 +180,41 @@ fn gate_scene_ocr_regions(regions: Vec<OcrRegionDto>, ocr_permitted: bool) -> Ve
     }
 }
 
+fn capture_policy_privacy_gate(
+    config: &AppConfig,
+    permissions: &ConsentPermissions,
+    capture_paused: bool,
+    active_target: Option<(&str, &str)>,
+) -> Result<(), ManualCaptureGateError> {
+    if !config.vision.capture_enabled {
+        return Err(ManualCaptureGateError::CaptureDisabled);
+    }
+    if !permissions.screen_capture {
+        return Err(ManualCaptureGateError::ScreenCaptureConsentMissing);
+    }
+    if config.vision.privacy_mode {
+        return Err(ManualCaptureGateError::PrivacyModeActive);
+    }
+    if capture_paused {
+        return Err(ManualCaptureGateError::CapturePaused);
+    }
+    // #7909 (T1.1): the exclusion policy applies at capture time, and the manual
+    // IPC surfaces (manual capture / scene analysis / AX tree) are capture
+    // surfaces — user-initiated does not override "excluded from capture".
+    if let Some((app_name, window_title)) = active_target {
+        if maekon_vision::privacy::should_exclude_by_policy(&config.privacy, app_name, window_title)
+        {
+            return Err(ManualCaptureGateError::ExcludedApp);
+        }
+    }
+
+    if crate::scheduler::capture_permitted_now(config, permissions, capture_paused) {
+        Ok(())
+    } else {
+        Err(ManualCaptureGateError::PrivacyGateBlocked)
+    }
+}
+
 fn manual_capture_privacy_gate(
     config: &AppConfig,
     permissions: &ConsentPermissions,
@@ -267,26 +226,23 @@ fn manual_capture_privacy_gate(
     if window_bounds.is_none() {
         return Err(ManualCaptureGateError::WindowBoundsRequired);
     }
-    if !config.vision.capture_enabled {
-        return Err(ManualCaptureGateError::CaptureDisabled);
-    }
-    if !permissions.screen_capture {
-        return Err(ManualCaptureGateError::ScreenCaptureConsentMissing);
-    }
-    if capture_paused {
-        return Err(ManualCaptureGateError::CapturePaused);
-    }
-    // #7909 (T1.1): the exclusion policy applies at capture time, and the manual
-    // IPC surfaces (manual capture / scene analysis / AX tree) are capture
-    // surfaces — user-initiated does not override "excluded from capture".
-    if maekon_vision::privacy::should_exclude_by_policy(&config.privacy, app_name, window_title) {
-        return Err(ManualCaptureGateError::ExcludedApp);
-    }
+    capture_policy_privacy_gate(
+        config,
+        permissions,
+        capture_paused,
+        Some((app_name, window_title)),
+    )
+}
 
-    if crate::scheduler::capture_permitted_now(config, permissions, capture_paused) {
-        Ok(())
-    } else {
-        Err(ManualCaptureGateError::PrivacyGateBlocked)
+// macOS-only AX observer teardown; no-op on non-macOS hosts.
+#[mutants::skip]
+pub(crate) fn stop_ax_focus_observer_if_running() {
+    #[cfg(target_os = "macos")]
+    {
+        let mut slot = ax_focus_observer_slot().lock();
+        if let Some(mut handle) = slot.take() {
+            handle.stop();
+        }
     }
 }
 
@@ -296,6 +252,8 @@ fn ax_focus_observer_slot(
     AX_FOCUS_OBSERVER.get_or_init(|| parking_lot::Mutex::new(None))
 }
 
+// Live desktop screen capture IPC; policy gates are mutation-tested directly.
+#[mutants::skip]
 #[command]
 pub async fn trigger_manual_capture(
     app: tauri::AppHandle,
@@ -308,26 +266,24 @@ pub async fn trigger_manual_capture(
         .ok_or_else(|| IpcError::new("service.unavailable", "Capture not available"))?;
 
     // Get current window context for CaptureRequest
-    let (app_name, window_title, window_bounds, app_bundle_id) =
-        if let Some(ref monitor) = state.capture.activity_monitor {
-            match monitor.collect_context().await {
-                Ok(ctx) => match ctx.active_window {
-                    Some(ref w) => (
-                        w.app_name.clone(),
-                        w.title.clone(),
-                        w.bounds,
-                        w.app_bundle_id.clone(),
-                    ),
-                    None => ("unknown".to_string(), String::new(), None, None),
-                },
-                Err(_) => ("unknown".to_string(), String::new(), None, None),
-            }
-        } else {
-            ("unknown".to_string(), String::new(), None, None)
-        };
+    let monitor =
+        state.capture.activity_monitor.as_ref().ok_or_else(|| {
+            IpcError::new("service.unavailable", "Activity monitor not available")
+        })?;
+    let window = monitor
+        .collect_context()
+        .await
+        .map_err(IpcError::from)?
+        .active_window
+        .ok_or(ManualCaptureGateError::WindowBoundsRequired)?;
+    let app_name = window.app_name.clone();
+    let window_bounds = window.bounds;
+    let app_bundle_id = window.app_bundle_id.clone();
+    let window_title = window.title.clone();
+    let config = state.live_config();
     let permissions = manual_capture_permissions(&state);
     manual_capture_privacy_gate(
-        &state.config,
+        &config,
         &permissions,
         state.capture_paused.load(Ordering::Relaxed),
         window_bounds.as_ref(),
@@ -335,6 +291,8 @@ pub async fn trigger_manual_capture(
         &window_title,
     )?;
 
+    let permit = frame_processor.begin_capture(Some(&window))?;
+    let window_title = recorded_title(&config, &permissions, &window_title);
     let request = CaptureRequest {
         trigger_type: "manual".to_string(),
         importance: 1.0,
@@ -353,7 +311,7 @@ pub async fn trigger_manual_capture(
     };
 
     let frame = frame_processor
-        .capture_and_process(&request)
+        .capture_authorized(&request, &permit)
         .await
         .map_err(IpcError::from)?;
 
@@ -363,19 +321,15 @@ pub async fn trigger_manual_capture(
     // ocr_processing consent. A manual capture allows the image itself via the
     // screen_capture consent, but OCR text needs a separate consent, so it is
     // discarded as None when ocr_processing is not granted (ConsentPermissions).
-    let (image_bytes, ocr_text) = match &frame.image_payload {
-        Some(ImagePayload::Full { data, ocr_text, .. }) => {
-            let bytes = BASE64.decode(data).ok();
-            let ocr = gate_manual_ocr_text(ocr_text.clone(), permissions.ocr_processing);
-            (bytes, ocr)
-        }
-        _ => (None, None),
-    };
+    let (image_bytes, ocr_text) =
+        manual_picture(frame.image_payload.as_ref(), permissions.ocr_processing);
 
     // Persist frame image if storage available — capture file path for metadata
+    let check = || recheck_scene(&permit, ocr_text.as_deref(), None);
+    check()?;
     let file_path: Option<String> =
         if let (Some(ref fs), Some(ref bytes)) = (&state.capture.frame_storage, &image_bytes) {
-            fs.save_frame(frame.metadata.timestamp, bytes)
+            fs.save_frame_authorized(frame.metadata.timestamp, bytes, &permit)
                 .await
                 .ok()
                 .map(|p| p.to_string_lossy().to_string())
@@ -389,6 +343,7 @@ pub async fn trigger_manual_capture(
     let metadata_ref = frame.metadata.clone();
     let ocr_ref = ocr_text.clone();
     let fp_ref = file_path.clone();
+    check()?;
     let frame_id = tokio::task::block_in_place(|| {
         storage
             .save_frame_metadata(&metadata_ref, fp_ref.as_deref(), ocr_ref.as_deref())
@@ -397,6 +352,7 @@ pub async fn trigger_manual_capture(
     });
 
     // Emit capture feedback flash to overlay
+    check()?;
     let ts = frame.metadata.timestamp.to_rfc3339();
     if let Some(ref overlay) = state.magic_overlay {
         overlay.emit_capture_feedback(&ts);
@@ -413,6 +369,8 @@ pub async fn trigger_manual_capture(
 
 // ── A2: Scene Analysis Command ───────────────────────────────────────
 
+// Live OS accessibility tree IPC; policy gates are mutation-tested directly.
+#[mutants::skip]
 #[command]
 pub async fn extract_ax_tree(
     state: tauri::State<'_, AppState>,
@@ -501,9 +459,10 @@ pub async fn extract_ax_tree(
     // screen_capture consent. Return the structured Ok-wrapped failure shape
     // (matching the extractor-unavailable / permission-denied branches) rather
     // than `?`-propagating.
+    let config = state.live_config();
     let permissions = manual_capture_permissions(&state);
     if let Err(gate_err) = manual_capture_privacy_gate(
-        &state.config,
+        &config,
         &permissions,
         state.capture_paused.load(Ordering::Relaxed),
         active_window_bounds.as_ref(),
@@ -529,7 +488,7 @@ pub async fn extract_ax_tree(
         });
     }
 
-    let pii_level = state.config.privacy.pii_filter_level;
+    let pii_level = config.privacy.pii_filter_level;
     // Reuse the gate-fetched permissions: full_text_extraction is a SEPARATE
     // own-field consent that decides PII escalation inside the extractor (it does
     // not gate access — the composite gate above does).
@@ -604,8 +563,11 @@ pub async fn extract_ax_tree(
     }
 }
 
+// macOS-only OS AX focus observer IPC; policy gates are mutation-tested directly.
+#[mutants::skip]
 #[command]
 pub async fn start_ax_focus_observer(
+    state: tauri::State<'_, AppState>,
     app_name: Option<String>,
 ) -> Result<AxFocusObserverResponse, IpcError> {
     let timestamp = chrono::Utc::now().to_rfc3339();
@@ -625,6 +587,27 @@ pub async fn start_ax_focus_observer(
                 error_message: Some(
                     "Accessibility permission is not granted for AX focus observer".to_string(),
                 ),
+                timestamp,
+            });
+        }
+
+        let config = state.live_config();
+        let permissions = manual_capture_permissions(&state);
+        if let Err(gate_err) = capture_policy_privacy_gate(
+            &config,
+            &permissions,
+            state.capture_paused.load(Ordering::Relaxed),
+            None,
+        ) {
+            stop_ax_focus_observer_if_running();
+            return Ok(AxFocusObserverResponse {
+                ok: false,
+                requested_app_name: app_name,
+                observed_pid: None,
+                running: false,
+                focus_changed: false,
+                error_code: Some("permission.permission_denied".to_string()),
+                error_message: Some(gate_err.message().to_string()),
                 timestamp,
             });
         }
@@ -664,6 +647,7 @@ pub async fn start_ax_focus_observer(
 
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = state;
         Ok(AxFocusObserverResponse {
             ok: false,
             requested_app_name: app_name,
@@ -677,11 +661,35 @@ pub async fn start_ax_focus_observer(
     }
 }
 
+// macOS-only OS AX focus observer IPC; policy gates are mutation-tested directly.
+#[mutants::skip]
 #[command]
-pub async fn poll_ax_focus_observer() -> Result<AxFocusObserverResponse, IpcError> {
+pub async fn poll_ax_focus_observer(
+    state: tauri::State<'_, AppState>,
+) -> Result<AxFocusObserverResponse, IpcError> {
     let timestamp = chrono::Utc::now().to_rfc3339();
     #[cfg(target_os = "macos")]
     {
+        let config = state.live_config();
+        let permissions = manual_capture_permissions(&state);
+        if let Err(gate_err) = capture_policy_privacy_gate(
+            &config,
+            &permissions,
+            state.capture_paused.load(Ordering::Relaxed),
+            None,
+        ) {
+            stop_ax_focus_observer_if_running();
+            return Ok(AxFocusObserverResponse {
+                ok: false,
+                requested_app_name: None,
+                observed_pid: None,
+                running: false,
+                focus_changed: false,
+                error_code: Some("permission.permission_denied".to_string()),
+                error_message: Some(gate_err.message().to_string()),
+                timestamp,
+            });
+        }
         let slot = ax_focus_observer_slot().lock();
         if let Some(handle) = slot.as_ref() {
             let observed_pid = handle.observed_pid() as u32;
@@ -697,6 +705,10 @@ pub async fn poll_ax_focus_observer() -> Result<AxFocusObserverResponse, IpcErro
                 timestamp,
             });
         }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = state;
     }
 
     Ok(AxFocusObserverResponse {
@@ -757,6 +769,8 @@ pub async fn analyze_current_scene(
 /// Side-effect-free scene-analysis use case shared by the diagnostic IPC and
 /// explicit current-context suggestion orchestration. Queue mutation remains
 /// outside this function, so `analyze_current_scene` itself stays read-only.
+// Live OS screen/OCR/AX snapshot helper; policy gates and recheck are mutation-tested directly.
+#[mutants::skip]
 pub(crate) async fn analyze_current_scene_snapshot(
     app: &tauri::AppHandle,
     state: &AppState,
@@ -791,9 +805,10 @@ pub(crate) async fn analyze_current_scene_snapshot(
             });
         }
     };
+    let config = state.live_config();
     let permissions = manual_capture_permissions(state);
     manual_capture_privacy_gate(
-        &state.config,
+        &config,
         &permissions,
         state.capture_paused.load(Ordering::Relaxed),
         window_bounds.as_ref(),
@@ -802,8 +817,15 @@ pub(crate) async fn analyze_current_scene_snapshot(
     )?;
 
     // 2. Accessibility extraction (optional)
+    let origin = state
+        .capture
+        .frame_processor
+        .as_ref()
+        .map(|fp| fp.begin_capture(ctx.active_window.as_ref()))
+        .transpose()?;
+    let window_title = recorded_title(&config, &permissions, &window_title);
     let accessibility = if let Some(ref extractor) = state.capture.accessibility_extractor {
-        let pii_level = state.config.privacy.pii_filter_level;
+        let pii_level = config.privacy.pii_filter_level;
         let has_consent =
             ConsentGate::from_ref(state.capture.consent_manager.as_ref()).may_extract_full_text();
         match extractor
@@ -829,7 +851,7 @@ pub(crate) async fn analyze_current_scene_snapshot(
     };
 
     // 3. Capture frame for OCR regions
-    let ocr_regions = if let Some(ref fp) = state.capture.frame_processor {
+    let ocr_regions = if let (Some(fp), Some(permit)) = (&state.capture.frame_processor, &origin) {
         let request = CaptureRequest {
             trigger_type: "scene_analysis".to_string(),
             importance: 0.8,
@@ -845,7 +867,7 @@ pub(crate) async fn analyze_current_scene_snapshot(
             ),
             ocr_processing_permitted: permissions.ocr_processing,
         };
-        match fp.capture_and_process(&request).await {
+        match fp.capture_authorized(&request, permit).await {
             Ok(frame) => {
                 let regions: Vec<OcrRegionDto> = frame
                     .ocr_regions
@@ -874,7 +896,7 @@ pub(crate) async fn analyze_current_scene_snapshot(
     // GUI elements from OCR regions via GuiElementDetector
     let gui_elements: Vec<GuiElementDto> = if !ocr_regions.is_empty() {
         let resolution = (1920_u32, 1080_u32);
-        let pii_level = state.config.privacy.pii_filter_level;
+        let pii_level = config.privacy.pii_filter_level;
         let detector = maekon_vision::gui_detector::GuiElementDetector::new(resolution, pii_level);
 
         ocr_regions
@@ -901,18 +923,21 @@ pub(crate) async fn analyze_current_scene_snapshot(
     };
 
     // Work type classification
+    let ocr_sample = ocr_regions.first().map(|r| r.text.as_str());
     let work_type = state.capture.work_classifier.as_ref().map(|clf| {
         let focused_role = accessibility
             .as_ref()
             .and_then(|a| a.focused_element.as_ref())
             .map(|f| f.role.as_str());
-        let ocr_sample = ocr_regions.first().map(|r| r.text.as_str());
         format!(
             "{:?}",
             clf.classify(&app_name, &window_title, focused_role, ocr_sample)
         )
     });
 
+    if let Some(permit) = &origin {
+        recheck_scene(permit, ocr_sample, accessibility.as_ref())?;
+    }
     Ok(CurrentSceneSnapshot {
         response: SceneAnalysisResponse {
             app_name,
@@ -925,6 +950,23 @@ pub(crate) async fn analyze_current_scene_snapshot(
         },
         observed_at,
     })
+}
+
+/// The permit must still cover every kind of content in the finished response.
+fn recheck_scene(
+    permit: &CapturePermit,
+    ocr_text: Option<&str>,
+    accessibility: Option<&AccessibilitySnapshot>,
+) -> Result<(), CoreError> {
+    permit.check(CaptureAccess::CurrentScene)?;
+    if ocr_text.is_some() {
+        permit.check(CaptureAccess::Ocr)?;
+    }
+    let focused = accessibility.and_then(|ax| ax.focused_element.as_ref());
+    if focused.is_some_and(|element| element.extracted_text.is_some()) {
+        permit.check(CaptureAccess::FullText)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

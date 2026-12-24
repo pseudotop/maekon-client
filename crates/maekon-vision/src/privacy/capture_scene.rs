@@ -20,6 +20,16 @@ pub(crate) fn same_foreground(left: &CaptureWindow, right: &CaptureWindow) -> bo
         && left.title == right.title
 }
 
+/// The application and title of each window, without repeats. The exclusion rules read
+/// nothing else, a terminal can own hundreds of windows with one title, and one capture
+/// validates its scene several times.
+pub(super) fn names_to_judge(windows: &[CaptureWindow]) -> HashSet<(&str, &str)> {
+    windows
+        .iter()
+        .map(|window| (window.app_name.as_str(), window.title.as_str()))
+        .collect()
+}
+
 /// Reject incomplete identities, inconsistent foreground geometry, or any
 /// excluded visible window, including windows behind an allowed foreground.
 ///
@@ -45,8 +55,10 @@ pub fn validate_capture_scene(
                 || window.app_name.trim().is_empty()
                 || window.bounds.width == 0
                 || window.bounds.height == 0
-                || should_exclude_by_policy(policy, &window.app_name, &window.title)
         })
+        || names_to_judge(&scene.windows)
+            .into_iter()
+            .any(|(app_name, title)| should_exclude_by_policy(policy, app_name, title))
     {
         return Err(capture_denied("capture scene policy denied"));
     }

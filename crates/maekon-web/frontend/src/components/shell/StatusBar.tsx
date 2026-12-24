@@ -1,8 +1,9 @@
-import { Camera, Cpu, HardDrive, Wifi, WifiOff, Zap, ZapOff } from 'lucide-react'
+import { Camera, Cpu, HardDrive, Layers, Wifi, WifiOff, Zap, ZapOff } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useBackgroundTasks } from '../../contexts/BackgroundTasksContext'
 import { useSSE } from '../../hooks/useSSE'
-import { iconSize, layout, typography } from '../../styles/tokens'
+import { iconSize, interaction, layout, motion, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
 import { formatBytes, formatDateTime, formatTime } from '../../utils/formatters'
 
@@ -40,6 +41,7 @@ function useAutomationStatus(connected: boolean) {
 export default function StatusBar() {
   const { t, i18n } = useTranslation()
   const { status, latestFrame, latestMetrics } = useSSE()
+  const { activeCount, isOpen: isTaskDrawerOpen, toggleDrawer } = useBackgroundTasks()
 
   const connected = status === 'connected'
   const automationOn = useAutomationStatus(connected)
@@ -137,6 +139,31 @@ export default function StatusBar() {
             <div className={layout.statusBar.separator} />
           </>
         )}
+
+        <button
+          type="button"
+          data-testid="statusbar-tasks-trigger"
+          aria-expanded={isTaskDrawerOpen}
+          title={t('luminaShell.statusBarJobsHint', 'Background jobs (Ctrl+J)')}
+          onClick={toggleDrawer}
+          className={cn(
+            'inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-surface-base/15',
+            interaction.focusRing,
+            motion.colors,
+          )}
+        >
+          <Layers className={iconSize.xs} aria-hidden="true" />
+          <span>{t('luminaShell.statusBarJobs', 'Jobs')}</span>
+          {activeCount > 0 && (
+            <span
+              className={cn('rounded-full bg-brand-signal px-1 text-cta-ink', typography.nano, typography.weight.bold)}
+            >
+              {activeCount}
+            </span>
+          )}
+        </button>
+
+        <div className={layout.statusBar.separator} />
 
         <span className="px-1.5 opacity-70">{__APP_VERSION__}</span>
       </div>

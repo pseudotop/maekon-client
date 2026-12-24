@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 mod bounded_output;
-pub(crate) use bounded_output::write_prompt_and_collect_output;
+pub(crate) use bounded_output::{
+    read_bounded_output_file, remaining_subprocess_budget, write_prompt_and_collect_output,
+    write_prompt_and_collect_output_contained,
+};
 
 use super::{
     catalog_subprocess_transport, SubprocessOcrEnvelope, ACTION_SCHEMA_JSON, OCR_SCHEMA_JSON,
@@ -575,6 +578,14 @@ pub(crate) fn append_oneshot_flags(command: &mut Command, surface_id: &str) {
             command.arg(flag);
         }
     }
+}
+
+/// Keep the Claude CLI from adding files that a prompt only names.
+///
+/// The CLI can do this by itself, even with `--tools=`, while the app masks and records only the
+/// text it hands over. The user's own `CLAUDE.md` files and hooks still apply.
+pub(crate) fn disable_claude_attachments(command: &mut Command) {
+    command.env("CLAUDE_CODE_DISABLE_ATTACHMENTS", "1");
 }
 
 fn is_tool_restriction_flag(flag: &str) -> bool {

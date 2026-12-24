@@ -45,6 +45,21 @@ pub async fn request_app_quit(app: AppHandle) -> Result<(), IpcError> {
     Ok(())
 }
 
+/// #14325: restart for UI surfaces that apply a setting Maekon reads only at
+/// startup, such as the AI provider that onboarding saves. Users were told to
+/// quit and reopen the app by hand. Tauri runs the same `RunEvent::Exit`
+/// shutdown as Quit, releases the single-instance lock in
+/// `cleanup_before_exit`, and then starts the app again. The main window's
+/// capability grants this command; the tracking panel's does not.
+// Only a live Tauri event loop can observe the restart request.
+#[mutants::skip]
+#[command]
+pub async fn request_app_restart(app: AppHandle) -> Result<(), IpcError> {
+    tracing::info!("app restart requested");
+    app.request_restart();
+    Ok(())
+}
+
 #[command]
 pub async fn simulate_tray_action(
     app: AppHandle,

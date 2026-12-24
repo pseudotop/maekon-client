@@ -15,6 +15,7 @@ import type {
   RegimeOverride,
 } from '../../api/contracts'
 import DateRangePicker from '../../components/DateRangePicker'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { Button, Card, Spinner } from '../../components/ui'
 import { defaultRegimeLabel } from '../../features/activityLabels'
 import { useCreateOverride, useDeleteOverride, useOverrides, useRecluster } from '../../hooks/useRecalibration'
@@ -171,6 +172,8 @@ export default function RecalibrationLayout() {
           )}
         </Button>
       </div>
+
+      <ResponsiveSubTabs routePath="/recalibration" />
 
       {/* Controls */}
       <Card padding="md">

@@ -389,6 +389,7 @@ impl OcrProvider for RemoteOcrProvider {
         image: &[u8],
         image_format: &str,
     ) -> Result<Vec<OcrResult>, CoreError> {
+        maekon_core::config_manager::AiEgress::Ocr.check(&self.endpoint)?;
         // D7: pre-flight breaker check.
         if matches!(self.breaker.check(), CircuitState::Open { .. }) {
             return Err(CoreError::ServiceUnavailable {

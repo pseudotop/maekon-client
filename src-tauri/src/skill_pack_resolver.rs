@@ -15,6 +15,8 @@
 //! is what makes restart, update, rollback, disable, and revoke take effect on
 //! the next planning run rather than at some later refresh (ADR-029 §6).
 
+pub mod recommendation;
+
 use std::sync::Arc;
 
 use async_trait::async_trait;

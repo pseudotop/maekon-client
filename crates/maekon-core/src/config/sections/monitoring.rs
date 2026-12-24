@@ -17,6 +17,11 @@ pub struct MonitorConfig {
     pub idle_threshold_secs: u64,
     #[serde(default = "default_process_interval_secs")]
     pub process_interval_secs: u64,
+    /// Enable lightweight activity metadata event collection (foreground app/window
+    /// switches, process/input/clipboard/file snapshots), subject to top-level user
+    /// consent (`CONS-PC02`, ADR-037 #14100). Decoupled from `vision.capture_enabled`.
+    #[serde(default = "default_true")]
+    pub activity_events_enabled: bool,
     #[serde(default = "default_true")]
     pub process_monitoring: bool,
     #[serde(default = "default_true")]

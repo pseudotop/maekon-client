@@ -9,8 +9,9 @@ const shortcutsTitle = i18nRegex('shortcuts.title')
 test.describe('Navigation', () => {
   test.beforeEach(async ({ page }) => {
     await page.goto('/')
-    // ActivityBar uses buttons with title attribute for navigation.
-    await expect(page.locator('nav')).toBeVisible()
+    // ActivityBar uses buttons with title attribute for navigation.  The hub
+    // bar above the page is a second nav (#14175), so name the rail itself.
+    await expect(page.locator('[data-shell-left-rail="activity-bar"]')).toBeVisible()
   })
 
   test('ActivityBar exposes the main group icon + bottom direct icons', async ({ page }) => {

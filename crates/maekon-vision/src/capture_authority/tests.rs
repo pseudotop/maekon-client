@@ -1,7 +1,7 @@
 use super::*;
 use chrono::TimeZone;
 use maekon_core::consent::ConsentManager;
-use maekon_core::ports::vision::CaptureObservationError;
+use maekon_core::ports::vision::{CaptureObservationError, WindowNow};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
 #[track_caller]
@@ -24,6 +24,7 @@ pub(super) fn assert_denied<T>(result: Result<T, CoreError>, reason: &str) {
 
 pub(super) struct Observer {
     pub(super) scene: Mutex<Result<CaptureScene, CaptureObservationError>>,
+    pub(super) windows: Mutex<Vec<CaptureWindow>>,
     pub(super) permitted: AtomicBool,
     pub(super) observations: AtomicUsize,
     pub(super) on_observe: Mutex<Option<Box<dyn FnOnce() + Send>>>,
@@ -49,6 +50,35 @@ impl CaptureObserver for Observer {
             assert!(display_id.is_none_or(|id| id == scene.display_id));
         }
         scene
+    }
+
+    fn switchable_windows(&self) -> Result<Vec<CaptureWindow>, CaptureObservationError> {
+        self.observations.fetch_add(1, Ordering::SeqCst);
+        let windows = self.windows.lock().unwrap().clone();
+        let callback = self.on_observe.lock().unwrap().take();
+        if let Some(callback) = callback {
+            callback();
+        }
+        if windows.is_empty() {
+            return Err(CaptureObservationError::EnumerationFailed);
+        }
+        Ok(windows)
+    }
+
+    fn window_now(&self, native_id: u64) -> Result<WindowNow, CaptureObservationError> {
+        self.observations.fetch_add(1, Ordering::SeqCst);
+        let windows = self.windows.lock().unwrap();
+        let window = windows.iter().find(|window| window.native_id == native_id);
+        let now = window.map(|window| WindowNow {
+            pid: window.pid,
+            title: window.title.clone(),
+        });
+        drop(windows);
+        let callback = self.on_observe.lock().unwrap().take();
+        if let Some(callback) = callback {
+            callback();
+        }
+        now.ok_or(CaptureObservationError::OwnerUnavailable)
     }
 }
 
@@ -112,6 +142,7 @@ impl Harness {
         consent.grant_consent(permissions(), 30).unwrap();
         let observer = Arc::new(Observer {
             scene: Mutex::new(Ok(scene())),
+            windows: Mutex::default(),
             permitted: AtomicBool::new(true),
             observations: AtomicUsize::new(0),
             on_observe: Mutex::new(None),
@@ -464,6 +495,31 @@ fn retained_frames_do_not_require_their_window_to_remain_foreground() {
         "capture scene changed",
     );
     h.permit().check(CaptureAccess::CurrentScene).unwrap();
+}
+
+#[test]
+fn current_scene_access_ends_when_any_part_of_the_foreground_changes() {
+    type Change = fn(&mut CaptureWindow);
+    let changes: [(&str, Change); 5] = [
+        ("window", |window| window.native_id += 1),
+        ("owner", |window| window.pid += 1),
+        ("app", |window| window.app_name.push('2')),
+        ("title", |window| window.title.push('2')),
+        ("bounds", |window| window.bounds.width -= 1),
+    ];
+    for (part, change) in changes {
+        let h = Harness::new();
+        let permit = h.permit();
+        permit.check(CaptureAccess::CurrentScene).unwrap();
+        let mut changed = scene();
+        change(&mut changed.foreground);
+        changed.windows = vec![changed.foreground.clone()];
+        *h.observer.scene.lock().unwrap() = Ok(changed);
+        permit
+            .check(CaptureAccess::CurrentScene)
+            .expect_err(&format!("the {part} is different"));
+        h.permit().check(CaptureAccess::CurrentScene).unwrap();
+    }
 }
 
 #[test]

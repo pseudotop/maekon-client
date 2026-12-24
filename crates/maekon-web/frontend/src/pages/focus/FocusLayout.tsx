@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next'
 import { Outlet } from 'react-router-dom'
 import { type FocusMetricsResponse, fetchFocusMetrics } from '../../api/client'
 import DateRangePicker from '../../components/DateRangePicker'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { Spinner } from '../../components/ui/Spinner'
 import { useErrorDisplay } from '../../i18n/errorDisplay'
 import { colors, iconSize, typography } from '../../styles/tokens'
@@ -90,6 +91,8 @@ export default function FocusLayout() {
           }}
         />
       </div>
+
+      <ResponsiveSubTabs routePath="/focus" />
 
       <Outlet context={ctx} />
     </div>

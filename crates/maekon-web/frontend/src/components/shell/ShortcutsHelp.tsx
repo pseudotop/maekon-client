@@ -1,8 +1,9 @@
 import { useTranslation } from 'react-i18next'
-import { getShortcutsList } from '../../hooks/useKeyboardShortcuts'
+import { useOptionalTheme } from '../../contexts/ThemeContext'
+import { getLuminaShortcutsList } from '../../hooks/useKeyboardShortcuts'
 import { iconSize, interaction, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
-import { Dialog, DialogContent, DialogTitle } from '../ui'
+import { Dialog, DialogContent, DialogTitle, ShortcutHint, Switch } from '../ui'
 
 interface ShortcutsHelpProps {
   onClose: () => void
@@ -10,13 +11,14 @@ interface ShortcutsHelpProps {
 
 export default function ShortcutsHelp({ onClose }: ShortcutsHelpProps) {
   const { t } = useTranslation()
-  const shortcuts = getShortcutsList()
+  const themeCtx = useOptionalTheme()
+  const shortcuts = getLuminaShortcutsList()
 
   return (
     <Dialog open onClose={onClose}>
       <DialogContent size="sm" className="mx-4">
         <div className="flex items-center justify-between border-muted border-b p-4">
-          <DialogTitle>{t('shortcuts.title')}</DialogTitle>
+          <DialogTitle className="p-0">{t('shortcuts.title')}</DialogTitle>
           <button
             type="button"
             onClick={onClose}
@@ -29,23 +31,30 @@ export default function ShortcutsHelp({ onClose }: ShortcutsHelpProps) {
           </button>
         </div>
 
-        <div className="space-y-2 p-4">
+        <div className="max-h-80 space-y-2 overflow-y-auto p-4">
           {shortcuts.map(({ key, descriptionKey }) => (
-            <div key={key} className="flex items-center justify-between py-1">
-              <span className="text-content-secondary">{t(descriptionKey)}</span>
-              <kbd
-                className={cn(
-                  'rounded border border-DEFAULT bg-surface-elevated px-2 py-1 text-content',
-                  typography.mono,
-                )}
-              >
-                {key}
-              </kbd>
+            <div key={key} className="flex items-center justify-between gap-3 py-1">
+              <span className={cn('text-content-secondary', typography.body)}>{t(descriptionKey)}</span>
+              <ShortcutHint forceVisible keys={key} />
             </div>
           ))}
         </div>
 
-        <div className="rounded-b-lg bg-surface-muted px-4 py-3 text-center">
+        {themeCtx && (
+          <div className="flex items-center justify-between gap-3 border-muted border-t bg-surface-inset px-4 py-3">
+            <span className={cn('text-content-secondary', typography.caption)}>
+              {t('luminaShell.showShortcutHintsToggle', 'Show shortcut hints on buttons')}
+            </span>
+            <Switch
+              data-testid="shortcuts-hint-toggle"
+              checked={themeCtx.showShortcutHints}
+              onCheckedChange={themeCtx.setShowShortcutHints}
+              aria-label={t('luminaShell.showShortcutHintsToggle', 'Show shortcut hints on buttons')}
+            />
+          </div>
+        )}
+
+        <div className="rounded-b-xl bg-surface-muted px-4 py-3 text-center">
           <span className="text-content-secondary text-sm">{t('shortcuts.closeHint')}</span>
         </div>
       </DialogContent>

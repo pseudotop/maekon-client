@@ -308,6 +308,8 @@ fn activate_suggestions_shortcut(app_handle: &tauri::AppHandle) {
     });
 }
 
+// OS global shortcut registration requires a live desktop window host.
+#[mutants::skip]
 fn register_detection_shortcut(app: &App) {
     use tauri::Manager;
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -323,8 +325,26 @@ fn register_detection_shortcut(app: &App) {
                         let now_active = state.toggle_active();
 
                         if now_active {
-                            tracing::info!("detection overlay toggled ON via shortcut");
-                            crate::commands::detection::spawn_detection_analysis_from_state(&state);
+                            let permitted = handle
+                                .try_state::<crate::runtime_state::AppState>()
+                                .is_some_and(|app_state| {
+                                    crate::commands::detection::detection_capture_permitted(
+                                        &app_state,
+                                    )
+                                    .is_ok()
+                                });
+                            if permitted {
+                                tracing::info!("detection overlay toggled ON via shortcut");
+                                crate::commands::detection::spawn_detection_analysis_from_state(
+                                    &state,
+                                );
+                            } else {
+                                state.set_active(false);
+                                if let Some(overlay) = state.overlay() {
+                                    overlay.clear_detection_scene().await;
+                                    overlay.set_interactive(false);
+                                }
+                            }
                         } else {
                             tracing::info!("detection overlay toggled OFF via shortcut");
                             if let Some(overlay) = state.overlay() {
@@ -347,6 +367,8 @@ fn register_detection_shortcut(app: &App) {
     }
 }
 
+// OS global shortcut registration requires a live desktop window host.
+#[mutants::skip]
 fn register_detection_refresh_shortcut(app: &App) {
     use tauri::Manager;
     use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -360,8 +382,26 @@ fn register_detection_refresh_shortcut(app: &App) {
                         let state: tauri::State<'_, crate::runtime_state::DetectionRuntimeState> =
                             handle.state();
                         if state.is_active() {
-                            tracing::info!("detection overlay refresh via shortcut");
-                            crate::commands::detection::spawn_detection_analysis_from_state(&state);
+                            let permitted = handle
+                                .try_state::<crate::runtime_state::AppState>()
+                                .is_some_and(|app_state| {
+                                    crate::commands::detection::detection_capture_permitted(
+                                        &app_state,
+                                    )
+                                    .is_ok()
+                                });
+                            if permitted {
+                                tracing::info!("detection overlay refresh via shortcut");
+                                crate::commands::detection::spawn_detection_analysis_from_state(
+                                    &state,
+                                );
+                            } else {
+                                state.set_active(false);
+                                if let Some(overlay) = state.overlay() {
+                                    overlay.clear_detection_scene().await;
+                                    overlay.set_interactive(false);
+                                }
+                            }
                         }
                     });
                 }

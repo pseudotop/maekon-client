@@ -804,3 +804,6 @@ async fn on_demand_recluster_clears_request_when_samples_are_insufficient() {
         "insufficient on-demand data must not make the scheduler look recently detected"
     );
 }
+
+#[path = "backpressure_tests.rs"]
+mod backpressure_tests;

@@ -178,8 +178,8 @@ pub(crate) async fn acquire_thumbnail(
     let bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, CoreError> {
         let (frame, _) = source.capture(bounds.as_ref(), &processing_permit)?;
         processing_permit.check(CaptureAccess::Retain)?;
-        let thumbnail = resize_uncached(&frame, width, height)?;
-        let bytes = crate::encoder::encode_webp(&thumbnail, crate::encoder::WebPQuality::Low)?;
+        let level = crate::unread_picture::filter_level(&processing_permit);
+        let (bytes, _, _) = crate::unread_picture::encode(level, &frame, (width, height))?;
         processing_permit.check(CaptureAccess::Retain)?;
         Ok(bytes)
     })

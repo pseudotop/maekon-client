@@ -491,10 +491,12 @@ mod tests {
             "subcategory": "terminal",
             "enabled": false
         }]"#;
-        let tmp = std::env::temp_dir().join("test_app_profiles.json");
-        std::fs::write(&tmp, json).unwrap();
-        registry.load_user_overrides(&tmp).unwrap();
-        std::fs::remove_file(&tmp).ok();
+        // A per-test directory: a fixed name under the shared temp dir races when two
+        // test processes run at once (cargo-mutants `-j 2`, #14282).
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("app_profiles.json");
+        std::fs::write(&path, json).unwrap();
+        registry.load_user_overrides(&path).unwrap();
 
         assert!(registry.lookup("iTerm2").is_none());
     }
@@ -508,10 +510,10 @@ mod tests {
             "category": "development",
             "subcategory": "ide"
         }]"#;
-        let tmp = std::env::temp_dir().join("test_custom_profiles.json");
-        std::fs::write(&tmp, json).unwrap();
-        registry.load_user_overrides(&tmp).unwrap();
-        std::fs::remove_file(&tmp).ok();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("custom_profiles.json");
+        std::fs::write(&path, json).unwrap();
+        registry.load_user_overrides(&path).unwrap();
 
         let profile = registry.lookup("MyCustomApp").unwrap();
         assert_eq!(profile.subcategory, AppSubcategory::Ide);

@@ -1,3 +1,7 @@
+mod observer;
+#[cfg(test)]
+pub(crate) use observer::authority_with_observer;
+pub(crate) use observer::shared_desktop_observer;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -30,6 +34,8 @@ impl SharedCaptureServices {
         data_dir: &Path,
         config: &AppConfig,
         encryption_key: Option<Arc<EncryptionKey>>,
+        config_manager: maekon_core::config_manager::ConfigManager,
+        pause: Arc<maekon_core::ports::vision::CapturePauseState>,
     ) -> Result<Self> {
         // #4928: create the ConsentManager first to obtain the shared
         // erasure-blocking flag, then install it *before* FrameFileStorage is
@@ -51,9 +57,9 @@ impl SharedCaptureServices {
         // erase-window blocking signal that grant_consent cannot clear — same
         // Arc as SQLite).
         frame_storage_concrete.set_erasing(consent_manager.erasing());
-        // Retain original permits only for authorized writes. Runtime capture
-        // authority is installed by the coordinated consumer activation stage.
-        let frame_storage = bind_frame_storage(Arc::new(frame_storage_concrete), None);
+        let authority = observer::authority(config_manager, consent_manager.clone(), pause);
+        let frame_storage =
+            bind_frame_storage(Arc::new(frame_storage_concrete), Some(authority.clone()));
 
         let process_monitor: Arc<dyn ProcessMonitor> =
             Arc::new(maekon_monitor::process::ProcessTracker::new());
@@ -72,7 +78,8 @@ impl SharedCaptureServices {
                 ocr_tessdata,
                 config.privacy.pii_filter_level,
             )
-            .with_ocr_languages(config.vision.ocr_languages.clone()),
+            .with_ocr_languages(config.vision.ocr_languages.clone())
+            .with_capture_authority(authority),
         );
 
         Ok(Self {
@@ -167,18 +174,31 @@ impl FrameStoragePort for AuthorizedFrameStorage {
         at: chrono::DateTime<chrono::Utc>,
         data: &[u8],
     ) -> Result<PathBuf, CoreError> {
+        if self.authority.is_some() {
+            return Err(capture_denied("original frame permit required"));
+        }
         self.inner.save_frame(at, data).await
     }
     async fn save_frames_batch(
         &self,
         frames: Vec<(chrono::DateTime<chrono::Utc>, Vec<u8>)>,
     ) -> Vec<Result<PathBuf, CoreError>> {
+        if self.authority.is_some() {
+            return frames
+                .iter()
+                .map(|_| Err(capture_denied("original batch permit required")))
+                .collect();
+        }
         self.inner.save_frames_batch(frames).await
     }
     async fn load_frame(&self, path: &Path) -> Result<Vec<u8>, CoreError> {
         self.inner.load_frame(path).await
     }
     async fn load_latest_frame(&self) -> Result<Option<(Vec<u8>, String)>, CoreError> {
+        if let Some(authority) = &self.authority {
+            let consumer = authority.authorize(None)?;
+            return self.load_latest_frame_authorized(&consumer).await;
+        }
         self.inner.load_latest_frame().await
     }
     async fn enforce_retention(&self) -> Result<usize, CoreError> {
