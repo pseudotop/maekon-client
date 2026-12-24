@@ -193,10 +193,11 @@ jobs:
         shell: bash
         env:
           CLEANUP_STATUS: ${{ steps.cleanup.outputs.status || 'failed' }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           SANITIZED_DIR="$RUNNER_TEMP/maekon-windowserver-smoke-sanitized"
-          RELEASE_TAG="${{ github.ref_name }}"
+          RELEASE_TAG="${REF_NAME}"
           if [[ "$RELEASE_TAG" != v* ]]; then
             RELEASE_TAG="v0.0.0-e19-smoke"
           fi

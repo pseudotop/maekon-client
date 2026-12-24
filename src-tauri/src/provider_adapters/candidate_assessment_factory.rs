@@ -3,10 +3,15 @@
 use maekon_core::config::AiAccessMode;
 use maekon_core::models::candidate_decision::DecisionUnavailable;
 use maekon_core::models::candidate_decision_policy::CandidateDecisionPolicy;
-use maekon_core::ports::candidate_assessment::{CandidateAssessmentPort, LocalCandidateModelPort};
+use maekon_core::ports::candidate_assessment::{
+    CandidateAssessmentPort, CliCandidateTransportPort, LocalCandidateModelPort,
+};
 use maekon_core::ports::secret_store::SecretStore;
 use std::sync::Arc;
 
+#[cfg(feature = "analysis")]
+use super::cli_candidate_assessment::CliCandidateAssessment;
+use super::cli_candidate_assessment::CliCandidateControl;
 use super::local_candidate_assessment::{LocalAssessmentControl, LocalCandidateAssessment};
 #[cfg(feature = "analysis")]
 use super::JevCandidateAssessment;
@@ -23,6 +28,7 @@ pub struct CandidateAssessmentRuntime {
 pub enum AssessmentRuntimeControl {
     Off,
     Local(LocalAssessmentControl),
+    Cli(CliCandidateControl),
     #[cfg(feature = "analysis")]
     Jev(super::CandidateDecisionControl),
 }
@@ -44,6 +50,28 @@ pub fn build_candidate_assessment_runtime(
     storage: Arc<maekon_storage::sqlite::SqliteStorage>,
     local_endpoint: Option<&str>,
     secrets: Option<Arc<dyn SecretStore>>,
+) -> CandidateAssessmentRuntime {
+    build_candidate_assessment_runtime_with_cli_transport(
+        policy,
+        mode,
+        privacy,
+        storage,
+        local_endpoint,
+        secrets,
+        None,
+    )
+}
+
+/// Build an inert runtime with an optional injected subscription-CLI transport
+/// for deterministic offline/fake-executable verification (#14261, #12423).
+pub fn build_candidate_assessment_runtime_with_cli_transport(
+    policy: CandidateDecisionPolicy,
+    mode: AiAccessMode,
+    privacy: ExternalOcrPrivacyGuard,
+    storage: Arc<maekon_storage::sqlite::SqliteStorage>,
+    local_endpoint: Option<&str>,
+    secrets: Option<Arc<dyn SecretStore>>,
+    cli_transport: Option<Arc<dyn CliCandidateTransportPort>>,
 ) -> CandidateAssessmentRuntime {
     let route = match candidate_assessment_route(policy, mode) {
         Ok(route) => route,
@@ -83,6 +111,30 @@ pub fn build_candidate_assessment_runtime(
             CandidateAssessmentRuntime {
                 provider: Arc::new(provider),
                 control: AssessmentRuntimeControl::Local(control),
+            }
+        }
+        CandidateAssessmentRoute::CodexCli | CandidateAssessmentRoute::ClaudeCli => {
+            #[cfg(feature = "analysis")]
+            {
+                let transport = cli_transport.unwrap_or_else(|| {
+                    Arc::new(
+                        crate::subprocess_provider::candidate_cli::SubprocessCliCandidateTransport::discover_default(),
+                    )
+                });
+                let audit = Arc::new(maekon_storage::sqlite::SqliteCandidateDecisionAudit::new(
+                    storage,
+                ));
+                let (provider, control) =
+                    CliCandidateAssessment::new(policy, mode, privacy, audit, transport);
+                CandidateAssessmentRuntime {
+                    provider: Arc::new(provider),
+                    control: AssessmentRuntimeControl::Cli(control),
+                }
+            }
+            #[cfg(not(feature = "analysis"))]
+            {
+                let _ = cli_transport;
+                unavailable(DecisionUnavailable::Rejected)
             }
         }
         CandidateAssessmentRoute::JevDirect => {

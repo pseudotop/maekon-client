@@ -16,6 +16,7 @@ use maekon_core::models::event::Event;
 use maekon_core::ports::batch_sink::UploadProvenance;
 use maekon_core::ports::consent_manager::{ConsentGate, ConsentManagerPort};
 use maekon_core::ports::scheduler_storage::SchedulerStorage;
+#[cfg(test)]
 use maekon_vision::privacy::{sanitize_title_with_level, should_exclude_by_policy};
 
 use super::config::SchedulerConfig;
@@ -299,14 +300,14 @@ impl PlatformEgressPolicy {
         )
         .ok()
     }
+}
 
+#[cfg(test)]
+impl PlatformEgressPolicy {
     pub(super) fn prepare_event_for_upload(&self, mut event: Event) -> Option<Event> {
-        // Egress requires passing both the upload setting and telemetry consent
-        // (fail-closed).
         if !self.is_enabled() {
             return None;
         }
-
         match &mut event {
             Event::Context(ctx) => {
                 let app_name = ctx.app_name.clone();
@@ -333,23 +334,14 @@ impl PlatformEgressPolicy {
                 user.window_title = self.sanitize_title(&title);
             }
             Event::System(_) | Event::Input(_) | Event::Process(_) => {}
-            // Clipboard/file-access events may contain sensitive data, so the
-            // egress policy treats them as fail-closed (blocked by default) and
-            // excludes them from upload.
             Event::Clipboard(_) | Event::FileAccess(_) => return None,
         }
-
         Some(event)
     }
 
     fn sanitize_title(&self, title: &str) -> String {
         match self.external_data_policy {
             ExternalDataPolicy::AllowFiltered => {
-                // #6442 F10: resolve the effective level via the shared SSOT floor so the
-                // window-title and OCR-image egress paths resolve identically.
-                // AllowFiltered floors Off -> Basic; the incoherent pairing is surfaced
-                // once, loudly, at config load (SchedulerConfig::has_incoherent_egress_privacy)
-                // — replacing #5992's silent per-call upgrade warn.
                 let effective_level = self
                     .external_data_policy
                     .effective_egress_pii_level(self.privacy_config.pii_filter_level);

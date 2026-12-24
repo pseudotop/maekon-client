@@ -1,0 +1,117 @@
+{
+  "schema_version": "automation.gui.live_workflow_comparison_catalog.v1",
+  "dataset_version": "mock-erp-comparison.v1",
+  "document": "mock-erp://price-table.v1.html",
+  "table_id": "monthly-prices@3",
+  "interruption_checkpoint": "post_quote_audit_interrupt_resume_v1",
+  "tasks": [
+    {
+      "task_id": "TASK-DEC-A110",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "A-110",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "A-110@7/2026-12.confirmed",
+      "expected_unit_price_krw": 2080
+    },
+    {
+      "task_id": "TASK-DEC-B208",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "B-208",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "B-208@7/2026-12.confirmed",
+      "expected_unit_price_krw": 14800
+    },
+    {
+      "task_id": "TASK-DEC-B280",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "B-280",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "B-280@7/2026-12.confirmed",
+      "expected_unit_price_krw": 8900
+    },
+    {
+      "task_id": "TASK-DEC-C300",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "C-300",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "C-300@7/2026-12.confirmed",
+      "expected_unit_price_krw": 980
+    },
+    {
+      "task_id": "TASK-DEC-C301",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "C-301",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "C-301@7/2026-12.confirmed",
+      "expected_unit_price_krw": 1020
+    },
+    {
+      "task_id": "TASK-DEC-C302",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "C-302",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "C-302@7/2026-12.confirmed",
+      "expected_unit_price_krw": 1050
+    },
+    {
+      "task_id": "TASK-DEC-C303",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "C-303",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "C-303@7/2026-12.confirmed",
+      "expected_unit_price_krw": 1090
+    },
+    {
+      "task_id": "TASK-DEC-C304",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "C-304",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "C-304@7/2026-12.confirmed",
+      "expected_unit_price_krw": 1120
+    },
+    {
+      "task_id": "TASK-DEC-C305",
+      "difficulty_tier": "standard_monthly_grid_9row_distractor",
+      "quote_revision": "quote-2026-12-r3",
+      "item_code": "C-305",
+      "year": 2026,
+      "month": 12,
+      "currency": "KRW",
+      "unit": "EA",
+      "target_field_id": "C-305@7/2026-12.confirmed",
+      "expected_unit_price_krw": 1150
+    }
+  ]
+}

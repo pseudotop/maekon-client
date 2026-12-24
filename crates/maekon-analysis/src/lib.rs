@@ -45,6 +45,7 @@ pub mod claim_promoter;
 pub mod clustering_strategy;
 pub mod constraint_builder;
 pub mod content_tracker;
+pub mod counterfactual_replay;
 pub mod current_context;
 pub mod daily_digest_generator;
 pub mod daily_insight_generator;
@@ -66,6 +67,7 @@ pub mod memory_graph_projection;
 pub mod memory_vault_writer;
 pub mod param_resolver;
 mod pattern_miner;
+pub mod preparation;
 mod prompts;
 pub mod query_expander;
 pub mod regime_analysis_facade;
@@ -96,6 +98,9 @@ pub use assembler::{
 };
 pub use calibration_buffer::CalibrationBuffer;
 pub use content_tracker::ContentTracker;
+pub use counterfactual_replay::{
+    CounterfactualReplayReport, CounterfactualReplaySimulator, ReplayCandidate,
+};
 pub use current_context::{
     BuiltCurrentContextPrompt, CurrentContextPromptInput, CURRENT_CONTEXT_SUGGESTION_PROMPT,
     LOCAL_CURRENT_SCENE_SOURCE_ID,
@@ -139,6 +144,11 @@ pub use coaching_template::CoachingTemplateRegistry;
 pub use fallback_analysis_provider::{FallbackAnalysisProvider, NoOpAnalysisProvider};
 pub use feedback_tracker::FeedbackTracker;
 pub use regime_goal_tracker::RegimeGoalTracker;
+pub use workflow_intelligence::{
+    fuse_foreground_and_fleet, simulate_concurrency_policies, AgentFleetContentionPattern,
+    AgentFleetFusionReport, AgentFleetSegment, ConcurrencyPolicyKind,
+    CounterfactualConcurrencyRecommendation, ForegroundFocusSnapshot,
+};
 
 #[cfg(feature = "hnsw")]
 pub use hnsw_adapter::HnswAdapter;

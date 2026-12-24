@@ -8,14 +8,16 @@ use std::time::Duration;
 use tempfile::tempdir;
 use tokio::process::Command;
 
+use super::admission::{global_subprocess_admission_gate, SubprocessWorkloadClass};
+use super::process_tree::spawn_contained_command;
 use super::{
     append_codex_reasoning_effort, append_model_flag, append_oneshot_flags, build_codex_ocr_prompt,
     build_path_based_ocr_prompt, classify_subprocess_error_with_redactions,
     default_llm_model_for_surface, default_ocr_model_for_surface, invocation_runtime_for_surface,
     is_gemini_json_flag_error, parse_ocr_output, provider_name_for_surface_id,
-    write_prompt_and_collect_output, write_subprocess_ocr_image, BoxFuture, DetectedSubprocessCli,
-    SubprocessKind, DEFAULT_CODEX_SUBPROCESS_MODEL, DEFAULT_SUBPROCESS_TIMEOUT_SECS,
-    OCR_SCHEMA_JSON,
+    write_prompt_and_collect_output_contained, write_subprocess_ocr_image, BoxFuture,
+    DetectedSubprocessCli, SubprocessKind, DEFAULT_CODEX_SUBPROCESS_MODEL,
+    DEFAULT_SUBPROCESS_TIMEOUT_SECS, OCR_SCHEMA_JSON,
 };
 use maekon_api_contracts::provider_specs::subprocess_supports_json_output;
 
@@ -64,6 +66,30 @@ impl SubprocessOcrProvider {
     }
 
     async fn invoke(&self, image: &[u8], image_format: &str) -> Result<Vec<OcrResult>, CoreError> {
+        self.invoke_with_budget(
+            image,
+            image_format,
+            crate::scheduler::host_backpressure::global_host_backpressure(),
+            global_subprocess_admission_gate(),
+        )
+        .await
+    }
+
+    async fn invoke_with_budget(
+        &self,
+        image: &[u8],
+        image_format: &str,
+        backpressure: &crate::scheduler::host_backpressure::HostBackpressureState,
+        admission: &super::admission::SubprocessAdmissionGate,
+    ) -> Result<Vec<OcrResult>, CoreError> {
+        maekon_core::config_manager::AiEgress::Ocr.check_unverifiable()?;
+        let _admission_permit = admission
+            .acquire_with_cadence(
+                SubprocessWorkloadClass::BackgroundOcr,
+                backpressure.current_cadence(),
+                self.timeout,
+            )
+            .await?;
         let temp_dir = tempdir().map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to create subprocess OCR tempdir: {err}"),
@@ -115,15 +141,16 @@ impl SubprocessOcrProvider {
         append_model_flag(&mut child, &self.surface.surface_id, &self.model);
         append_codex_reasoning_effort(&mut child, &self.surface.surface_id);
 
-        let child = child.spawn().map_err(|err| CoreError::Internal {
+        let child = spawn_contained_command(child).map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to spawn Codex OCR subprocess: {err}"),
         })?;
 
-        // #6262: bounded stdin write + output collection with concurrent pipe
-        // draining (avoids stdin/stdout deadlock; see parsing::write_prompt_and_collect_output).
+        // #6262/#14406: bounded stdin write + output collection with concurrent pipe
+        // draining and descendant process-tree containment.
         let output =
-            write_prompt_and_collect_output(child, &prompt, "Codex OCR", self.timeout).await?;
+            write_prompt_and_collect_output_contained(child, &prompt, "Codex OCR", self.timeout)
+                .await?;
 
         if !output.status.success() {
             let image_path_text = image_path.to_string_lossy();
@@ -168,14 +195,15 @@ impl SubprocessOcrProvider {
             .kill_on_drop(true);
         append_model_flag(&mut command, &self.surface.surface_id, &self.model);
 
-        let child = command.spawn().map_err(|err| CoreError::Internal {
+        let child = spawn_contained_command(command).map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to spawn Claude OCR subprocess: {err}"),
         })?;
 
-        // #6262: bounded stdin write + output collection (see run_codex_ocr).
+        // #6262/#14406: bounded stdin write + output collection with process-tree containment.
         let output =
-            write_prompt_and_collect_output(child, &prompt, "Claude OCR", self.timeout).await?;
+            write_prompt_and_collect_output_contained(child, &prompt, "Claude OCR", self.timeout)
+                .await?;
 
         if !output.status.success() {
             let image_path_text = image_path.to_string_lossy();
@@ -259,13 +287,13 @@ impl SubprocessOcrProvider {
             .kill_on_drop(true);
         append_model_flag(&mut command, &self.surface.surface_id, &self.model);
 
-        let child = command.spawn().map_err(|err| CoreError::Internal {
+        let child = spawn_contained_command(command).map_err(|err| CoreError::Internal {
             code: maekon_core::error_codes::InternalCode::Generic,
             message: format!("Failed to spawn Gemini OCR subprocess: {err}"),
         })?;
 
-        // #6262: bounded stdin write + output collection (see run_codex_ocr).
-        write_prompt_and_collect_output(child, prompt, "Gemini OCR", self.timeout).await
+        // #6262/#14406: bounded stdin write + output collection with process-tree containment.
+        write_prompt_and_collect_output_contained(child, prompt, "Gemini OCR", self.timeout).await
     }
 }
 
@@ -558,5 +586,63 @@ printf '%s\n' '{"type":"result","result":"Output provided.","structured_output":
         permissions.set_mode(0o755);
         std::fs::set_permissions(&script_path, permissions).expect("chmod");
         script_path
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_ocr_extract_elements_succeeds_under_normal_and_defers_under_critical() {
+        use crate::scheduler::host_backpressure::HostBackpressureState;
+        use crate::subprocess_provider::admission::SubprocessAdmissionGate;
+        use maekon_core::capture_gate::{BackpressureConfig, SelfBudgetSignal};
+        use maekon_core::models::system::{HostPressureRegime, HostPressureSnapshot};
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp_dir = tempdir().expect("tempdir");
+        let script_path = temp_dir.path().join("fake-codex-ocr.sh");
+        std::fs::write(
+            &script_path,
+            r#"#!/bin/sh
+cat >/dev/null
+printf '%s\n' '{"results":[{"text":"Submit","x":5,"y":6,"width":40,"height":16,"confidence":0.95}]}'
+"#,
+        )
+        .expect("fake codex ocr script");
+        let mut permissions = std::fs::metadata(&script_path)
+            .expect("metadata")
+            .permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script_path, permissions).expect("chmod");
+
+        let provider = SubprocessOcrProvider::new(
+            DetectedSubprocessCli {
+                surface_id: "provider_surface.openai.subprocess_cli".to_string(),
+                executable_path: script_path,
+            },
+            &AiProviderConfig::default(),
+        );
+
+        let results = provider
+            .extract_elements(b"fake-png-bytes", "png")
+            .await
+            .expect("codex ocr should succeed under full cadence");
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].text, "Submit");
+
+        let local_backpressure = HostBackpressureState::new(BackpressureConfig::default());
+        let local_gate = SubprocessAdmissionGate::new(2);
+        local_backpressure.observe(
+            &HostPressureSnapshot {
+                regime: HostPressureRegime::Critical,
+                swapout_delta: 4,
+                ..Default::default()
+            },
+            SelfBudgetSignal::default(),
+        );
+        let err = provider
+            .invoke_with_budget(b"fake-png-bytes", "png", &local_backpressure, &local_gate)
+            .await
+            .expect_err("background OCR must defer under critical host pressure");
+        assert_eq!(err.code(), "service.unavailable");
+        assert_eq!(local_gate.diagnostics_snapshot().deferred_subprocesses, 1);
     }
 }

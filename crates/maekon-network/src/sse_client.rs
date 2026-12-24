@@ -220,7 +220,7 @@ impl SseStreamClient {
     }
 
     fn stream_url(&self, session_id: &str) -> Result<reqwest::Url, CoreError> {
-        let endpoint = format!("{}/user_context/sessions/stream", self.base_url);
+        let endpoint = format!("{}{}", self.base_url, crate::user_context::STREAM);
         let mut url = reqwest::Url::parse(&endpoint).map_err(|e| CoreError::Network {
             code: maekon_core::error_codes::NetworkCode::Generic,
             message: format!("Invalid SSE stream URL: {e}"),
@@ -298,6 +298,16 @@ impl SseClient for SseStreamClient {
                     status = %status,
                     "SSE connection failure"
                 );
+
+                // The server has no such session (any more), and will not get it
+                // back. The caller has to come with another one.
+                if status == reqwest::StatusCode::NOT_FOUND {
+                    return Err(CoreError::NotFound {
+                        code: maekon_core::error_codes::NotFoundCode::ResourceMissing,
+                        resource_type: "server session".to_string(),
+                        id: session_id.to_string(),
+                    });
+                }
 
                 // Permanent failures (401/403 etc.) would fail identically on
                 // retry, so give up immediately.

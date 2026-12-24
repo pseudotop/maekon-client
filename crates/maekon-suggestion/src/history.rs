@@ -47,6 +47,14 @@ impl SuggestionHistory {
         false
     }
 
+    pub fn remove(&mut self, suggestion_id: &str) -> Option<HistoryEntry> {
+        let pos = self
+            .entries
+            .iter()
+            .rposition(|entry| entry.suggestion.suggestion_id == suggestion_id)?;
+        self.entries.remove(pos)
+    }
+
     pub fn recent(&self, limit: usize) -> Vec<&HistoryEntry> {
         self.entries.iter().rev().take(limit).collect()
     }
@@ -215,5 +223,22 @@ mod tests {
         assert_eq!(stats.total, 3);
         assert_eq!(stats.accepted, 1);
         assert_eq!(stats.pending, 2);
+    }
+
+    #[test]
+    fn remove_extracts_matching_entry_and_updates_stats() {
+        let mut history = SuggestionHistory::new(100);
+        history.add(make_suggestion("1"));
+        history.add(make_suggestion("2"));
+        history.record_feedback("1", FeedbackType::Accepted);
+
+        let removed = history.remove("1").expect("entry 1 must be removed");
+        assert_eq!(removed.suggestion.suggestion_id, "1");
+        assert_eq!(removed.feedback, Some(FeedbackType::Accepted));
+        assert!(history.remove("1").is_none());
+
+        let stats = history.stats();
+        assert_eq!(stats.total, 1);
+        assert_eq!(stats.accepted, 0);
     }
 }

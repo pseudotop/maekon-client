@@ -22,6 +22,9 @@ impl ProviderModelCatalogPort for ReqwestProviderModelCatalogClient {
         &self,
         request: ProviderModelCatalogRequest,
     ) -> Result<ProviderModelCatalogResponse, ProviderModelCatalogError> {
+        maekon_core::config_manager::AiEgress::ModelCatalog
+            .check(&request.endpoint)
+            .map_err(|error| ProviderModelCatalogError::Request(error.to_string()))?;
         // #6892: redirect=none — model discovery is also a provider egress that carries
         // api-key/Bearer headers, so disable 30x following (F1 sibling; SSRF host guard is #6894).
         // #8045 C3: https_only backstop. When the maekon-web SSRF guard has already
@@ -166,6 +169,353 @@ mod tests {
         assert!(
             matches!(result, Err(ProviderModelCatalogError::Request(_))),
             "핀 없는 해소 불가 host 는 Request 에러여야 한다: {result:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod managed_host_tests {
+    use super::*;
+    use crate::ai_llm_client::RemoteLlmProvider;
+    use crate::ai_ocr_client::RemoteOcrProvider;
+    use crate::analysis_client::AnalysisClient;
+    use crate::candidate_decision_client::JevCandidateDecisionClient;
+    use crate::gateway_candidate_decision::GatewayCandidateDecisionClient;
+    use crate::http_api_session::{HttpApiSession, HttpApiSessionInit};
+    use crate::local_llm_session::LocalLlmSession;
+    use crate::ollama_discovery::{list_installed_models, probe_ollama, OllamaProbe};
+    use crate::remote_embedding_client::RemoteEmbeddingProvider;
+    use maekon_core::config::{AiProviderType, AiSessionConfig, ExternalApiEndpoint};
+    use maekon_core::config_manager::ConfigManager;
+    use maekon_core::error::CoreError;
+    use maekon_core::models::ai_session::SessionMessage;
+    use maekon_core::models::candidate_decision::{
+        DecisionOption, DecisionText, DecisionUnavailable,
+    };
+    use maekon_core::ports::analysis_provider::AnalysisProvider;
+    use maekon_core::ports::candidate_assessment::CandidateAttemptGuard;
+    use maekon_core::ports::candidate_decision::CandidateDecisionBackendPort;
+    use maekon_core::ports::candidate_gateway::GatewayCandidateBackendPort;
+    use maekon_core::ports::conversation_session::ConversationSession;
+    use maekon_core::ports::credential_source::CredentialSource;
+    use maekon_core::ports::embedding_provider::EmbeddingProvider;
+    use maekon_core::ports::llm_provider::{LlmProvider, ScreenContext};
+    use maekon_core::ports::ocr_provider::OcrProvider;
+    use maekon_http_core::circuit_breaker::CircuitBreakerRegistry;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    fn endpoint(base: &str) -> ExternalApiEndpoint {
+        ExternalApiEndpoint {
+            endpoint: format!("{base}/v1/chat/completions"),
+            api_key: "private-key".into(),
+            model: None,
+            timeout_secs: 5,
+            provider_type: AiProviderType::OpenAi,
+            surface_id: None,
+            credential: None,
+        }
+    }
+
+    fn message() -> SessionMessage {
+        serde_json::from_str(r#"{"role":"user","content":"patient"}"#).unwrap()
+    }
+
+    fn local_session(url: &str) -> LocalLlmSession {
+        LocalLlmSession::new(
+            "id".into(),
+            "local".into(),
+            url.into(),
+            None,
+            Arc::default(),
+        )
+    }
+
+    fn denied<T>(result: Result<T, CoreError>) {
+        let Err(CoreError::PolicyDenied { message, .. }) = result else {
+            panic!("request was not blocked by policy");
+        };
+        assert!(message.contains("managed host allowlist"));
+        assert!(!message.contains("private"));
+    }
+
+    async fn check_providers(url: &str, allowed: &str) {
+        let registry = CircuitBreakerRegistry::new();
+        let config = endpoint(url);
+        let ocr = RemoteOcrProvider::new(
+            &ExternalApiEndpoint {
+                provider_type: AiProviderType::Ollama,
+                surface_id: Some("provider_surface.ollama.local_http".into()),
+                ..config.clone()
+            },
+            registry.clone(),
+        )
+        .unwrap();
+        // A denied OCR call may not send even the preliminary /api/show.
+        denied(ocr.extract_elements(b"patient", "png").await);
+        let screen = ScreenContext {
+            visible_texts: vec!["patient".into()],
+            active_app: "private".into(),
+            active_window_title: "private".into(),
+            layout_description: None,
+        };
+        let llm = RemoteLlmProvider::new(&config, registry.clone()).unwrap();
+        denied(llm.interpret_intent(&screen, "private").await);
+        let analysis = AnalysisClient::new(&config, registry.clone());
+        denied(analysis.summarize_text("patient", "private").await);
+        assert!(AnalysisClient::new_local_enrichment(&config, registry.clone()).is_none());
+        let embedding = RemoteEmbeddingProvider::new(
+            url.into(),
+            "secret".into(),
+            "test".into(),
+            2,
+            5,
+            registry.clone(),
+        );
+        denied(embedding.embed("patient").await);
+        let http = HttpApiSession::new(HttpApiSessionInit {
+            surface_id: "provider_surface.openai.direct_api".into(),
+            model: "gpt-5-mini".into(),
+            endpoint: config.endpoint,
+            credential: CredentialSource::ApiKey(config.api_key),
+            provider_type: AiProviderType::OpenAi,
+            system_prompt: None,
+            config: Arc::new(AiSessionConfig::default()),
+            default_tools: None,
+            breaker_registry: registry,
+        });
+        denied(http.send_message(&message()).await);
+        denied(local_session(url).send_message(&message()).await);
+
+        // An approved provider really receives the image and prompt. A 403
+        // response must still be handled by the existing auth error mapping.
+        let approved = ExternalApiEndpoint {
+            model: Some("claude-sonnet-5".into()),
+            provider_type: AiProviderType::Anthropic,
+            ..endpoint(allowed)
+        };
+        // Managed OAuth can route to a different host from the settings URL.
+        // A blank secret store makes an early credential lookup observable.
+        let override_url = || CredentialSource::ManagedOAuth {
+            provider_id: "test".into(),
+            api_base_url: format!("{url}/api/private"),
+            oauth_port: Arc::new(crate::oauth::OAuthClient::new(
+                Arc::new(
+                    maekon_storage::env_secret_store::EnvSecretStore::from_snapshot(
+                        Default::default(),
+                    ),
+                ),
+                vec![],
+            )),
+        };
+        let ocr = RemoteOcrProvider::new_with_credential(
+            &approved,
+            override_url(),
+            CircuitBreakerRegistry::new(),
+        )
+        .unwrap();
+        let llm = RemoteLlmProvider::new_with_credential(
+            &approved,
+            override_url(),
+            CircuitBreakerRegistry::new(),
+        )
+        .unwrap();
+        denied(ocr.extract_elements(b"private", "png").await);
+        denied(llm.interpret_intent(&screen, "private").await);
+
+        let ocr = RemoteOcrProvider::new(&approved, CircuitBreakerRegistry::new()).unwrap();
+        let llm = RemoteLlmProvider::new(&approved, CircuitBreakerRegistry::new()).unwrap();
+        assert!(matches!(
+            ocr.extract_elements(b"image", "png").await,
+            Err(CoreError::Auth { .. })
+        ));
+        assert!(matches!(
+            llm.interpret_intent(&screen, "private").await,
+            Err(CoreError::Auth { .. })
+        ));
+        let embedding = RemoteEmbeddingProvider::new(
+            format!("{allowed}/v1/embeddings"),
+            "secret".into(),
+            "test".into(),
+            2,
+            5,
+            CircuitBreakerRegistry::new(),
+        );
+        assert_eq!(embedding.embed("public").await.unwrap(), vec![0.0, 1.0]);
+    }
+
+    struct Guard;
+
+    #[async_trait]
+    impl CandidateAttemptGuard for Guard {
+        async fn checkpoint(&self) -> Result<(), DecisionUnavailable> {
+            panic!("managed denial must precede an attempt");
+        }
+    }
+
+    async fn check_candidate_transports() {
+        let text = DecisionText {
+            goal: "private".into(),
+            candidates: (0..2)
+                .map(|i| DecisionOption {
+                    id: format!("c{i}"),
+                    text: "patient".into(),
+                    role: Some("button".into()),
+                    intent: None,
+                    state: None,
+                })
+                .collect(),
+        };
+        // Empty keys preclude real outbound traffic even with the gate removed.
+        let Ok(jev) = JevCandidateDecisionClient::new() else {
+            panic!("Jev client creation failed")
+        };
+        let Err(failure) = jev.choose(&text, "").await else {
+            panic!("unexpected Jev request")
+        };
+        assert_eq!(failure.reason, DecisionUnavailable::ConsentOrPolicyDenied);
+        assert!(!failure.attempted);
+        let Ok(gateway) = GatewayCandidateDecisionClient::new() else {
+            panic!("gateway client creation failed")
+        };
+        let Err(failure) = gateway.choose(&text, "", &Guard).await else {
+            panic!("unexpected gateway request")
+        };
+        assert_eq!(failure.reason, DecisionUnavailable::ConsentOrPolicyDenied);
+        assert!(!failure.attempted);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn managed_endpoint_gates_all_transports_and_redirects() {
+        // Tests using the regular providers must retain the consumer path.
+        const CHILD: &str = "MAEKON_TEST_NETWORK_HOST_POLICY";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+
+        let mut receiver = mockito::Server::new_async().await;
+        let no_post = receiver
+            .mock("POST", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let no_get = receiver
+            .mock("GET", mockito::Matcher::Any)
+            .expect(0)
+            .create_async()
+            .await;
+        let blocked = receiver.url().replace("127.0.0.1", "localhost");
+        let mut approved = mockito::Server::new_async().await;
+        let catalog = approved
+            .mock("GET", "/v1/models")
+            .with_body("[]")
+            .create_async()
+            .await;
+        let version = approved
+            .mock("GET", "/api/version")
+            .with_status(307)
+            .with_header("location", &blocked)
+            .create_async()
+            .await;
+        let chat = approved
+            .mock("POST", "/api/chat")
+            .with_status(307)
+            .with_header("location", &blocked)
+            .create_async()
+            .await;
+
+        // A client created before runtime injection must still see the policy.
+        let client = ReqwestProviderModelCatalogClient::new();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("managed.json");
+        std::fs::write(
+            &path,
+            r#"{"schema_version":3,"provider_surfaces":{"allowed_hosts":["127.0.0.1"]}}"#,
+        )
+        .unwrap();
+        let manager =
+            ConfigManager::with_paths(dir.path().join("config.json"), Some(path)).unwrap();
+        let ledger = Arc::new(maekon_storage::sqlite::SqliteStorage::open_in_memory(30).unwrap());
+        manager
+            .install_managed_ai_egress(ledger.clone(), |url| {
+                reqwest::Url::parse(url).ok()?.host_str().map(str::to_owned)
+            })
+            .unwrap();
+
+        let inputs = approved
+            .mock("POST", "/v1/chat/completions")
+            .expect(2)
+            .with_status(403)
+            .create_async()
+            .await;
+        let vectors = approved
+            .mock("POST", "/v1/embeddings")
+            .with_body(r#"{"data":[{"embedding":[0.0,1.0]}]}"#)
+            .create_async()
+            .await;
+        check_providers(&blocked, &approved.url()).await;
+        inputs.assert_async().await;
+        vectors.assert_async().await;
+        check_candidate_transports().await;
+        let timeout = Duration::from_secs(3);
+        let request = |endpoint, resolved_addrs| ProviderModelCatalogRequest {
+            endpoint,
+            headers: Vec::new(),
+            timeout,
+            resolved_addrs,
+        };
+        let pinned = request(
+            format!("{blocked}/private?key=secret"),
+            vec![receiver.socket_address()],
+        );
+        assert!(matches!(client.fetch_models(pinned).await,
+            Err(ProviderModelCatalogError::Request(message)) if message.contains("managed host allowlist")));
+        assert_eq!(
+            probe_ollama(&blocked, timeout).await,
+            OllamaProbe::Unreachable
+        );
+        assert!(list_installed_models(&blocked, timeout).await.is_none());
+
+        let permitted = request(format!("{}/v1/models", approved.url()), vec![]);
+        assert_eq!(client.fetch_models(permitted).await.unwrap().status, 200);
+        assert_eq!(
+            probe_ollama(&approved.url(), timeout).await,
+            OllamaProbe::NotOllama
+        );
+        assert!(matches!(
+            local_session(&approved.url()).send_message(&message()).await,
+            Err(CoreError::Network { message, .. }) if message.contains("307")
+        ));
+        for mock in [catalog, version, chat, no_get, no_post] {
+            mock.assert_async().await;
+        }
+        let rows = ledger.recent_egress(100);
+        let mut counts = std::collections::BTreeMap::new();
+        for row in &rows {
+            assert_eq!(row.disposition, "blocked");
+            assert_eq!((row.byte_count, row.recipient_count), (0, 0));
+            let serialized = serde_json::to_string(row).unwrap();
+            for value in ["localhost", "private", "patient", "secret"] {
+                assert!(!serialized.contains(value));
+            }
+            *counts.entry(row.destination.as_str()).or_insert(0) += 1;
+        }
+        assert_eq!(
+            counts,
+            [
+                ("ai.ocr", 2),
+                ("ai.llm", 8),
+                ("ai.embedding", 1),
+                ("ai.model_catalog", 3)
+            ]
+            .into()
         );
     }
 }

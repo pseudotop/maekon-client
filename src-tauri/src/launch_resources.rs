@@ -39,8 +39,9 @@ impl<'a> LaunchCoreResourcesBuilder<'a> {
     }
 
     pub(crate) fn build(&self) -> Result<LaunchCoreResources<'a>> {
-        let update_runtime =
-            UpdateRuntimeBuilder::new(&self.config.update, self.runtime_handle).build_and_spawn();
+        let update_runtime = UpdateRuntimeBuilder::new(&self.config.update, self.runtime_handle)
+            .with_offline_mode(crate::offline_mode_enabled())
+            .build_and_spawn();
         let storage_runtime = StorageRuntimeBuilder::new(
             self.db_path,
             self.data_dir_path,

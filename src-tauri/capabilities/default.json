@@ -141,6 +141,7 @@
     "allow-get-tray-geometry",
     "allow-simulate-tray-action",
     "allow-request-app-quit",
+    "allow-request-app-restart",
     "allow-get-consent",
     "allow-set-consent",
     "allow-withdraw-consent",

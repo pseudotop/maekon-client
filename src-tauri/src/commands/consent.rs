@@ -738,13 +738,15 @@ pub(crate) async fn retry_pending_local_erase(
 ///
 /// It reads and writes `app_meta` (blocking SQLite), so it is moved onto
 /// `spawn_blocking` to avoid starving the async worker pool (F-RR-06 async-safety).
+// Tauri IPC shim; `should_show_microphone_upgrade_notice` is unit-tested directly.
+#[mutants::skip]
 #[command]
 pub async fn take_microphone_upgrade_notice(
     state: tauri::State<'_, AppState>,
 ) -> Result<bool, IpcError> {
     let storage = state.storage.clone();
     let consent_manager = state.capture.consent_manager.clone();
-    let audio_enabled = state.config.audio.enabled;
+    let audio_enabled = state.live_config().audio.enabled;
 
     tokio::task::spawn_blocking(move || {
         let already_shown = storage.get_meta(MIC_UPGRADE_NOTICE_FLAG).is_some();

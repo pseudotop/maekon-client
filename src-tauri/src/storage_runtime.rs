@@ -3,7 +3,9 @@ use maekon_storage::encryption::EncryptionKey;
 #[cfg(test)]
 use maekon_storage::encryption::MasterKeyVault;
 use maekon_storage::keychain::KeychainOps;
+use maekon_storage::process_lock::ProcessLock;
 use maekon_storage::sqlite::SqliteStorage;
+use maekon_storage::StorageError;
 use std::path::Path;
 use std::sync::Arc;
 use tracing::info;
@@ -21,6 +23,15 @@ pub(crate) struct StorageRuntimeBundle {
 /// the OS keychain, namespaced/scoped per `data_dir` by
 /// `master_key_keychain_entry` (`maekon-storage::encryption`).
 const MASTER_KEY_KEYCHAIN_REGISTRY_FILE: &str = "maekon-master-key-keychain-registry.json";
+
+/// #14325: how long startup waits for the data-directory lock while another
+/// process holds it, 50 tries 100 ms apart (about 5 seconds). On Linux the old
+/// process of an in-app restart let go of the lock about 120 ms before the new
+/// one asked for it; the margin covers a slower exit (a large WAL checkpoint,
+/// a busy disk). A second instance that bypassed single-instance waits this
+/// long and then fails as before.
+const DATA_DIR_LOCK_RETRIES: u32 = 50;
+const DATA_DIR_LOCK_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
 
 /// #8040: resolve the shared at-rest master key for `data_dir`, preferring
 /// the OS keychain over the plaintext `.db_key` file colocated with the
@@ -145,14 +156,20 @@ impl<'a> StorageRuntimeBuilder<'a> {
         // which is consumed during startup wiring and never reaches long-lived
         // AppState — a dropped guard would release the lock at end of startup,
         // defeating the guarantee; #6864 review).
-        maekon_storage::process_lock::ProcessLock::try_acquire(&self.data_dir.join("maekon.lock"))
-            .map_err(|error| {
-                anyhow::anyhow!(
-                    "data-directory lock acquisition failed; another maekon instance may be \
+        // #14325: wait briefly for the old process of an in-app restart to exit
+        // (see `acquire_data_dir_lock`).
+        acquire_data_dir_lock(
+            &self.data_dir.join("maekon.lock"),
+            DATA_DIR_LOCK_RETRIES,
+            DATA_DIR_LOCK_RETRY_INTERVAL,
+        )
+        .map_err(|error| {
+            anyhow::anyhow!(
+                "data-directory lock acquisition failed; another maekon instance may be \
                  running (refusing to open the database concurrently): {error}"
-                )
-            })?
-            .hold_for_process_lifetime();
+            )
+        })?
+        .hold_for_process_lifetime();
 
         let sqlite_storage = Arc::new(SqliteStorage::open(
             self.db_path,
@@ -168,6 +185,145 @@ impl<'a> StorageRuntimeBuilder<'a> {
             sqlite_storage,
             encryption_key: Some(Arc::new(encryption_key)),
         })
+    }
+}
+
+/// #14325: like [`ProcessLock::try_acquire`], but while another process holds
+/// the lock it tries again up to `retries` times, `interval` apart, before
+/// giving up.
+///
+/// An in-app restart starts the new process just before the old one exits,
+/// and the old process holds this lock until it does. On Linux the new process
+/// reached this point about 120 ms after the old one was gone, so a slower exit
+/// could still overlap and abort the restart. A second instance that bypassed
+/// single-instance still fails once the retries run out, so two processes never
+/// open the database together. How long to wait is startup policy, so it lives
+/// beside its only caller; `ProcessLock` stays one non-blocking attempt.
+///
+/// # Errors
+/// The same as [`ProcessLock::try_acquire`], from the last attempt.
+fn acquire_data_dir_lock(
+    lock_path: &Path,
+    retries: u32,
+    interval: std::time::Duration,
+) -> std::result::Result<ProcessLock, StorageError> {
+    retry_while_contended(
+        || ProcessLock::try_acquire(lock_path),
+        retries,
+        || std::thread::sleep(interval),
+    )
+}
+
+/// Calls `attempt` until it stops reporting a held lock, waiting between
+/// attempts, at most `retries + 1` times. Other errors return at once.
+fn retry_while_contended<T>(
+    mut attempt: impl FnMut() -> std::result::Result<T, StorageError>,
+    retries: u32,
+    mut wait: impl FnMut(),
+) -> std::result::Result<T, StorageError> {
+    for _ in 0..retries {
+        match attempt() {
+            // `ProcessLock::try_acquire` reports a lock held elsewhere as `Internal`.
+            Err(StorageError::Internal(_)) => wait(),
+            other => return other,
+        }
+    }
+    attempt()
+}
+
+#[cfg(test)]
+mod data_dir_lock_tests {
+    use super::*;
+
+    fn held() -> StorageError {
+        StorageError::Internal("held elsewhere".to_string())
+    }
+
+    #[test]
+    fn retries_a_held_lock_until_it_is_free() {
+        let mut attempts = 0;
+        let mut waits = 0;
+        let outcome = retry_while_contended(
+            || {
+                attempts += 1;
+                if attempts < 3 {
+                    Err(held())
+                } else {
+                    Ok(attempts)
+                }
+            },
+            5,
+            || waits += 1,
+        );
+        assert_eq!(outcome.expect("the third attempt gets the lock"), 3);
+        assert_eq!(waits, 2);
+    }
+
+    #[test]
+    fn gives_up_after_the_last_retry() {
+        let mut attempts = 0;
+        let mut waits = 0;
+        let error = retry_while_contended::<()>(
+            || {
+                attempts += 1;
+                Err(held())
+            },
+            4,
+            || waits += 1,
+        )
+        .expect_err("a lock held throughout must fail");
+        assert!(matches!(error, StorageError::Internal(_)), "got: {error:?}");
+        assert_eq!((attempts, waits), (5, 4));
+    }
+
+    #[test]
+    fn returns_other_errors_without_waiting() {
+        let mut attempts = 0;
+        let mut waits = 0;
+        let error = retry_while_contended::<()>(
+            || {
+                attempts += 1;
+                Err(StorageError::Io(std::io::Error::other("disk gone")))
+            },
+            4,
+            || waits += 1,
+        )
+        .expect_err("an I/O failure must not be retried");
+        assert!(matches!(error, StorageError::Io(_)), "got: {error:?}");
+        assert_eq!((attempts, waits), (1, 0));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn gets_the_lock_once_the_holder_releases_it() {
+        // The old process of a restart lets go of the lock a moment after the
+        // new one starts looking for it.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("maekon.lock");
+        let holder = ProcessLock::try_acquire(&lock_path).expect("holder acquires first");
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(holder);
+        });
+
+        let _lock = acquire_data_dir_lock(&lock_path, 200, std::time::Duration::from_millis(10))
+            .expect("the lock must be acquired after the holder releases it");
+        release.join().expect("release thread");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn still_refuses_a_lock_that_stays_held() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("maekon.lock");
+        let _holder = ProcessLock::try_acquire(&lock_path).expect("holder acquires first");
+
+        let error = acquire_data_dir_lock(&lock_path, 3, std::time::Duration::from_millis(5))
+            .expect_err("a second instance must not get a held lock");
+        assert!(
+            matches!(error, StorageError::Internal(_)),
+            "a held lock must fail as Internal, got: {error:?}"
+        );
     }
 }
 

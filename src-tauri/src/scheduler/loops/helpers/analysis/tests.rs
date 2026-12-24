@@ -389,14 +389,16 @@ mod scorer_gate_through_seam {
 }
 
 // Actual async seams and sink markers distinguish revocation from guard mocks.
-mod capture_origin {
+pub(super) mod capture_origin {
     use super::*;
     use std::future::{poll_fn, Future};
     use std::pin::Pin;
     use std::sync::atomic::AtomicBool;
     use std::task::Poll;
 
-    use maekon_core::ports::vision::{capture_denied, CaptureGuard, CapturePauseState};
+    use maekon_core::ports::vision::{
+        capture_denied, CaptureAccess, CaptureGuard, CapturePauseState,
+    };
     use maekon_suggestion::scorer::FeedbackScorer;
     use tokio::sync::Notify;
 
@@ -418,7 +420,10 @@ mod capture_origin {
         }
     }
 
-    fn permit(pause: &Arc<CapturePauseState>, ocr_revoked: &Arc<AtomicBool>) -> CapturePermit {
+    pub(crate) fn permit(
+        pause: &Arc<CapturePauseState>,
+        ocr_revoked: &Arc<AtomicBool>,
+    ) -> CapturePermit {
         CapturePermit::new(Arc::new(OriginalGuard {
             pause: pause.clone(),
             epoch: pause.snapshot().unwrap(),
@@ -426,27 +431,29 @@ mod capture_origin {
         }))
     }
 
-    fn authority() -> (Arc<CapturePauseState>, Arc<AtomicBool>) {
+    pub(crate) fn authority() -> (Arc<CapturePauseState>, Arc<AtomicBool>) {
         (
             Arc::new(CapturePauseState::new(Arc::new(AtomicBool::new(false)))),
             Arc::new(AtomicBool::new(false)),
         )
     }
 
-    fn revoke_aba(pause: &CapturePauseState) {
+    pub(crate) fn revoke_aba(pause: &CapturePauseState) {
         assert!(pause.toggle().unwrap());
         assert!(!pause.toggle().unwrap());
     }
 
     #[derive(Default)]
-    struct Gate {
-        entered: AtomicBool,
-        release: Notify,
+    pub(crate) struct Gate {
+        pub(crate) entered: AtomicBool,
+        pub(crate) started: Notify,
+        pub(crate) release: Notify,
     }
 
     impl Gate {
-        async fn once(&self) {
+        pub(crate) async fn once(&self) {
             if !self.entered.swap(true, Ordering::SeqCst) {
+                self.started.notify_one();
                 self.release.notified().await;
             }
         }
@@ -463,9 +470,9 @@ mod capture_origin {
         .await;
     }
 
-    struct ObservedStorage {
+    pub(crate) struct ObservedStorage {
         inner: LocalAnalysisTestStorage,
-        saved: StdMutex<Vec<String>>,
+        pub(crate) saved: StdMutex<Vec<String>>,
         gate: Option<Arc<Gate>>,
     }
 
@@ -517,8 +524,8 @@ mod capture_origin {
         }
     }
 
-    struct ObservedProvider {
-        inputs: StdMutex<Vec<String>>,
+    pub(crate) struct ObservedProvider {
+        pub(crate) inputs: StdMutex<Vec<String>>,
         gate: Option<Arc<Gate>>,
     }
 
@@ -539,18 +546,21 @@ mod capture_origin {
         }
     }
 
-    struct Fixture {
-        storage: Arc<ObservedStorage>,
-        provider: Arc<ObservedProvider>,
+    pub(crate) struct Fixture {
+        pub(crate) storage: Arc<ObservedStorage>,
+        pub(crate) provider: Arc<ObservedProvider>,
         analyzer: Option<Arc<ContextAnalyzer>>,
-        consent: Arc<dyn ConsentManagerPort>,
-        queue: Arc<Mutex<maekon_suggestion::queue::SuggestionQueue>>,
-        emits: AtomicUsize,
+        pub(crate) consent: Arc<dyn ConsentManagerPort>,
+        pub(crate) queue: Arc<Mutex<maekon_suggestion::queue::SuggestionQueue>>,
+        pub(crate) emits: AtomicUsize,
         _consent_dir: tempfile::TempDir,
     }
 
     impl Fixture {
-        fn new(storage_gate: Option<Arc<Gate>>, provider_gate: Option<Arc<Gate>>) -> Self {
+        pub(crate) fn new(
+            storage_gate: Option<Arc<Gate>>,
+            provider_gate: Option<Arc<Gate>>,
+        ) -> Self {
             let storage = Arc::new(ObservedStorage {
                 inner: LocalAnalysisTestStorage,
                 saved: StdMutex::new(Vec::new()),
@@ -600,6 +610,15 @@ mod capture_origin {
             &self,
             original: &CapturePermit,
         ) -> crate::local_analysis_status::LocalAnalysisStatus {
+            self.run_input(original, MARKER, None).await
+        }
+
+        pub(crate) async fn run_input(
+            &self,
+            original: &CapturePermit,
+            hint: &str,
+            notifier: Option<&Arc<NotificationManager>>,
+        ) -> crate::local_analysis_status::LocalAnalysisStatus {
             let storage: Arc<dyn StorageService> = self.storage.clone();
             let changed = |_| {
                 self.emits.fetch_add(1, Ordering::SeqCst);
@@ -609,14 +628,14 @@ mod capture_origin {
                 &storage,
                 "FixtureApp",
                 "FixtureWindow",
-                Some(MARKER),
+                Some(hint),
                 Some(&self.consent),
                 None,
                 true,
                 Some(&self.queue),
                 RelevanceGates::pass_through(),
                 Some(&changed),
-                None,
+                notifier,
                 false,
                 Some(original),
             )

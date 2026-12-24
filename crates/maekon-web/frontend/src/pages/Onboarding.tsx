@@ -3,9 +3,9 @@
  * Intro → Permissions → Consent → AI → Ready.
  *
  * The AI step connects a provider with the same wizard and verification that
- * Settings uses, takes each AI consent on its own, and walks through the
- * restart a new provider needs. The current step survives that restart, so
- * setup resumes where it left off. Coaching stays opt-in in Settings (#5707)
+ * Settings uses, takes each AI consent on its own, and restarts Maekon itself
+ * when a new provider needs it (#14325). The current step survives that
+ * restart, so setup resumes where it left off. Coaching stays opt-in in Settings (#5707)
  * and audio stays off by default, so neither needs a step of its own.
  */
 
@@ -25,7 +25,6 @@ import {
   Mic,
   Monitor,
   Plug,
-  Power,
   Rocket,
   RotateCcw,
   Search as SearchIcon,
@@ -35,6 +34,7 @@ import {
 } from 'lucide-react'
 import { type ReactNode, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { requestAppRestart } from '../api/appLifecycle'
 import {
   CONSENT_QUERY_KEY,
   type DesktopPermissionSnapshot,
@@ -55,16 +55,21 @@ import type {
   FeatureCapabilitySnapshot,
 } from '../api/contracts'
 import { SupportDetails } from '../components/SupportDetails'
-import { Alert, Badge, Button, Checkbox, Spinner } from '../components/ui'
+import { Alert, Badge, Button, Checkbox, Spinner, StatusIndicator } from '../components/ui'
+import { type LuminaThemePreference, resolveLuminaThemeId, useOptionalTheme } from '../contexts/ThemeContext'
 import { aiCapabilityReadiness, CHAT_CAPABILITY_IDS } from '../features/aiReadiness'
 import { providerSurfaceById } from '../features/providerSurfaces'
 import { invalidateAiReadinessSnapshotCache, useAiReadinessSnapshot } from '../hooks/useAiReadinessSnapshot'
 import { type ErrorDisplay, useErrorDisplay } from '../i18n/errorDisplay'
-import { colors, iconSize, motion, radius, typography } from '../styles/tokens'
+import { colors, iconSize, interaction, machined, motion, radius, typography } from '../styles/tokens'
 import { cn } from '../utils/cn'
 import { IS_LINUX, IS_MAC, IS_TAURI, IS_WINDOWS } from '../utils/platform'
 import ChatHttpVerification, { type VerificationOutcome } from './setting-tabs/ai-automation/ChatHttpVerification'
-import ProviderWizard, { applyProviderWizardSelection, type ProviderDef } from './setting-tabs/ProviderWizard'
+import ProviderWizard, {
+  applyProviderWizardSelection,
+  type ProviderDef,
+  type ProviderWizardCliOptions,
+} from './setting-tabs/ProviderWizard'
 import { SettingsFormProvider, useSettingsFormContext } from './settings/SettingsFormContext'
 
 interface OnboardingProps {
@@ -255,6 +260,115 @@ const INTRO_POINTS = [
   { key: 'search', icon: SearchIcon },
 ] as const
 
+interface OnboardingThemeOption {
+  id: LuminaThemePreference
+  canvasHex: string
+  cardHex: string
+  accentHex: string
+  splitDarkHex?: string
+}
+
+const ONBOARDING_THEME_OPTIONS: readonly OnboardingThemeOption[] = [
+  { id: 'system', canvasHex: '#FAF8F4', cardHex: '#FFFFFF', accentHex: '#1C1917', splitDarkHex: '#0E0E12' },
+  { id: 'warm', canvasHex: '#FAF8F4', cardHex: '#FFFFFF', accentHex: '#1C1917' },
+  { id: 'daylight', canvasHex: '#F6F7F9', cardHex: '#FFFFFF', accentHex: '#09090B' },
+  { id: 'mist', canvasHex: '#EEF3F8', cardHex: '#FFFFFF', accentHex: '#1E293B' },
+  { id: 'obsidian', canvasHex: '#08080A', cardHex: '#15151A', accentHex: '#FAFAFA' },
+] as const
+
+function themeOptionLabel(t: (key: string) => string, id: LuminaThemePreference): string {
+  switch (id) {
+    case 'system':
+      return t('settings.themeSystemName')
+    case 'warm':
+      return t('settings.themeWarmName')
+    case 'daylight':
+      return t('settings.themeDaylightName')
+    case 'mist':
+      return t('settings.themeMistName')
+    case 'obsidian':
+      return t('settings.themeObsidianName')
+  }
+}
+
+function OnboardingThemePicker() {
+  const { t } = useTranslation()
+  const themeCtx = useOptionalTheme()
+  const [fallbackPref, setFallbackPref] = useState<LuminaThemePreference>('system')
+  const activePreference = themeCtx?.themePreference ?? fallbackPref
+
+  const selectTheme = (preference: LuminaThemePreference) => {
+    if (themeCtx) {
+      themeCtx.setThemePreference(preference)
+      return
+    }
+    setFallbackPref(preference)
+    if (typeof document !== 'undefined') {
+      const osLight =
+        typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+          ? window.matchMedia('(prefers-color-scheme: light)').matches
+          : true
+      document.documentElement.dataset.theme = resolveLuminaThemeId(preference, osLight)
+      document.documentElement.dataset.themePreference = preference
+    }
+  }
+
+  return (
+    <div className="mx-auto mt-4 w-full max-w-md">
+      <p className={cn(typography.caption, typography.weight.medium, colors.text.secondary, 'mb-2 text-center')}>
+        {t('luminaOnboarding.themePickerLabel')}
+      </p>
+      <section
+        aria-label={t('luminaOnboarding.themePickerLabel')}
+        data-testid="onboarding-theme-picker"
+        className="grid grid-cols-2 gap-2 sm:grid-cols-5"
+      >
+        {ONBOARDING_THEME_OPTIONS.map((option) => {
+          const selected = activePreference === option.id
+          return (
+            <button
+              key={option.id}
+              type="button"
+              aria-pressed={selected}
+              data-testid={`onboarding-theme-option-${option.id}`}
+              onClick={() => selectTheme(option.id)}
+              className={cn(
+                'flex flex-col items-center gap-1.5 px-2 py-2 text-center',
+                radius.md,
+                machined.tactile,
+                interaction.focusRing,
+                motion.colors,
+                selected
+                  ? 'lumina-card border border-brand bg-surface-elevated text-content'
+                  : 'border border-muted bg-surface-muted/60 text-content-secondary hover:bg-hover hover:text-content',
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className="relative flex h-6 w-full items-center justify-between overflow-hidden rounded border border-muted px-1.5"
+                style={{
+                  background: option.splitDarkHex
+                    ? `linear-gradient(125deg, ${option.canvasHex} 50%, ${option.splitDarkHex} 50%)`
+                    : option.canvasHex,
+                }}
+              >
+                <span
+                  className="h-2.5 w-3.5 rounded-sm border border-muted/50"
+                  style={{ backgroundColor: option.cardHex }}
+                />
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: option.accentHex }} />
+              </span>
+              <span className={cn(typography.micro, typography.weight.medium, 'w-full truncate')}>
+                {themeOptionLabel(t, option.id)}
+              </span>
+            </button>
+          )
+        })}
+      </section>
+    </div>
+  )
+}
+
 function StepIntro({ nav }: { nav: StepNav }) {
   const { t } = useTranslation()
   return (
@@ -281,6 +395,7 @@ function StepIntro({ nav }: { nav: StepNav }) {
           </li>
         ))}
       </ul>
+      <OnboardingThemePicker />
       <p className={cn(typography.small, colors.text.tertiary, 'mx-auto mt-4 max-w-md text-center')}>
         {t('onboarding.intro.privacyNote')}
       </p>
@@ -1001,8 +1116,8 @@ function StepAiBody({ nav }: { nav: StepNav }) {
   const [pendingSave, setPendingSave] = useState<{ surfaceId: string } | null>(null)
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<ErrorDisplay | null>(null)
-  const [quitting, setQuitting] = useState(false)
-  const [quitFailed, setQuitFailed] = useState(false)
+  const [restarting, setRestarting] = useState(false)
+  const [restartFailed, setRestartFailed] = useState(false)
 
   const refreshConsent = useCallback(async () => {
     setConsentRecord(await readConsent())
@@ -1035,14 +1150,14 @@ function StepAiBody({ nav }: { nav: StepNav }) {
     }
   }
 
-  const handleProviderSelect = (provider: ProviderDef, apiKey: string) => {
+  const handleProviderSelect = (provider: ProviderDef, apiKey: string, cliOptions?: ProviderWizardCliOptions) => {
     setSaveError(null)
     // The form ignores a surface the catalog lacks; say so instead of saving nothing.
     if (!providerSurfaceById(data.providerCatalog, provider.surfaceId)) {
       setSaveError({ text: t('onboarding.ai.providerUnsupported'), detail: null })
       return
     }
-    applyProviderWizardSelection(form, provider, apiKey)
+    applyProviderWizardSelection(form, provider, apiKey, cliOptions)
     // #8059 G2b keeps summaries and suggestions an explicit opt-in. This save is
     // that opt-in: the hint above the wizard says so before the click, and
     // continuing without AI leaves all four flags at their default (off).
@@ -1075,15 +1190,15 @@ function StepAiBody({ nav }: { nav: StepNav }) {
       .finally(() => setSaving(false))
   }, [pendingSave, formData, saveSettings, describeError])
 
-  const quitMaekon = async () => {
-    setQuitting(true)
-    setQuitFailed(false)
+  // Maekon closes and opens again on its own (#14325); the stored step brings setup back here.
+  const restartMaekon = async () => {
+    setRestarting(true)
+    setRestartFailed(false)
     try {
-      const { invoke } = await import('@tauri-apps/api/core')
-      await invoke('request_app_quit')
+      await requestAppRestart()
     } catch {
-      setQuitFailed(true)
-      setQuitting(false)
+      setRestartFailed(true)
+      setRestarting(false)
     }
   }
 
@@ -1200,7 +1315,7 @@ function StepAiBody({ nav }: { nav: StepNav }) {
           data-testid="onboarding-ai-restart"
         >
           <div className="flex items-start gap-3">
-            <Power className={cn(iconSize.md, 'mt-0.5 shrink-0 text-brand-text')} aria-hidden="true" />
+            <RotateCcw className={cn(iconSize.md, 'mt-0.5 shrink-0 text-brand-text')} aria-hidden="true" />
             <div className="min-w-0 space-y-1">
               <p className={cn(typography.label, colors.text.primary)}>{t('onboarding.ai.restartTitle')}</p>
               <p className={cn(typography.body, colors.text.secondary)}>{t('onboarding.ai.restartDesc')}</p>
@@ -1211,9 +1326,9 @@ function StepAiBody({ nav }: { nav: StepNav }) {
               )}
             </div>
           </div>
-          {quitFailed && (
-            <Alert variant="error" data-testid="onboarding-ai-quit-failed">
-              <p>{t('onboarding.ai.quitFailed')}</p>
+          {restartFailed && (
+            <Alert variant="error" data-testid="onboarding-ai-restart-failed">
+              <p>{t('onboarding.ai.restartFailed')}</p>
             </Alert>
           )}
           {changeProviderButton}
@@ -1304,12 +1419,12 @@ function StepAiBody({ nav }: { nav: StepNav }) {
         <Button
           variant="primary"
           size="md"
-          isLoading={quitting}
-          onClick={() => void quitMaekon()}
-          data-testid="onboarding-ai-quit"
+          isLoading={restarting}
+          onClick={() => void restartMaekon()}
+          data-testid="onboarding-ai-restart-now"
         >
-          <Power className={cn(iconSize.base, 'mr-2')} />
-          {t('onboarding.ai.quitButton')}
+          <RotateCcw className={cn(iconSize.base, 'mr-2')} />
+          {t('onboarding.ai.restartButton')}
         </Button>
       </>
     ) : (
@@ -1536,6 +1651,7 @@ function StepReady({ nav, onFinish }: { nav: StepNav; onFinish: () => void }) {
             )}
           </div>
         )}
+        <OnboardingHaloMorphGuide />
         {aiStatus && (
           <ReadyNote
             icon={aiStatus === 'connected' ? CircleCheckBig : Sparkles}
@@ -1560,6 +1676,78 @@ function StepReady({ nav, onFinish }: { nav: StepNav; onFinish: () => void }) {
       </div>
     </StepFrame>
   )
+}
+
+function OnboardingHaloMorphGuide() {
+  const { t } = useTranslation()
+  const [morphed, setMorphed] = useState(true)
+
+  return (
+    <div
+      data-testid="onboarding-halo-morph-guide"
+      data-morph-state={morphed ? 'halo' : 'window'}
+      className={cn(machined.well, 'space-y-2.5 rounded-lg p-3')}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <span className={cn(typography.label, colors.text.primary)}>{t('luminaOnboarding.haloGuideTitle')}</span>
+        <button
+          type="button"
+          data-testid="onboarding-halo-morph-replay"
+          onClick={() => setMorphed((prev) => !prev)}
+          className={cn(
+            'rounded px-2 py-1 text-content-secondary hover:bg-hover hover:text-content',
+            typography.micro,
+            typography.weight.medium,
+            interaction.focusRing,
+            motion.colors,
+          )}
+        >
+          {morphed ? t('luminaOnboarding.haloPreviewWindow') : t('luminaOnboarding.haloPreviewShrink')}
+        </button>
+      </div>
+
+      {/* Miniature desktop preview illustrating window -> bottom-center Halo Pill + bottom-right tray residence */}
+      <div className="relative h-20 overflow-hidden rounded-md border border-muted bg-surface-base p-2">
+        {/* Center Studio window preview that morphs downward toward the bottom-center Halo Pill */}
+        <div
+          className={cn(
+            'lumina-card mx-auto mt-0.5 flex h-11 w-36 items-center justify-center rounded border border-muted bg-surface-elevated px-2',
+            motion.all,
+            morphed ? 'translate-y-4 scale-75 opacity-30' : 'scale-100 opacity-100',
+          )}
+        >
+          <span className={cn(typography.micro, colors.text.secondary)}>{t('luminaOnboarding.haloStudioWindow')}</span>
+        </div>
+
+        {/* Bottom-center 36px Halo Pill anchor matching real Tauri tracking-panel spawn coordinates */}
+        <div
+          data-testid="onboarding-halo-pill-preview"
+          data-halo-anchor="bottom-center"
+          className={cn(
+            'lumina-card absolute bottom-1.5 left-1/2 flex -translate-x-1/2 items-center gap-1.5 rounded-full bg-surface-elevated px-2.5 py-0.5',
+            motion.all,
+            morphed ? 'scale-100 opacity-100 ring-1 ring-brand' : 'scale-95 opacity-70',
+          )}
+        >
+          <StatusIndicator tone="connected" label={t('luminaOnboarding.haloPillPreview')} />
+        </div>
+
+        {/* Bottom-right taskbar tray cue */}
+        <div className="absolute right-2 bottom-1.5 flex items-center gap-1 rounded bg-surface-muted px-1.5 py-0.5">
+          <Monitor className={cn(iconSize.xs, 'text-content-tertiary')} aria-hidden="true" />
+          <span className={cn(typography.micro, colors.text.tertiary)}>{t('luminaOnboarding.haloTrayBadge')}</span>
+        </div>
+      </div>
+
+      <p className={cn(typography.caption, colors.text.secondary)}>{t('luminaOnboarding.haloGuideBody')}</p>
+    </div>
+  )
+}
+
+function stageCaptionForStep(t: (key: string) => string, step: number): string {
+  if (step === 0) return t('luminaOnboarding.stageAtmosphere')
+  if (step === TOTAL_STEPS - 1) return t('luminaOnboarding.stageHaloGuide')
+  return t('luminaOnboarding.stageTrustAndAi')
 }
 
 /* ── Step indicator dots ── */
@@ -1587,6 +1775,7 @@ function StepDots({ current, total }: { current: number; total: number }) {
 /* ── Main onboarding component ── */
 
 export default function Onboarding({ onComplete }: OnboardingProps) {
+  const { t } = useTranslation()
   const [step, setStep] = useState(readStoredStep)
   const [permissionStepReady, setPermissionStepReady] = useState(!IS_TAURI || !IS_MAC)
 
@@ -1613,8 +1802,11 @@ export default function Onboarding({ onComplete }: OnboardingProps) {
         data-testid="onboarding-card"
         data-step={step}
       >
-        <div className="flex justify-center px-8 pt-6 pb-4">
+        <div className="flex flex-col items-center gap-1.5 px-8 pt-6 pb-4">
           <StepDots current={step} total={TOTAL_STEPS} />
+          <span data-testid="onboarding-stage-caption" className={cn(typography.micro, colors.text.tertiary)}>
+            {stageCaptionForStep(t, step)}
+          </span>
         </div>
         {step === 0 && <StepIntro nav={nav} />}
         {step === 1 && (

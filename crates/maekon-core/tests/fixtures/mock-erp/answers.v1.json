@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "page": "price-table.v1.html",
+  "wanted": { "item": "B-208", "currency": "KRW", "unit": "EA", "year": 2026, "month": 12, "price": 14800 },
+  "note": "`answer` is the field a person would fill in, or null when the table has none. `expect` is `offer` when the guidance must outline that field after the user points at it, or the reason for holding.",
+  "variants": {
+    "base": { "answer": "B-208@7/2026-12.confirmed", "expect": "offer" },
+    "aria_grid": { "answer": "B-208@7/2026-12.confirmed", "expect": "offer" },
+    "nested": { "answer": "B-208@7/2026-12.confirmed", "expect": "offer" },
+    "reversed": { "answer": "B-208@7/2026-12.confirmed", "expect": "offer" },
+    "filled": { "answer": "B-208@7/2026-12.confirmed", "expect": "offer" },
+    "no_month": { "answer": null, "expect": "month_unknown" },
+    "month_without_year": { "answer": null, "expect": "month_unknown" },
+    "same_month_twice": { "answer": null, "expect": "several_columns" },
+    "duplicate_row": { "answer": null, "expect": "several_rows" },
+    "other_item": { "answer": null, "expect": "other_item" },
+    "sum_only": { "answer": null, "expect": "other_item" },
+    "other_unit": { "answer": null, "expect": "other_unit" },
+    "other_currency": { "answer": null, "expect": "other_unit" },
+    "no_currency": { "answer": null, "expect": "unit_unknown" },
+    "no_unit": { "answer": null, "expect": "unit_unknown" },
+    "last_month_only": { "answer": null, "expect": "other_month" },
+    "read_only": { "answer": null, "expect": "read_only" },
+    "disabled": { "answer": null, "expect": "read_only" },
+    "plain_text": { "answer": null, "expect": "read_only" },
+    "password": { "answer": null, "expect": "password" },
+    "scrolled_away": { "answer": "B-208@7/2026-12.confirmed", "expect": "not_visible" },
+    "half_hidden": { "answer": "B-208@7/2026-12.confirmed", "expect": "not_visible" },
+    "covered": { "answer": "B-208@7/2026-12.confirmed", "expect": "not_visible" },
+    "picture": { "answer": null, "expect": "no_table" }
+  }
+}

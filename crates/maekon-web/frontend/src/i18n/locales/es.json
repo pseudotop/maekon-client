@@ -279,6 +279,7 @@
     "readyToInstall": "Listo para instalar",
     "error": "Error",
     "statusUnavailable": "No se pudo obtener el estado de actualización",
+    "turnedOff": "La verificación de actualizaciones está desactivada. Actívala en Configuración y reinicia la aplicación. En el modo sin conexión no se buscan actualizaciones.",
     "statusCheckFailed": "No se pudo obtener la información de actualización. Comprueba la red o el estado del servidor y vuelve a intentarlo.",
     "actionFailed": "No se pudo completar la acción de actualización. Vuelve a intentarlo.",
     "technicalDetails": "Detalles técnicos",
@@ -350,7 +351,8 @@
     "missing": "No se capturó ninguna imagen para este fotograma.",
     "unavailable": "La captura no está disponible temporalmente.",
     "retry": "Reintentar",
-    "short": "No disponible"
+    "short": "No disponible",
+    "unread": "Guardada en un tamaño ilegible para proteger la información personal."
   },
   "timeline": {
     "annotations": "Notas",
@@ -413,7 +415,8 @@
       "title": "Qué había en pantalla",
       "axis": "Segmentos de actividad",
       "empty": "No hay segmentos de actividad en este rango. Los segmentos se escriben en un punto de control periódico, por lo que un rango muy reciente puede estar vacío.",
-      "filtered": "Mostrando fotogramas del segmento seleccionado. Haz clic de nuevo para ver todo el rango."
+      "filtered": "Mostrando fotogramas del segmento seleccionado. Haz clic de nuevo para ver todo el rango.",
+      "privacyGapLegend": "Rayado: en pausa o excluido por privacidad"
     }
   },
   "settings": {
@@ -629,6 +632,22 @@
     "language": "Idioma",
     "appearanceTitle": "Apariencia",
     "appearanceDarkModeDesc": "Usa un tema de color oscuro en todo el panel. El primer inicio sigue la preferencia del sistema operativo.",
+    "appearancePaletteLabel": "Elige un tema de superficie de estudio. Los cambios se aplican al instante en todas las ventanas.",
+    "themeSystemName": "Seguir al sistema",
+    "themeSystemDesc": "Papel cálido de día y Obsidiana mecanizada de noche.",
+    "themeWarmName": "Papel cálido (recomendado)",
+    "themeWarmDesc": "Tono crema sin reflejos pensado para largas sesiones con hojas de cálculo y documentos.",
+    "themeDaylightName": "Plata diurna",
+    "themeDaylightDesc": "Gris perla nítido con contraste carbón definido.",
+    "themeMistName": "Bruma suave",
+    "themeMistDesc": "Pizarra fría y serena armonizada con el escritorio de Windows 11.",
+    "themeObsidianName": "Obsidiana mecanizada",
+    "themeObsidianDesc": "Modo oscuro de grafito cálido profundo para sesiones nocturnas.",
+    "shortcutHintsLabel": "Mostrar sugerencias de atajos de teclado",
+    "shortcutHintsDesc": "Muestra teclas junto a las acciones. Desactivado por defecto para mantener una vista limpia.",
+    "technicalDetailsLabel": "Detalles técnicos",
+    "technicalDetailsToggleLabel": "Expandir detalles técnicos por defecto",
+    "technicalDetailsToggleDesc": "Despliega automáticamente códigos de diagnóstico, hashes de archivos y detalles de procesos.",
     "korean": "한국어",
     "english": "English",
     "storageStats": "Estadísticas de almacenamiento",
@@ -754,7 +773,7 @@
     "piiBasic": "Básico - Correo electrónico, números de teléfono",
     "piiStandard": "Estándar - + Tarjetas de crédito, SSN",
     "piiStrict": "Estricto - + Claves API, IPs, rutas",
-    "piiDesc": "Enmascarar información personal en los datos recopilados",
+    "piiDesc": "Oculta la información personal antes de guardar. Las pantallas cuyo texto no se ha revisado se guardan en un tamaño ilegible.",
     "excludedApps": "Aplicaciones excluidas (separadas por comas)",
     "excludedAppsRetroactiveNote": "Añadir una aplicación aquí también elimina el historial ya registrado de esa aplicación —capturas de pantalla, eventos y los resúmenes e incrustaciones de IA derivados—, no solo las capturas futuras.",
     "excludedAppsPlaceholder": "1Password, Discord, Slack",
@@ -857,7 +876,12 @@
       "acpDiscoveryFailed": "No se pudieron descubrir las opciones de ACP CLI. Verifica que `agy` esté instalado y accesible.",
       "acpNoModels": "El CLI no anunció modelos disponibles.",
       "acpMode": "Modo de ejecución",
-      "acpThoughtLevel": "Nivel de razonamiento"
+      "acpThoughtLevel": "Nivel de razonamiento",
+      "acpModeKeepsAsking": "Solo se ofrecen los modos que siguen preguntando antes de que la CLI edite archivos o ejecute comandos.",
+      "ollamaFindingModels": "Buscando los modelos instalados en Ollama…",
+      "ollamaNoModels": "Ollama aún no tiene modelos. Ejecuta `ollama pull {{model}}` y vuelve a buscar.",
+      "ollamaUnreachable": "No se pudo conectar con Ollama en localhost:11434. Inicia Ollama y vuelve a buscar, o escribe el nombre de un modelo.",
+      "ollamaFindAgain": "Buscar de nuevo"
     },
     "viewSetupGuide": "Ver guía de configuración",
     "viewSetupGuideDesc": "Reabrir la guía de configuración inicial.",
@@ -1266,7 +1290,7 @@
     "deleteAllDesc": "Eliminar permanentemente todos los datos recopilados. Esta acción no se puede deshacer.",
     "deleteAllButton": "Eliminar todos los datos",
     "dataInfoTitle": "Información sobre la recopilación de datos",
-    "dataInfo1": "Todos los datos se almacenan únicamente en su computadora local y nunca se envían externamente",
+    "dataInfo1": "Los registros se guardan en esta computadora y solo salen de ella por las conexiones que estén activadas",
     "dataInfo2": "La información sensible en las capturas de pantalla (correos electrónicos, números de tarjetas de crédito) se enmascara automáticamente",
     "dataInfo3": "Configurar un período de retención eliminará automáticamente los datos antiguos",
     "dataInfo4": "Puede consultar y eliminar los datos recopilados desde esta página en cualquier momento",
@@ -1486,7 +1510,11 @@
     "enter": "Confirmar selección",
     "closeHint": "Presione Esc para cerrar",
     "toggleSidebar": "Alternar barra lateral",
-    "commandPalette": "Paleta de comandos"
+    "commandPalette": "Paleta de comandos",
+    "closeToTray": "Cerrar a la bandeja",
+    "quickSettings": "Abrir ajustes rápidos",
+    "taskDrawer": "Alternar tareas en segundo plano",
+    "jumpHubs": "Cambiar espacio de trabajo (1-4)"
   },
   "heatmap": {
     "title": "Mapa de calor de actividad",
@@ -1614,6 +1642,7 @@
   "backup": {
     "title": "Copia de seguridad / Restaurar",
     "description": "Realice copias de seguridad y restaure su configuración y datos como un archivo JSON.",
+    "scope": "No se incluyen imágenes de la pantalla. Los metadatos de fotogramas guardan solo la hora de captura, el nombre de la app, el título de la ventana y el texto reconocido, y los datos personales de títulos y texto se enmascaran.",
     "includeData": "Datos a incluir",
     "settings": "Configuración",
     "tags": "Etiquetas",
@@ -2052,7 +2081,10 @@
         "providerError": "El proveedor no completó una respuesta. Revisa la clave de API y el modelo, y vuelve a intentarlo.",
         "timeout": "El proveedor no respondió en 30 segundos. Vuelve a intentarlo.",
         "failed": "Maekon no pudo realizar la verificación. Vuelve a intentarlo."
-      }
+      },
+      "restartAction": "Reiniciar Maekon",
+      "restartSaveFirst": "Guarda primero los cambios. Al reiniciar se perderían los que no hayas guardado.",
+      "restartFailed": "No se pudo reiniciar Maekon. Ciérralo desde la barra de menús o la bandeja del sistema y vuelve a abrirlo."
     }
   },
   "focus": {
@@ -2455,7 +2487,9 @@
     }
   },
   "summaryProvenance": {
-    "digest": { "heuristic": "Resumen heurístico" },
+    "digest": {
+      "heuristic": "Resumen heurístico"
+    },
     "aiSegmentSummary": "Resumen de segmento con IA",
     "aiSegmentUnavailable": "Resumen de segmento con IA no disponible",
     "aiDailyNarrative": "Narrativa diaria con IA",
@@ -2804,10 +2838,10 @@
       "saving": "Guardando el proveedor…",
       "saveFailed": "No se pudo guardar el proveedor",
       "restartTitle": "Reinicia Maekon para terminar la conexión",
-      "restartDesc": "El proveedor está guardado y se aplica tras reiniciar. Cierra Maekon y vuelve a abrirlo; la configuración continúa en este paso para que compruebes la clave.",
+      "restartDesc": "El proveedor está guardado y se aplica tras reiniciar. Maekon se cierra y se vuelve a abrir solo; la configuración continúa en este paso para que compruebes la clave.",
       "savedProvider": "Proveedor guardado: {{name}}",
-      "quitButton": "Cerrar Maekon",
-      "quitFailed": "No se pudo cerrar Maekon. Ciérralo desde la barra de menús o la bandeja del sistema y vuelve a abrirlo.",
+      "restartButton": "Reiniciar Maekon",
+      "restartFailed": "No se pudo reiniciar Maekon. Ciérralo desde la barra de menús o la bandeja del sistema y vuelve a abrirlo.",
       "restartLater": "Reiniciar más tarde",
       "changeProvider": "Elegir otro proveedor",
       "blockedTitle": "Todavía no se puede usar la IA",
@@ -3542,7 +3576,11 @@
     "errors": {
       "cancelled": "La autenticación se canceló.",
       "biometricUnavailable": "La autenticación biométrica no está disponible. Introduce tu PIN.",
-      "failed": "La autenticación falló. Inténtalo de nuevo."
+      "failed": "La autenticación falló. Inténtalo de nuevo.",
+      "required": "Confirma tu identidad primero y vuelve a intentarlo.",
+      "wrongPin": "El PIN no es correcto.",
+      "pinLockedSeconds": "Demasiados PIN incorrectos. Vuelve a intentarlo en {{seconds}} s.",
+      "pinLockedMinutes": "Demasiados PIN incorrectos. Vuelve a intentarlo en {{minutes}} min."
     },
     "settings": {
       "sectionTitle": "Reautenticación del historial de capturas",
@@ -3563,11 +3601,18 @@
       "pinTooShort": "El PIN debe tener al menos 4 caracteres.",
       "pinSaved": "PIN guardado.",
       "pinRemoved": "PIN eliminado.",
+      "confirmTitle": "Confirma tu identidad",
+      "confirmDescription": "Confirma tu identidad antes de cambiar cómo se protege tu historial de capturas.",
+      "confirmReason": "Cambiar la protección de tu historial de capturas",
       "save": "Guardar",
       "cancel": "Cancelar",
       "biometricAvailable": "{{kind}} está disponible en este dispositivo.",
       "biometricUnavailable": "La autenticación biométrica no está disponible en este dispositivo; usa un PIN."
-    }
+    },
+    "vaultBadge": "Bóveda personal bloqueada",
+    "vaultReassurance": "Evita que otras personas vean sus pantallas anteriores cuando se ausenta. Todo permanece en esta PC.",
+    "unlockedStatus": "Historial desbloqueado · Se bloquea solo en {{minutes}} min si te ausentas",
+    "lockNow": "Bloquear ahora"
   },
   "durableTasks": {
     "loading": "Cargando tareas…",
@@ -3733,7 +3778,10 @@
     "description": "Revisa y edita localmente un borrador sintético y abre la ventana de redacción para la decisión humana final.",
     "providerZero": "Cargar, editar y guardar no llama a ningún proveedor de correo. Solo la acción explícita abre la redacción del sistema; Maekon nunca envía.",
     "externalBadge": "contacto sintético externo",
-    "source": { "title": "Cargar desde una asignación confirmada", "receipt": "ID del recibo de asignación" },
+    "source": {
+      "title": "Cargar desde una asignación confirmada",
+      "receipt": "ID del recibo de asignación"
+    },
     "fields": {
       "organization": "Organización externa",
       "contact": "Contacto externo",
@@ -3780,8 +3828,14 @@
       "title": "Límite de archivos nativo",
       "body": "El servidor resuelve la organización, el mapeo y la asignación. Los diálogos nativos eligen la plantilla y el archivo de salida; WebView no entrega rutas ni bearer tokens."
     },
-    "source": { "title": "Asignación confirmada", "receipt": "ID del recibo de asignación" },
-    "actions": { "generate": "Elegir plantilla y crear borrador", "running": "Preparando…" },
+    "source": {
+      "title": "Asignación confirmada",
+      "receipt": "ID del recibo de asignación"
+    },
+    "actions": {
+      "generate": "Elegir plantilla y crear borrador",
+      "running": "Preparando…"
+    },
     "states": {
       "running": {
         "title": "Preparando el borrador sintético",
@@ -3979,5 +4033,174 @@
   "agent": {
     "approvalTitle": "Aprobación de acción del agente",
     "approvalTitleWithProvider": "Aprobación de {{provider}}"
+  },
+  "luminaShell": {
+    "hubNavLabel": "Espacios de trabajo",
+    "hubCommandPrefix": "Espacio",
+    "backToWorkspace": "Volver al espacio de trabajo",
+    "showShortcutHintsToggle": "Mostrar atajos en los botones",
+    "quickSettingsTitle": "Ajustes rápidos",
+    "quickSettingsSubtitle": "Ajuste sus preferencias sin salir de la pantalla actual.",
+    "quickSettingsShortcut": "Ajustes rápidos ({{key}},)",
+    "quickSettingsSearch": "Filtrar categorías...",
+    "quickSettingsSavedState": "Todos los cambios guardados",
+    "openFullSettings": "Abrir configuración completa",
+    "statusBarTasks": "Tareas",
+    "taskDrawerTitle": "Tareas en segundo plano",
+    "taskDrawerClearCompleted": "Limpiar finalizadas",
+    "taskDrawerEmptyTitle": "No hay tareas en segundo plano",
+    "taskDrawerEmptyHint": "Las exportaciones, diagnósticos y sincronizaciones aparecerán aquí sin bloquear su pantalla.",
+    "taskStatusRunning": "En curso",
+    "taskStatusCompleted": "Completado",
+    "taskStatusFailed": "Requiere atención",
+    "hubs": {
+      "now": {
+        "label": "Hoy",
+        "subtitle": "Resumen de hoy, concentración, tareas y guía",
+        "tabs": {
+          "overview": "Resumen",
+          "focus": "Concentración",
+          "tasks": "Tareas",
+          "coaching": "Guía",
+          "reports": "Informes"
+        }
+      },
+      "memory": {
+        "label": "Memoria",
+        "subtitle": "Línea de tiempo, búsqueda rápida, repetición y consultas IA",
+        "tabs": {
+          "timeline": "Línea de tiempo",
+          "search": "Búsqueda",
+          "replay": "Repetición",
+          "chat": "Preguntar a IA"
+        }
+      },
+      "automate": {
+        "label": "Automatizar",
+        "subtitle": "Asistentes repetitivos, guías de acción y borradores",
+        "tabs": {
+          "automation": "Reglas",
+          "playbooks": "Guías",
+          "recalibration": "Ajuste de actividad",
+          "drafts": "Borradores"
+        }
+      },
+      "shield": {
+        "label": "Protección",
+        "subtitle": "Datos locales, registro de salidas, auditoría y estado",
+        "tabs": {
+          "privacy": "Protección de datos",
+          "egress": "Registro de salidas",
+          "audit": "Auditoría y políticas",
+          "system": "Actualizaciones y soporte"
+        }
+      }
+    },
+    "statusBarJobs": "Trabajos",
+    "statusBarJobsHint": "Trabajos en segundo plano (Ctrl+J)",
+    "jobOpenExport": "Abrir copia",
+    "jobOpenDraft": "Abrir borrador",
+    "jobOpenUpdates": "Abrir actualizaciones",
+    "jobBackupRunning": "Creando archivo de copia local",
+    "jobBackupCompleted": "Copia local descargada",
+    "jobBackupFailed": "Error en la copia local",
+    "jobRestoreRunning": "Restaurando archivo de copia",
+    "jobRestoreCompleted": "Archivo de copia restaurado",
+    "jobRestoreFailed": "Error al restaurar la copia",
+    "jobExportRunning": "Exportando archivo completo de portabilidad",
+    "jobExportCompleted": "Archivo completo de datos exportado",
+    "jobExportFailed": "Error al exportar todos los datos",
+    "jobWbsRunning": "Generando borrador de libro WBS",
+    "jobWbsCompleted": "Borrador de libro WBS listo",
+    "jobWbsFailed": "Error al generar el borrador WBS",
+    "jobUpdateRunning": "Comprobando y aplicando actualización",
+    "jobUpdateCompleted": "Comprobación de actualización completada",
+    "jobUpdateFailed": "Error en la acción de actualización"
+  },
+  "luminaOverlay": {
+    "handoffBannerLabel": "Continuado desde sugerencia de escritorio",
+    "handoffBadge": "Continuado desde el escritorio",
+    "handoffCopyDraft": "Copiar borrador",
+    "handoffCopied": "Copiado",
+    "handoffDraftLabel": "Borrador de sugerencia editable",
+    "showInlinePreview": "Vista previa y ajustar nota",
+    "hideInlinePreview": "Ocultar vista previa",
+    "inlineEditorLabel": "Editar nota de sugerencia",
+    "inlineDiffModified": "Modificado localmente",
+    "inlineDiffOriginal": "Sugerencia original",
+    "refineInStudio": "Abrir en Studio",
+    "whisperPeekMode": "Minimizar a vista compacta",
+    "whisperExpand": "Expandir sugerencias",
+    "whisperExpandShort": "Ver",
+    "whisperPeekReady": "{{count}} sugerencia lista para revisar",
+    "undoReceiptAccepted": "Aceptada · {{seconds}}s para deshacer",
+    "undoReceiptSnoozed": "Pospuesta · {{seconds}}s para deshacer",
+    "undoAction": "Deshacer",
+    "toastUndone": "Acción deshecha",
+    "confirmPlainSummary": "¿Permitir que Maekon ejecute \"{{process}}\" en este dispositivo?",
+    "confirmSafetyHint": "Nada se ejecuta sin su aprobación. Presione Esc en cualquier momento para cancelar.",
+    "confirmTechnicalArgs": "Detalles del comando ({{count}})",
+    "haloPrivacyTitle": "Privacidad y pausa",
+    "haloPrivacyAssurance": "Las ventanas sensibles y contraseñas permanecen locales y protegidas.",
+    "haloPause30m": "Pausar 30 min",
+    "haloResumeNow": "Reanudar ahora",
+    "haloResumeSoon": "Reanudando en {{seconds}}s",
+    "haloExtend30m": "+30 min",
+    "haloOpenPrivacy": "Reglas de exclusión",
+    "handoffContinueInChat": "Continuar en el chat de IA"
+  },
+  "luminaHubs": {
+    "autoStash": {
+      "bannerTitle": "Continuar borrador guardado",
+      "bannerDescription": "Sus cambios en curso se guardaron temporalmente en esta PC para evitar pérdidas.",
+      "countBadge": "{{count}} en espera",
+      "kindEmail": "Borrador de correo",
+      "kindWbs": "Borrador de Excel",
+      "resumeAction": "Continuar",
+      "dismissAria": "Descartar borrador temporal",
+      "restoredNotice": "Se restauraron sus cambios no guardados. Revise y haga clic en Guardar antes de abrir en su correo.",
+      "savedPill": "Guardado temporalmente"
+    },
+    "shield": {
+      "zeroUploadHeadline": "Cero bytes enviados fuera de esta PC en el período seleccionado.",
+      "activeHeadline": "Apps sensibles omitidas {{captureBlocked}} veces · Bloqueadas {{blocked}} · Transferencias aprobadas {{uploaded}} ({{bytes}})",
+      "plainReassurance": "El contenido real de la pantalla y los textos personales nunca se registran en este historial.",
+      "guardActiveBadge": "Protección local activa",
+      "technicalSummary": "Metadatos de verificación del registro",
+      "chainPlainHint": "Comprueba que su historial de protección local nunca haya sido alterado.",
+      "chainTechnicalSummary": "Especificación de verificación criptográfica",
+      "metaRange": "Rango seleccionado: {{value}}",
+      "metaRecords": "Registros totales: {{count}}",
+      "metaDestinations": "Destinos únicos: {{count}}",
+      "metaVerifiedCount": "Entradas verificadas: {{count}}",
+      "metaLegacyCount": "Entradas heredadas sin cadena: {{count}}"
+    },
+    "drafts": {
+      "emailTechnicalSummary": "Detalles de verificación del borrador",
+      "wbsPlainSummary": "Libro guardado en la carpeta elegida ({{rows}} filas verificadas).",
+      "wbsTechnicalSummary": "Hashes de verificación y detalles del recibo",
+      "quoteTechnicalSummary": "Hashes de archivo y coordenadas de celda",
+      "metaDraftId": "ID de borrador: {{value}}",
+      "metaRevision": "Revisión: {{value}}",
+      "metaDraftHash": "SHA-256 de borrador: {{value}}",
+      "metaAssignmentHash": "SHA-256 de asignación: {{value}}"
+    }
+  },
+  "luminaOnboarding": {
+    "stageAtmosphere": "Paso 1 de 3 · Elija el estilo visual",
+    "stageTrustAndAi": "Paso 2 de 3 · Privacidad e IA opcional",
+    "stageHaloGuide": "Paso 3 de 3 · Dónde encontrar Maekon",
+    "themePickerLabel": "Elija un tema cómodo para trabajar (puede cambiarlo cuando quiera)",
+    "haloGuideTitle": "Al cerrar la ventana, Maekon sigue disponible en silencio",
+    "haloGuideBody": "Al pulsar Cerrar (✕), Maekon se reduce a la pequeña barra inferior central y a la bandeja del sistema sin estorbar sus hojas de cálculo.",
+    "haloPillPreview": "Activo · Pausar 30m",
+    "haloStudioWindow": "Ventana Maekon",
+    "haloTrayBadge": "Bandeja",
+    "haloPreviewWindow": "Ver ventana",
+    "haloPreviewShrink": "Ver reducción a barra inferior",
+    "firstCloseToast": "Maekon sigue ayudándole desde la barra inferior central y la bandeja del sistema.",
+    "snapBottomNavAria": "Navegación inferior compacta",
+    "firstCloseReopen": "Abrir ventana",
+    "firstCloseDismiss": "Entendido"
   }
 }

@@ -25,7 +25,7 @@ Maekon 是一款 Apache-2.0 local-first 桌面代理，可在不依赖 ONESHIM �
 
 ## Source Build 快速开始
 
-公开仓库已经可用，此 source snapshot 面向 `v0.0.1-rc.13` release candidate。只有对应的 GitHub Release 和资产实际存在时，才应视为已经发布。GitHub 的 `latest` endpoint 不包含 prerelease，因此验证 release binary 时请使用安装文档中的版本固定命令。开发和 debug build 请从本地 source checkout 运行。
+公开仓库已经可用，此 source snapshot 面向 `v0.0.1-rc.14` release candidate。只有对应的 GitHub Release 和资产实际存在时，才应视为已经发布。GitHub 的 `latest` endpoint 不包含 prerelease，因此验证 release binary 时请使用安装文档中的版本固定命令。开发和 debug build 请从本地 source checkout 运行。
 
 ```bash
 git clone https://github.com/pseudotop/maekon-client.git
@@ -137,7 +137,7 @@ Release 安装命令记录在下面的安装文档中。如需 prerelease 版本
 ## 系统要求
 
 - Rust 1.95.0 或更高版本
-- macOS 10.15+ / Windows 10+ / Linux x64（推荐 X11；在 Wayland 上无法使用跟踪面板、叠加层和“找到下一步”）
+- macOS 10.15+ / Windows 10+ / Linux x64（推荐 X11；在 Wayland 上无法使用屏幕捕获、跟踪面板、叠加层和“找到下一步”）
 
 ### 平台限制
 
@@ -146,6 +146,7 @@ Release 安装命令记录在下面的安装文档中。如需 prerelease 版本
 | 功能 | macOS | Windows | Linux (X11) | Linux (Wayland) |
 | --- | --- | --- | --- | --- |
 | 系统托盘 | 支持 | 支持 | 无 | 无 |
+| 屏幕捕获 | 支持 | 支持 | 支持（未验证） | 无 |
 | 跟踪面板与“找到下一步” | 支持 | 支持 | 支持（未验证） | 无 |
 | 叠加层 | 支持 | 支持 | 支持（未验证） | 无 |
 | 本地 OCR | 支持（Vision） | 支持（Windows OCR） | 无 | 无 |
@@ -209,6 +210,8 @@ MAEKON_TARGET_HARD_LIMIT_MB=6144 \
 ./scripts/cargo-cache.sh run -p maekon-app -- --offline
 ```
 
+在此模式下，应用不会检查更新，请自行安装新版本。
+
 联网模式仅为预览版本，需要显式配置服务器/认证信息才能启用。
 除非您的环境已验证联网模式，否则请使用独立模式作为 Global Alpha 默认路径。
 
@@ -257,22 +260,22 @@ cd crates/maekon-web/frontend && pnpm test:e2e
 
 ### 快速安装（终端）
 
-请在对应 GitHub Release 发布资产后，再运行以下固定到 `v0.0.1-rc.13` 的命令。
+请在对应 GitHub Release 发布资产后，再运行以下固定到 `v0.0.1-rc.14` 的命令。
 
 macOS / Linux:
 ```bash
 curl -fsSL -o /tmp/maekon-install.sh \
-  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.sh
-MAEKON_VERSION=v0.0.1-rc.13 bash /tmp/maekon-install.sh --require-signature
+  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.14/scripts/install.sh
+MAEKON_VERSION=v0.0.1-rc.14 bash /tmp/maekon-install.sh --require-signature
 ```
 
 Windows (PowerShell):
 ```powershell
 $tmp = Join-Path $env:TEMP "maekon-install.ps1"
 Invoke-WebRequest -UseBasicParsing `
-  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.ps1" `
+  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.14/scripts/install.ps1" `
   -OutFile $tmp
-powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.13 -RequireSignature
+powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.14 -RequireSignature
 ```
 
 ### 发布产物

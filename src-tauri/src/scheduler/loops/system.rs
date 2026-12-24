@@ -14,16 +14,12 @@ use tracing::{debug, info, warn};
 use super::super::Scheduler;
 use super::helpers::record_to_segment_summary;
 
-/// Pure helper for the consent-gate decision of the metrics/process collection loops.
+/// Pure helper for the consent-gate decision of the process/aggregation loops.
 ///
-/// Delegates to the `capture_permitted_now` 4-term composite gate:
+/// Delegates to `activity_events_permitted_now` (ADR-037, #14100):
 /// - if `config_manager` is None → fail-closed (false)
 /// - if `consent_manager` is None or not in the Valid state → all-false permissions
 /// - if `capture_paused` is true → false
-///
-/// This function is pure (no side effects), so unit tests can verify the gate
-/// decision logic without constructing the full Scheduler (see the should_rearm_vad
-/// pattern).
 pub(super) fn collection_permitted(
     config_manager: Option<&ConfigManager>,
     consent_manager: Option<&Arc<dyn ConsentManagerPort>>,
@@ -33,7 +29,7 @@ pub(super) fn collection_permitted(
         return false;
     };
     let consent = ConsentGate::from_ref(consent_manager).permissions_snapshot();
-    crate::scheduler::capture_permitted_now(&cm.snapshot(), &consent, paused)
+    crate::scheduler::activity_events_permitted_now(&cm.snapshot(), &consent, paused)
 }
 
 /// Consent decision for user-derived embedding re-computation.
@@ -1772,6 +1768,36 @@ mod collection_permitted_tests {
             embedding_reembedding_permitted(Some(&cm), Some(&consent), false),
             "remote embedding re-computation may run when both collection and activity_pattern_learning gates are open"
         );
+    }
+
+    #[test]
+    fn managed_capture_disabled_permits_consented_activity_collection_and_denies_unconsented() {
+        let cfg_path = tmp_path("managed_capture_off_cfg.json");
+        let managed_path = tmp_path("managed_capture_off_policy.json");
+        std::fs::write(
+            &managed_path,
+            r#"{ "vision": { "capture_enabled": false } }"#,
+        )
+        .expect("write managed.json");
+        let cm = ConfigManager::with_paths(cfg_path, Some(managed_path))
+            .expect("ConfigManager with managed.json");
+        assert!(!cm.snapshot().vision.capture_enabled);
+
+        let no_consent = make_no_consent_manager();
+        assert!(!collection_permitted(Some(&cm), Some(&no_consent), false));
+
+        let consent_path = tmp_path("consent_event_only.json");
+        let mgr: Arc<dyn ConsentManagerPort> = Arc::new(ConsentManager::new(consent_path));
+        mgr.grant_consent(
+            ConsentPermissions {
+                screen_capture: false,
+                process_monitoring: true,
+                ..Default::default()
+            },
+            30,
+        )
+        .expect("grant event-only consent");
+        assert!(collection_permitted(Some(&cm), Some(&mgr), false));
     }
 }
 

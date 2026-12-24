@@ -20,7 +20,7 @@ use maekon_vision::element_finder::OcrElementFinder;
 use std::sync::Arc;
 use tracing::{debug, warn};
 
-use crate::platform_accessibility::create_platform_accessibility_finder;
+use crate::platform_accessibility::create_authorized_platform_accessibility_finder;
 use crate::provider_adapters::{
     resolve_ai_provider_adapters, ExternalOcrPrivacyGuard, ProviderSource,
 };
@@ -139,6 +139,7 @@ impl ElementFinder for CompositeElementFinder {
     }
 }
 
+#[mutants::skip]
 #[allow(clippy::too_many_arguments)]
 pub fn build_automation_runtime(
     ai_config: &AiProviderConfig,
@@ -186,21 +187,21 @@ pub fn build_automation_runtime(
         Arc<dyn maekon_core::ports::rectangle_detector::RectangleDetector>,
     > = None;
 
+    let accessibility_finder = create_authorized_platform_accessibility_finder(
+        pii_filter_level,
+        frame_storage.as_ref().and_then(|s| s.capture_authority()),
+    );
     let ocr_finder: Arc<dyn ElementFinder> = if let Some(frame_storage) = frame_storage {
         let finder = LatestFrameOcrElementFinder::new(frame_storage, adapters.ocr.clone())
             .with_pii_level(pii_filter_level);
-        let finder = if let Some(det) = rect_detector {
-            finder.with_rectangle_detector(det)
-        } else {
-            finder
-        };
-        Arc::new(finder)
+        match rect_detector {
+            Some(det) => Arc::new(finder.with_rectangle_detector(det)),
+            None => Arc::new(finder),
+        }
     } else {
         warn!("frame save settings: NoOpElementFinder");
         Arc::new(NoOpElementFinder)
     };
-
-    let accessibility_finder = create_platform_accessibility_finder(pii_filter_level);
     let element_finder: Arc<dyn ElementFinder> = Arc::new(CompositeElementFinder::new(vec![
         accessibility_finder,
         ocr_finder,

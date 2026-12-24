@@ -256,6 +256,7 @@ pub(crate) async fn open_recovery_session(
         &app_state,
         &config_state,
         Some(std::sync::Arc::clone(manager)),
+        true,
     )
     .await
     .ai_readiness

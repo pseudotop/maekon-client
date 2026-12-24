@@ -38,12 +38,14 @@ jobs:
 
       - name: Validate RC input
         id: versions
+        env:
+          INPUT_RC_TAG: ${{ inputs.rc_tag }}
         shell: bash
         run: |
           set -euo pipefail
           source ./scripts/release-common.sh
 
-          RC_TAG="${{ inputs.rc_tag }}"
+          RC_TAG="${INPUT_RC_TAG}"
           if [[ "${RC_TAG}" != v* ]]; then
             echo "::error::rc_tag must start with v (for example v0.3.7-rc.1)"
             exit 1
@@ -85,43 +87,49 @@ jobs:
 
       - name: Create stable promotion commit
         id: promotion
+        env:
+          RC_TAG: ${{ steps.versions.outputs.rc_tag }}
+          RC_VERSION: ${{ steps.versions.outputs.rc_version }}
+          STABLE_TAG: ${{ steps.versions.outputs.stable_tag }}
         shell: bash
         run: |
           set -euo pipefail
-          git checkout -B main "${{ steps.versions.outputs.rc_tag }}"
-          PROMOTE_STABLE_NO_PUSH=1 PROMOTE_STABLE_SKIP_TAG=1 ./scripts/promote-stable.sh "${{ steps.versions.outputs.rc_version }}"
-          PROMOTION_BRANCH="release/promote-${{ steps.versions.outputs.stable_tag }}"
+          git checkout -B main "${RC_TAG}"
+          PROMOTE_STABLE_NO_PUSH=1 PROMOTE_STABLE_SKIP_TAG=1 ./scripts/promote-stable.sh "${RC_VERSION}"
+          PROMOTION_BRANCH="release/promote-${STABLE_TAG}"
           git branch -M "${PROMOTION_BRANCH}"
           echo "promotion_branch=${PROMOTION_BRANCH}" >> "$GITHUB_OUTPUT"
 
       - name: Push stable promotion branch
+        env:
+          PROMOTION_BRANCH: ${{ steps.promotion.outputs.promotion_branch }}
         shell: bash
         run: |
           set -euo pipefail
-          git push --force-with-lease origin "${{ steps.promotion.outputs.promotion_branch }}"
+          git push --force-with-lease origin "${PROMOTION_BRANCH}"
 
       - name: Open stable promotion PR
         env:
           GH_TOKEN: ${{ steps.app_token.outputs.token }}
+          PROMOTION_BRANCH: ${{ steps.promotion.outputs.promotion_branch }}
+          STABLE_TAG: ${{ steps.versions.outputs.stable_tag }}
+          STABLE_VERSION: ${{ steps.versions.outputs.stable_version }}
         shell: bash
         run: |
           set -euo pipefail
-          PR_BODY="$(cat <<'EOF'
-          Promotes the validated RC metadata to stable.
+          PR_BODY="Promotes the validated RC metadata to stable.
 
-          After this PR is merged into `main`, publish the stable release tag from
+          After this PR is merged into \`main\`, publish the stable release tag from
           a maintainer workstation with a verified signing key:
 
-          ```bash
-          MAEKON_RELEASE_DECISION_MANIFEST=<manifest.json> ./scripts/publish-stable-tag.sh ${{ steps.versions.outputs.stable_version }}
-          ```
+          \`\`\`bash
+          MAEKON_RELEASE_DECISION_MANIFEST=<manifest.json> ./scripts/publish-stable-tag.sh ${STABLE_VERSION}
+          \`\`\`
 
-          The stable tag push triggers `release.yml`.
-          EOF
-          )"
+          The stable tag push triggers \`release.yml\`."
 
           EXISTING_PR="$(gh pr list \
-            --head "${{ steps.promotion.outputs.promotion_branch }}" \
+            --head "${PROMOTION_BRANCH}" \
             --base main \
             --state open \
             --json number \
@@ -129,21 +137,26 @@ jobs:
 
           if [ -n "${EXISTING_PR}" ]; then
             gh pr edit "${EXISTING_PR}" \
-              --title "chore(release): ${{ steps.versions.outputs.stable_tag }}" \
+              --title "chore(release): ${STABLE_TAG}" \
               --body "${PR_BODY}"
             echo "Updated existing PR #${EXISTING_PR}"
           else
             gh pr create \
               --base main \
-              --head "${{ steps.promotion.outputs.promotion_branch }}" \
-              --title "chore(release): ${{ steps.versions.outputs.stable_tag }}" \
+              --head "${PROMOTION_BRANCH}" \
+              --title "chore(release): ${STABLE_TAG}" \
               --body "${PR_BODY}"
           fi
 
       - name: Print summary
+        env:
+          RC_TAG: ${{ steps.versions.outputs.rc_tag }}
+          STABLE_TAG: ${{ steps.versions.outputs.stable_tag }}
+          PROMOTION_BRANCH: ${{ steps.promotion.outputs.promotion_branch }}
+          STABLE_VERSION: ${{ steps.versions.outputs.stable_version }}
         run: |
           echo "Stable promotion PR prepared:"
-          echo "  RC tag:     ${{ steps.versions.outputs.rc_tag }}"
-          echo "  Stable tag: ${{ steps.versions.outputs.stable_tag }}"
-          echo "  Branch:     ${{ steps.promotion.outputs.promotion_branch }}"
-          echo "After merge, run MAEKON_RELEASE_DECISION_MANIFEST=<manifest.json> ./scripts/publish-stable-tag.sh ${{ steps.versions.outputs.stable_version }} from protected main."
+          echo "  RC tag:     ${RC_TAG}"
+          echo "  Stable tag: ${STABLE_TAG}"
+          echo "  Branch:     ${PROMOTION_BRANCH}"
+          echo "After merge, run MAEKON_RELEASE_DECISION_MANIFEST=<manifest.json> ./scripts/publish-stable-tag.sh ${STABLE_VERSION} from protected main."

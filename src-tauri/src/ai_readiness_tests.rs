@@ -1,6 +1,8 @@
 use super::*;
 use crate::feature_capabilities::FeatureMaturity;
-use maekon_core::ai_readiness::{AiReadinessReasonCode, AiReadinessStatus};
+use maekon_core::ai_readiness::{
+    AiCapabilityReadiness, AiReadinessAction, AiReadinessReasonCode, AiReadinessStatus,
+};
 
 #[path = "ai_readiness_tests/local_chat_preflight.rs"]
 mod local_chat_preflight;
@@ -14,6 +16,40 @@ mod chat_consent;
 
 #[path = "ai_readiness_tests/chat_http_verification.rs"]
 mod chat_http_verification;
+
+// #14548: a missing build feature takes precedence over every runtime
+// blocker. Check the feature independently of the snapshot under test.
+#[track_caller]
+pub(super) fn assert_analysis_readiness(
+    item: &AiCapabilityReadiness,
+    reason: AiReadinessReasonCode,
+    action: AiReadinessAction,
+) {
+    let compiled = match item.capability_id {
+        AiCapabilityId::OcrSuggestionAnalysis => {
+            cfg!(all(feature = "analysis", feature = "local-suggestions"))
+        }
+        AiCapabilityId::OcrCapture => panic!("capture has its own platform gate"),
+        _ => cfg!(feature = "analysis"),
+    };
+    assert_eq!(item.dimensions.compiled_capability, compiled);
+    let (reason, action) = if compiled {
+        (reason, action)
+    } else {
+        (
+            AiReadinessReasonCode::CompiledCapabilityMissing,
+            AiReadinessAction::None,
+        )
+    };
+    let status = if reason == AiReadinessReasonCode::Ready {
+        AiReadinessStatus::Ready
+    } else {
+        AiReadinessStatus::Blocked
+    };
+    assert_eq!(item.reason_code, reason, "{:?}", item.capability_id);
+    assert_eq!(item.status, status);
+    assert_eq!(item.action, action);
+}
 
 fn provider_snapshot(
     feature_id: &str,
@@ -78,8 +114,11 @@ fn local_mode_reports_missing_runtime_instead_of_claiming_ready() {
     let chat = readiness
         .find(AiCapabilityId::ChatLocalLlm)
         .expect("local chat readiness");
-    assert_eq!(chat.status, AiReadinessStatus::Blocked);
-    assert_eq!(chat.reason_code, AiReadinessReasonCode::ProviderNotDetected);
+    assert_analysis_readiness(
+        chat,
+        AiReadinessReasonCode::ProviderNotDetected,
+        AiReadinessAction::InstallProvider,
+    );
 }
 
 #[test]
@@ -106,7 +145,11 @@ fn changing_provider_selection_requires_restart() {
     let chat = readiness
         .find(AiCapabilityId::ChatSubprocess)
         .expect("subprocess chat readiness");
-    assert_eq!(chat.reason_code, AiReadinessReasonCode::RestartRequired);
+    assert_analysis_readiness(
+        chat,
+        AiReadinessReasonCode::RestartRequired,
+        AiReadinessAction::RestartApp,
+    );
     assert!(chat.dimensions.apply_pending);
 }
 
@@ -403,12 +446,12 @@ fn local_ocr_and_cli_analysis_report_independent_ready_capabilities() {
             .status,
         AiReadinessStatus::Ready
     );
-    assert_eq!(
+    assert_analysis_readiness(
         readiness
             .find(AiCapabilityId::OcrSuggestionAnalysis)
-            .expect("suggestion readiness")
-            .status,
-        AiReadinessStatus::Ready
+            .expect("suggestion readiness"),
+        AiReadinessReasonCode::Ready,
+        AiReadinessAction::None,
     );
 }
 
@@ -624,9 +667,10 @@ fn local_analysis_rejects_remote_endpoints_before_provider_checks() {
         .find(AiCapabilityId::OcrSuggestionAnalysis)
         .expect("suggestion readiness");
     assert!(!suggestion.dimensions.access_mode_compatible);
-    assert_eq!(
-        suggestion.reason_code,
-        AiReadinessReasonCode::AccessModeMismatch
+    assert_analysis_readiness(
+        suggestion,
+        AiReadinessReasonCode::AccessModeMismatch,
+        AiReadinessAction::OpenAiSettings,
     );
 
     config
@@ -636,12 +680,12 @@ fn local_analysis_rejects_remote_endpoints_before_provider_checks() {
         .expect("local endpoint")
         .provider_type = AiProviderType::Ollama;
     let remote_ollama = build_ai_readiness_snapshot(&provider, &config, &config, &consent);
-    assert_eq!(
+    assert_analysis_readiness(
         remote_ollama
             .find(AiCapabilityId::OcrSuggestionAnalysis)
-            .expect("remote Ollama readiness")
-            .reason_code,
-        AiReadinessReasonCode::AccessModeMismatch
+            .expect("remote Ollama readiness"),
+        AiReadinessReasonCode::AccessModeMismatch,
+        AiReadinessAction::OpenAiSettings,
     );
     config
         .ai_provider
@@ -744,10 +788,10 @@ fn ready_cli_under_api_key_mode_is_an_explicit_suggestion_mode_mismatch() {
         .find(AiCapabilityId::OcrSuggestionAnalysis)
         .expect("suggestion readiness");
 
-    assert_eq!(suggestion.status, AiReadinessStatus::Blocked);
-    assert_eq!(
-        suggestion.reason_code,
-        AiReadinessReasonCode::AccessModeMismatch
+    assert_analysis_readiness(
+        suggestion,
+        AiReadinessReasonCode::AccessModeMismatch,
+        AiReadinessAction::OpenAiSettings,
     );
 }
 
@@ -771,18 +815,18 @@ fn ocr_consent_withdrawal_blocks_capture_and_analysis_independently() {
 
     let readiness = build_ai_readiness_snapshot(&provider, &config, &config, &consent);
 
-    for capability in [
-        AiCapabilityId::OcrCapture,
-        AiCapabilityId::OcrSuggestionAnalysis,
-    ] {
-        assert_eq!(
-            readiness
-                .find(capability)
-                .expect("OCR capability readiness")
-                .reason_code,
-            AiReadinessReasonCode::ConsentRequired
-        );
-    }
+    let capture = readiness
+        .find(AiCapabilityId::OcrCapture)
+        .expect("OCR capture readiness");
+    assert_eq!(capture.reason_code, AiReadinessReasonCode::ConsentRequired);
+    let suggestion = readiness
+        .find(AiCapabilityId::OcrSuggestionAnalysis)
+        .expect("suggestion readiness");
+    assert_analysis_readiness(
+        suggestion,
+        AiReadinessReasonCode::ConsentRequired,
+        AiReadinessAction::OpenPrivacyConsent,
+    );
 }
 
 #[test]

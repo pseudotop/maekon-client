@@ -115,7 +115,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
  use x11_dl::{xinput2, xlib};
  
  use crate::event::{DeviceEvent, ElementState, RawKeyEvent};
-@@ -11,7 +10,7 @@
+@@ -11,11 +10,16 @@
  use super::keycode_from_scancode;
  
  /// Spawn Device event thread. Only works on x11 since wayland doesn't have such global events.
@@ -124,6 +124,15 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
    std::thread::spawn(move || unsafe {
      let xlib = xlib::Xlib::open().unwrap();
      let xinput2 = xinput2::XInput2::open().unwrap();
+     let display = (xlib.XOpenDisplay)(ptr::null());
++    // The X server can refuse a second connection, for example when it has too many clients.
++    if display.is_null() {
++      log::warn!("Raw key events are unavailable: the X11 display could not be opened");
++      return;
++    }
+     let root = (xlib.XDefaultRootWindow)(display);
+     // TODO Add more device event mask
+     let mask = xinput2::XI_RawKeyPressMask | xinput2::XI_RawKeyReleaseMask;
 diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --exclude=Cargo.toml.orig --exclude=Cargo.lock upstream/src/platform_impl/linux/event_loop.rs vendored/src/platform_impl/linux/event_loop.rs
 --- upstream/src/platform_impl/linux/event_loop.rs
 +++ vendored/src/platform_impl/linux/event_loop.rs
@@ -191,7 +200,50 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
    }
  
    #[cfg(feature = "rwh_05")]
-@@ -222,7 +209,6 @@
+@@ -105,8 +92,10 @@
+       unsafe {
+         if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
+           let display = (xlib.XOpenDisplay)(std::ptr::null());
+-          display_handle.display = display as _;
+-          display_handle.screen = (xlib.XDefaultScreen)(display) as _;
++          if !display.is_null() {
++            display_handle.display = display as _;
++            display_handle.screen = (xlib.XDefaultScreen)(display) as _;
++          }
+         }
+       }
+ 
+@@ -120,21 +109,21 @@
+       let display = unsafe {
+         gdk_wayland_sys::gdk_wayland_display_get_wl_display(self.display.as_ptr() as *mut _)
+       };
+-      let display = unsafe { std::ptr::NonNull::new_unchecked(display) };
++      let display = std::ptr::NonNull::new(display).ok_or(rwh_06::HandleError::Unavailable)?;
+       let display_handle = rwh_06::WaylandDisplayHandle::new(display);
+       Ok(rwh_06::RawDisplayHandle::Wayland(display_handle))
+     } else {
+       #[cfg(feature = "x11")]
+       unsafe {
+         if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
+-          let display = (xlib.XOpenDisplay)(std::ptr::null());
+-          let screen = (xlib.XDefaultScreen)(display) as _;
+-          let display = std::ptr::NonNull::new_unchecked(display as _);
+-          let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
+-          Ok(rwh_06::RawDisplayHandle::Xlib(display_handle))
+-        } else {
+-          Err(rwh_06::HandleError::Unavailable)
++          let display_ptr = (xlib.XOpenDisplay)(std::ptr::null());
++          if let Some(display) = std::ptr::NonNull::new(display_ptr as *mut std::ffi::c_void) {
++            let screen = (xlib.XDefaultScreen)(display.as_ptr() as *mut _) as _;
++            let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
++            return Ok(rwh_06::RawDisplayHandle::Xlib(display_handle));
++          }
+         }
++        Err(rwh_06::HandleError::Unavailable)
+       }
+       #[cfg(not(feature = "x11"))]
+       Err(rwh_06::HandleError::Unavailable)
+@@ -222,7 +211,6 @@
    fn new_gtk(app_id: Option<&str>) -> Result<EventLoop<T>, Box<dyn Error>> {
      // This should be done by gtk::Application::new, but does not work properly
      gtk::init()?;
@@ -199,7 +251,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
      let app = gtk::Application::new(app_id, gio::ApplicationFlags::empty());
      let app_ = app.clone();
      let cancellable: Option<&Cancellable> = None;
-@@ -241,7 +227,7 @@
+@@ -241,7 +229,7 @@
      let user_event_tx = event_tx.clone();
  
      // Create event loop window target.
@@ -208,7 +260,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
      let display = gdk::Display::default()
        .expect("GdkDisplay not found. This usually means `gkt_init` hasn't called yet.");
      let window_target = EventLoopWindowTarget {
-@@ -256,17 +242,19 @@
+@@ -256,17 +244,19 @@
      // Spawn x11 thread to receive Device events.
      #[cfg(feature = "x11")]
      let run_device_thread = if window_target.is_x11() {
@@ -235,7 +287,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
          }
          if run.load(Ordering::Relaxed) {
            glib::ControlFlow::Continue
-@@ -286,457 +274,355 @@
+@@ -286,457 +276,355 @@
  
      // Receive portal events
      #[cfg(feature = "dbus")]
@@ -569,11 +621,8 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
 +              log::warn!("GTK4 does not support global cursor warping");
 +            }
 +            WindowRequest::CursorIgnoreEvents(ignore) => {
-+              if ignore {
-+                window.set_can_target(false);
-+              } else {
-+                window.set_can_target(true);
-+              };
++              window.set_can_target(!ignore);
++              util::update_input_region(&window);
 +            }
 +            WindowRequest::ProgressBarState(_) => unreachable!(),
 +            WindowRequest::BadgeCount(_, _) => unreachable!(),
@@ -583,6 +632,9 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
 +              fullscreen,
 +              cursor_moved,
 +            } => {
++              // A window that is not shown yet has no surface to set the input region on.
++              window.connect_realize(util::update_input_region);
++
 +              let fullscreen = Rc::new(AtomicBool::new(fullscreen));
 +              let fullscreen_ = fullscreen.clone();
 +              window.connect_fullscreened_notify(move |window| {
@@ -992,7 +1044,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
                  if let Err(e) = tx_clone.send(Event::WindowEvent {
                    window_id: RootWindowId(id),
                    event: WindowEvent::MouseInput {
-@@ -748,7 +634,7 @@
+@@ -748,7 +636,7 @@
                      },
                      state: ElementState::Pressed,
                      device_id: DEVICE_ID,
@@ -1001,7 +1053,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
                      modifiers: ModifiersState::empty(),
                    },
                  }) {
-@@ -757,16 +643,40 @@
+@@ -757,16 +645,40 @@
                      e
                    );
                  }
@@ -1051,7 +1103,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
                  if let Err(e) = tx_clone.send(Event::WindowEvent {
                    window_id: RootWindowId(id),
                    event: WindowEvent::MouseInput {
-@@ -778,7 +688,7 @@
+@@ -778,7 +690,7 @@
                      },
                      state: ElementState::Released,
                      device_id: DEVICE_ID,
@@ -1060,7 +1112,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
                      modifiers: ModifiersState::empty(),
                    },
                  }) {
-@@ -787,198 +697,144 @@
+@@ -787,198 +699,144 @@
                      e
                    );
                  }
@@ -1367,7 +1419,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
          }
        }
        glib::ControlFlow::Continue
-@@ -1161,7 +1017,7 @@
+@@ -1161,7 +1019,7 @@
                }
              },
            }
@@ -1376,7 +1428,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
          };
          if let Some(run_device_thread) = run_device_thread {
            run_device_thread.store(false, Ordering::Relaxed);
-@@ -1251,6 +1107,30 @@
+@@ -1251,6 +1109,30 @@
    std::thread::current().name() == Some("main")
  }
  
@@ -1407,7 +1459,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
  impl CursorIcon {
    fn to_str(&self) -> &str {
      match self {
-@@ -1307,16 +1187,16 @@
+@@ -1307,16 +1189,16 @@
      }
    }
  
@@ -1907,16 +1959,16 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
    gdk::{
 -    self,
 -    prelude::{DeviceExt, SeatExt},
-+    prelude::{DeviceExt, DisplayExt, SeatExt},
++    prelude::{DeviceExt, DisplayExt, SeatExt, SurfaceExt},
      Display,
    },
    glib::{self},
 -  traits::{GtkWindowExt, WidgetExt},
-+  prelude::{GtkWindowExt, WidgetExt},
++  prelude::{GtkWindowExt, NativeExt, WidgetExt},
  };
  use std::{cell::RefCell, rc::Rc};
  
-@@ -20,16 +19,11 @@
+@@ -20,20 +19,24 @@
      Ok((0, 0).into())
    } else {
      Display::default()
@@ -1937,7 +1989,20 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
          })
        })
        .map(|p| p.ok_or(ExternalError::Os(os_error!(super::OsError))))
-@@ -41,37 +35,19 @@
+       .ok_or(ExternalError::Os(os_error!(super::OsError)))?
++  }
++}
++
++/// Lets the pointer through to the windows below while the window ignores cursor events.
++/// `can_target` alone only steers events inside GTK: the surface still takes the pointer.
++pub fn update_input_region(window: &gtk::Window) {
++  if let Some(surface) = window.surface() {
++    let empty = gtk::cairo::Region::create();
++    surface.set_input_region((!window.can_target()).then_some(&empty));
+   }
+ }
+ 
+@@ -41,37 +44,19 @@
    window: &W,
    constraints: WindowSizeConstraints,
  ) {
@@ -2430,7 +2495,20 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
        };
        rwh_05::RawDisplayHandle::Wayland(display_handle)
      } else {
-@@ -944,24 +895,24 @@
+@@ -932,8 +883,10 @@
+       unsafe {
+         if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
+           let display = (xlib.XOpenDisplay)(std::ptr::null());
+-          display_handle.display = display as _;
+-          display_handle.screen = (xlib.XDefaultScreen)(display) as _;
++          if !display.is_null() {
++            display_handle.display = display as _;
++            display_handle.screen = (xlib.XDefaultScreen)(display) as _;
++          }
+         }
+       }
+ 
+@@ -944,24 +897,24 @@
    #[cfg(feature = "rwh_06")]
    #[inline]
    pub fn raw_window_handle_rwh_06(&self) -> Result<rwh_06::RawWindowHandle, rwh_06::HandleError> {
@@ -2472,7 +2550,7 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
        Err(rwh_06::HandleError::Unavailable)
      }
    }
-@@ -971,7 +922,9 @@
+@@ -971,22 +924,24 @@
    pub fn raw_display_handle_rwh_06(&self) -> Result<rwh_06::RawDisplayHandle, rwh_06::HandleError> {
      if self.is_wayland() {
        let display = unsafe {
@@ -2481,9 +2559,33 @@ diff -ruN --exclude=target --exclude=.cargo_vcs_info.json --exclude=.cargo-ok --
 +          widget_display(&self.window).as_ptr() as *mut _
 +        )
        };
-       let display = unsafe { std::ptr::NonNull::new_unchecked(display) };
+-      let display = unsafe { std::ptr::NonNull::new_unchecked(display) };
++      let display = std::ptr::NonNull::new(display).ok_or(rwh_06::HandleError::Unavailable)?;
        let display_handle = rwh_06::WaylandDisplayHandle::new(display);
-@@ -1090,8 +1043,10 @@
+       Ok(rwh_06::RawDisplayHandle::Wayland(display_handle))
+     } else {
+       #[cfg(feature = "x11")]
+-      if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
+-        unsafe {
+-          let display = (xlib.XOpenDisplay)(std::ptr::null());
+-          let screen = (xlib.XDefaultScreen)(display) as _;
+-          let display = std::ptr::NonNull::new_unchecked(display as _);
+-          let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
+-          Ok(rwh_06::RawDisplayHandle::Xlib(display_handle))
++      unsafe {
++        if let Ok(xlib) = x11_dl::xlib::Xlib::open() {
++          let display_ptr = (xlib.XOpenDisplay)(std::ptr::null());
++          if let Some(display) = std::ptr::NonNull::new(display_ptr as *mut std::ffi::c_void) {
++            let screen = (xlib.XDefaultScreen)(display.as_ptr() as *mut _) as _;
++            let display_handle = rwh_06::XlibDisplayHandle::new(Some(display), screen);
++            return Ok(rwh_06::RawDisplayHandle::Xlib(display_handle));
++          }
+         }
+-      } else {
+         Err(rwh_06::HandleError::Unavailable)
+       }
+       #[cfg(not(feature = "x11"))]
+@@ -1090,8 +1045,10 @@
  
  impl Drop for Window {
    fn drop(&mut self) {

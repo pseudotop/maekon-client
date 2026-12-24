@@ -249,6 +249,9 @@ impl SttProvider for CloudSttProvider {
             });
         }
 
+        maekon_core::config_manager::AiEgress::Stt
+            .check(&self.endpoint)
+            .inspect_err(|_| audio.samples.zeroize())?;
         let duration_secs = audio.duration_secs;
         let start = Instant::now();
 
@@ -604,6 +607,66 @@ mod tests {
         assert!(!endpoint_is_secure(""));
     }
 
+    #[tokio::test]
+    async fn managed_stt_blocks_audio_before_upload() {
+        use maekon_core::config_manager::ConfigManager;
+        use maekon_core::models::storage_records::EgressLedgerRecord;
+        use maekon_core::ports::egress_ledger::EgressLedgerSink;
+
+        // Do not install a process policy in concurrent provider tests.
+        const CHILD: &str = "MAEKON_TEST_STT_POLICY";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            let log = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success() && log.contains("1 passed"), "{log}");
+            return;
+        }
+
+        struct Ledger(parking_lot::Mutex<Vec<String>>);
+        impl EgressLedgerSink for Ledger {
+            fn record_egress(&self, row: &EgressLedgerRecord) -> Result<(), CoreError> {
+                assert_eq!(row.disposition, "blocked");
+                assert_eq!(row.byte_count, 0);
+                self.0.lock().push(row.destination.clone());
+                Ok(())
+            }
+        }
+
+        let mut server = mockito::Server::new_async().await;
+        let request = server
+            .mock("POST", "/")
+            .expect(1)
+            .with_body(r#"{"text":"ok"}"#)
+            .create_async()
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("managed.json");
+        let hosts = r#"{"schema_version":3,"provider_surfaces":{"allowed_hosts":["127.0.0.1"]}}"#;
+        std::fs::write(&path, hosts).unwrap();
+        let manager =
+            ConfigManager::with_paths(dir.path().join("config.json"), Some(path)).unwrap();
+        let ledger = Arc::new(Ledger(parking_lot::Mutex::default()));
+        manager
+            .install_managed_ai_egress(ledger.clone(), |url| {
+                reqwest::Url::parse(url).ok()?.host_str().map(str::to_owned)
+            })
+            .unwrap();
+        let stt = |url| CloudSttProvider::new("sk-test", url, SttLanguage::Auto, 5).unwrap();
+        let audio = || AudioBuffer::new(vec![0.5; 1600]);
+        let denied = stt(server.url().replace("127.0.0.1", "localhost"));
+        let err = denied.transcribe(audio()).await.unwrap_err();
+        assert!(matches!(err, CoreError::PolicyDenied { .. }));
+        assert!(!request.matched_async().await);
+        let response = stt(server.url()).transcribe(audio()).await.unwrap();
+        assert_eq!(response.text, "ok");
+        request.assert_async().await;
+        assert_eq!(*ledger.0.lock(), ["ai.stt"]);
+    }
+
     // iter-72 regression guards for iter-58 semantic HTTP status mapping
     // in cloud_stt::transcribe. Shared helper pattern matches iter-67..71.
     async fn run_cloud_stt_status_test(status: u16) -> CoreError {
@@ -622,60 +685,25 @@ mod tests {
         provider.transcribe(audio).await.unwrap_err()
     }
 
-    #[tokio::test]
-    async fn stt_403_maps_to_auth() {
-        let err = run_cloud_stt_status_test(403).await;
-        assert!(
-            matches!(err, CoreError::Auth { .. }),
-            "403 → Auth, got: {err:?}"
-        );
+    macro_rules! stt_status_test {
+        ($name:ident, $status:literal, $variant:ident) => {
+            #[tokio::test]
+            async fn $name() {
+                let err = run_cloud_stt_status_test($status).await;
+                assert!(
+                    matches!(err, CoreError::$variant { .. }),
+                    "{}: {err:?}",
+                    $status
+                );
+            }
+        };
     }
-
-    #[tokio::test]
-    async fn stt_408_maps_to_timeout() {
-        let err = run_cloud_stt_status_test(408).await;
-        assert!(
-            matches!(err, CoreError::RequestTimeout { .. }),
-            "408 → RequestTimeout, got: {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn stt_429_maps_to_rate_limit() {
-        let err = run_cloud_stt_status_test(429).await;
-        assert!(
-            matches!(err, CoreError::RateLimit { .. }),
-            "429 → RateLimit, got: {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn stt_502_maps_to_service_unavailable() {
-        let err = run_cloud_stt_status_test(502).await;
-        assert!(
-            matches!(err, CoreError::ServiceUnavailable { .. }),
-            "502 → ServiceUnavailable, got: {err:?}"
-        );
-    }
-
-    #[tokio::test]
-    async fn stt_504_maps_to_timeout() {
-        let err = run_cloud_stt_status_test(504).await;
-        assert!(
-            matches!(err, CoreError::RequestTimeout { .. }),
-            "504 → RequestTimeout, got: {err:?}"
-        );
-    }
-
-    /// Domain fallback: generic server error remains as SpeechToText / SttFailed.
-    #[tokio::test]
-    async fn stt_500_falls_back_to_stt_failed() {
-        let err = run_cloud_stt_status_test(500).await;
-        assert!(
-            matches!(err, CoreError::SpeechToText { .. }),
-            "500 → SpeechToText (domain fallback), got: {err:?}"
-        );
-    }
+    stt_status_test!(stt_403_maps_to_auth, 403, Auth);
+    stt_status_test!(stt_408_maps_to_timeout, 408, RequestTimeout);
+    stt_status_test!(stt_429_maps_to_rate_limit, 429, RateLimit);
+    stt_status_test!(stt_502_maps_to_service_unavailable, 502, ServiceUnavailable);
+    stt_status_test!(stt_504_maps_to_timeout, 504, RequestTimeout);
+    stt_status_test!(stt_500_falls_back_to_stt_failed, 500, SpeechToText);
 
     #[tokio::test]
     async fn stt_provider_error_omits_raw_provider_body_from_core_error() {

@@ -10,9 +10,9 @@
 //!   3. `IUIAutomation::GetFocusedElement()` — get the focused `IUIAutomationElement`
 //!   4. Extract properties:
 //!      - `CurrentControlType()` — mapped to a role string
-//!      - `CurrentName()` — accessibility label
 //!      - `CurrentBoundingRectangle()` — screen position/size
-//!      - `GetCurrentPropertyValue(UIA_ValueValuePropertyId)` — text value
+//!      - Check protection, focus and native visibility around string reads
+//!      - Read the label and an edit's current TextPattern or ValuePattern
 //!   5. COM objects are released automatically via `Drop` (type-safe wrappers)
 //!
 //! Tree traversal (window elements) uses CacheRequest for bulk property
@@ -40,21 +40,32 @@
 //! |---------------|-------------------------------------------------------|
 //! | `mod.rs`      | `WindowsUiaAccessibility` struct, circuit breaker,    |
 //! |               | PII filter, `AccessibilityExtractor` trait impl       |
-//! | `com.rs`      | COM operations: focused-element + tree extraction     |
+//! | `com.rs`      | COM tree traversal and initialization guard          |
+//! | `focus.rs`    | Focus checks, bounds, pattern choice, UTF-16 limit   |
+//! | `native_focus.rs` | Native UIA and window calls for the focused element |
 //! | `roles.rs`    | `control_type_to_role()` + UIA constant table         |
+//! | `table.rs`    | `WindowsTableReader`: tables of one window (#14442)   |
+//! | `outline.rs`  | `WindowsCellOutline`: frame around one cell (#14442)  |
 //! | `types.rs`    | `RawFocusedElement` intermediate struct               |
-//! | `tests.rs`    | Unit + async tests (Windows-only)                     |
+//! | `tests.rs`    | Extractor and filter tests                            |
 
 #[cfg(target_os = "windows")]
 mod com;
 
+mod focus;
 #[cfg(target_os = "windows")]
+mod native_focus;
+
+#[cfg(target_os = "windows")]
+mod outline;
+
 mod roles;
 
 #[cfg(target_os = "windows")]
+mod table;
+
 mod types;
 
-#[cfg(target_os = "windows")]
 mod inner {
     use async_trait::async_trait;
     use tracing::{debug, warn};
@@ -65,8 +76,11 @@ mod inner {
     use maekon_core::models::focused_element::{AccessibilityElement, FocusedElementInfo};
     use maekon_core::ports::accessibility::AccessibilityExtractor;
 
-    use super::com;
+    #[cfg(not(target_os = "windows"))]
+    use super::tests::platform::{self as com, extract_via_uia};
     use super::types::RawFocusedElement;
+    #[cfg(target_os = "windows")]
+    use super::{com, native_focus::extract_via_uia};
 
     // ── Circuit breaker ───────────────────────────────────────────────
     //
@@ -104,6 +118,7 @@ mod inner {
         /// Check if a debugger is attached to the current process.
         /// When detected, text extraction is skipped to prevent memory
         /// inspection of sensitive accessibility data.
+        #[cfg(target_os = "windows")]
         fn is_debugger_attached() -> bool {
             // SAFETY: `IsDebuggerPresent` is a Win32 API that takes no arguments and
             // returns a `BOOL`; it only reads the `BeingDebugged` flag in the current
@@ -212,7 +227,7 @@ mod inner {
                 pii_level
             };
 
-            let result = tokio::task::spawn_blocking(com::extract_via_uia)
+            let result = tokio::task::spawn_blocking(move || extract_via_uia(effective_level))
                 .await
                 .map_err(|e| CoreError::Internal {
                     code: maekon_core::error_codes::InternalCode::Generic,
@@ -299,11 +314,13 @@ mod inner {
     }
 }
 
-#[cfg(target_os = "windows")]
 pub use inner::WindowsUiaAccessibility;
+#[cfg(target_os = "windows")]
+pub use outline::WindowsCellOutline;
+#[cfg(target_os = "windows")]
+pub use table::WindowsTableReader;
 
 #[cfg(test)]
-#[cfg(target_os = "windows")]
 mod tests {
     include!("tests.rs");
 }

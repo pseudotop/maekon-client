@@ -8,6 +8,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Outlet } from 'react-router-dom'
 import { fetchReport, type ReportPeriod, type ReportResponse } from '../../api/client'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { Button, ChartSkeleton, Input, Skeleton, StatCardsSkeleton } from '../../components/ui'
 import { colors, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
@@ -128,6 +129,8 @@ export default function ReportsLayout() {
           )}
         </div>
       </div>
+
+      <ResponsiveSubTabs routePath="/reports" />
 
       <Outlet
         context={

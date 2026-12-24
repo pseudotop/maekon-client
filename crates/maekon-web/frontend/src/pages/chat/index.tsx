@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { AiReadinessNotice } from '../../components/AiReadinessNotice'
 import { SupportDetails } from '../../components/SupportDetails'
 import { Alert, Button, EmptyState, Input } from '../../components/ui'
+import { CHAT_DRAFT_PREFILL_DOM_EVENT, CHAT_DRAFT_PREFILL_STORAGE_KEY } from '../../contexts/DeepFocusHandoffContext'
 import {
   aiCapabilityReadiness,
   CHAT_CAPABILITY_IDS,
@@ -58,7 +59,34 @@ export default function Chat() {
     const params = new URLSearchParams(window.location.search)
     return params.get('sid')
   })
-  const [input, setInput] = useState('')
+  const [input, setInput] = useState(() => {
+    try {
+      const prefill = window.sessionStorage.getItem(CHAT_DRAFT_PREFILL_STORAGE_KEY)
+      if (prefill) {
+        window.sessionStorage.removeItem(CHAT_DRAFT_PREFILL_STORAGE_KEY)
+        return prefill
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+    return ''
+  })
+
+  useEffect(() => {
+    const handleDraftPrefill = (event: Event) => {
+      const detail = (event as CustomEvent<{ text?: string }>).detail
+      if (detail?.text) {
+        setInput(detail.text)
+        try {
+          window.sessionStorage.removeItem(CHAT_DRAFT_PREFILL_STORAGE_KEY)
+        } catch {
+          // Ignore storage access errors.
+        }
+      }
+    }
+    window.addEventListener(CHAT_DRAFT_PREFILL_DOM_EVENT, handleDraftPrefill)
+    return () => window.removeEventListener(CHAT_DRAFT_PREFILL_DOM_EVENT, handleDraftPrefill)
+  }, [])
   const [transport, setTransport] = useState<Transport | null>(null)
   const transportManuallySelected = useRef(false)
   const [creating, setCreating] = useState(false)

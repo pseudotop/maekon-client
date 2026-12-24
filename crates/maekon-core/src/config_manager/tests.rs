@@ -175,12 +175,14 @@ fn app_flavor_suffixes_default_directories() {
 
     let config_dir = ConfigManager::config_dir().unwrap();
     let data_dir = ConfigManager::data_dir().unwrap();
+    let identifier = flavored_identifier("com.maekon.app");
 
     restore_env_var("MAEKON_APP_FLAVOR", original_flavor);
     restore_env_var("LOCALAPPDATA", original_local_appdata);
     restore_env_var("APPDATA", original_appdata);
     restore_env_var("HOME", original_home);
 
+    assert_eq!(identifier, "com.maekon.app-dev");
     assert_eq!(
         config_dir.file_name().and_then(|name| name.to_str()),
         Some("maekon-dev"),
@@ -1423,4 +1425,56 @@ fn corrupt_config_is_still_replaced() {
         "the replacement must carry THIS client's schema version, or the next launch hits the \
          same failure again; got: {after}"
     );
+}
+
+#[test]
+fn managed_storage_retention_holds_across_startup_update_update_with_and_reload() {
+    use crate::config::{ManagedConfig, ManagedStorage};
+
+    let dir = TempDir::new().unwrap();
+    let cfg_path = dir.path().join("config.json");
+    let managed_path = dir.path().join("managed.json");
+
+    let mut initial = AppConfig::default_config();
+    initial.storage.retention_days = 180;
+    initial.storage.max_storage_mb = 2_000;
+    persistence::save_to_file(&cfg_path, &initial).unwrap();
+
+    let managed = ManagedConfig {
+        storage: ManagedStorage {
+            retention_days: Some(14),
+            max_storage_mb: Some(400),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    fs::write(&managed_path, serde_json::to_string(&managed).unwrap()).unwrap();
+
+    let cm = ConfigManager::with_paths(cfg_path.clone(), Some(managed_path)).unwrap();
+    assert_eq!(cm.get().storage.retention_days, 14);
+    assert_eq!(cm.get().storage.max_storage_mb, 400);
+
+    let mut attempted = cm.get();
+    attempted.storage.retention_days = 365;
+    attempted.storage.max_storage_mb = 5_000;
+    cm.update(attempted).unwrap();
+    assert_eq!(cm.get().storage.retention_days, 14);
+    assert_eq!(cm.get().storage.max_storage_mb, 400);
+
+    cm.update_with(|cfg| {
+        cfg.storage.retention_days = 7;
+        cfg.storage.max_storage_mb = 800;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(cm.get().storage.retention_days, 14);
+    assert_eq!(cm.get().storage.max_storage_mb, 400);
+
+    let mut on_disk = initial;
+    on_disk.storage.retention_days = 90;
+    on_disk.storage.max_storage_mb = 1_200;
+    persistence::save_to_file(&cfg_path, &on_disk).unwrap();
+    cm.reload().unwrap();
+    assert_eq!(cm.get().storage.retention_days, 14);
+    assert_eq!(cm.get().storage.max_storage_mb, 400);
 }

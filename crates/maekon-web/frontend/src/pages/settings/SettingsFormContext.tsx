@@ -17,7 +17,7 @@ export interface SettingsContextValue {
 
 const SettingsFormContext = createContext<SettingsContextValue | null>(null)
 
-export function SettingsFormProvider({ children }: { children: React.ReactNode }) {
+function SettingsFormProviderInner({ children }: { children: React.ReactNode }) {
   const [formDataForProbes, setFormDataForProbes] = useState<AppSettings | null>(null)
   const data = useSettingsData(formDataForProbes)
   const form = useSettingsForm(data)
@@ -52,6 +52,19 @@ export function SettingsFormProvider({ children }: { children: React.ReactNode }
   // then useMemo the context value. Tracked as follow-up — currently all
   // 9 tab consumers re-render on every keystroke, same as before.
   return <SettingsFormContext.Provider value={{ form, data }}>{children}</SettingsFormContext.Provider>
+}
+
+/**
+ * Idempotent settings form provider: when an ancestor (such as AppShell) has
+ * already mounted SettingsFormProvider so QuickSettingsModal and `/settings/*`
+ * share live unsaved drafts, nested providers become zero-cost passthroughs.
+ */
+export function SettingsFormProvider({ children }: { children: React.ReactNode }) {
+  const existing = useContext(SettingsFormContext)
+  if (existing) {
+    return <>{children}</>
+  }
+  return <SettingsFormProviderInner>{children}</SettingsFormProviderInner>
 }
 
 export function useSettingsFormContext(): SettingsContextValue {

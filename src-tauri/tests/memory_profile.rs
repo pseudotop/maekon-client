@@ -1,8 +1,7 @@
-//! ```
-//! cargo test -p maekon-app --test memory_profile_test -- --nocapture --ignored
-//! ```
-//! ```
-//! cargo test -p maekon-app --test memory_profile_test --release -- --nocapture --ignored
+//! CPU time covers the whole process. Run the nightly test alone or the full suite serially.
+//! ```sh
+//! cargo test --locked -p maekon-app --test memory_profile -- --ignored --exact --nocapture test_absolute_resource_budget
+//! cargo test --locked -p maekon-app --test memory_profile --release -- --ignored --nocapture --test-threads=1
 //! ```
 
 use image::{DynamicImage, Rgba, RgbaImage};
@@ -39,23 +38,89 @@ fn get_rss() -> u64 {
     system.process(pid).map(|p| p.memory()).unwrap_or(0)
 }
 
-/// Measures the current process CPU usage (%) via sysinfo.
-///
-/// sysinfo computes CPU usage from the interval between two refreshes, so this
-/// performs the second refresh after waiting at least `MINIMUM_CPU_UPDATE_INTERVAL`.
-/// Returns 0.0 on measurement failure. The return value can exceed 100% relative
-/// to a single core (multi-threaded process).
-fn sample_cpu_percent() -> f32 {
-    use sysinfo::{Pid, ProcessesToUpdate, System, MINIMUM_CPU_UPDATE_INTERVAL};
+/// Cumulative process CPU time in milliseconds, summed across logical cores.
+fn process_cpu_sample() -> Option<(Instant, u64)> {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
     let pid = Pid::from_u32(std::process::id());
     let mut system = System::new();
-    // 1st refresh — establish the baseline for CPU-usage calculation.
-    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-    std::thread::sleep(MINIMUM_CPU_UPDATE_INTERVAL);
-    // 2nd refresh — derive CPU usage based on elapsed time.
-    system.refresh_processes(ProcessesToUpdate::Some(&[pid]), true);
-    system.process(pid).map(|p| p.cpu_usage()).unwrap_or(0.0)
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::Some(&[pid]),
+        true,
+        ProcessRefreshKind::nothing().with_cpu().without_tasks(),
+    );
+    let cpu_ms = system.process(pid)?.accumulated_cpu_time();
+    Some((Instant::now(), cpu_ms))
+}
+
+/// Measure the workload interval (#14532). One busy logical core is 100%.
+fn measure_workload(
+    mut sample: impl FnMut() -> Option<(Instant, u64)>,
+    work: impl FnOnce(),
+) -> Result<(Duration, f32), &'static str> {
+    let (start, before_ms) = sample().ok_or("CPU sample unavailable before workload")?;
+    work();
+    let (end, after_ms) = sample().ok_or("CPU sample unavailable after workload")?;
+
+    let elapsed = end
+        .checked_duration_since(start)
+        .filter(|d| !d.is_zero())
+        .ok_or("wall clock did not advance during workload")?;
+    let cpu_ms = after_ms
+        .checked_sub(before_ms)
+        .filter(|ms| *ms > 0)
+        .ok_or("process CPU time did not advance during workload")?;
+    let cpu_seconds = Duration::from_millis(cpu_ms).as_secs_f64();
+    Ok((
+        elapsed,
+        (100.0 * cpu_seconds / elapsed.as_secs_f64()) as f32,
+    ))
+}
+
+#[test]
+fn cpu_samples_bracket_the_work_and_count_all_cores() {
+    use std::cell::Cell;
+
+    let start = Instant::now();
+    let interval = Duration::from_millis(250);
+    for (before, after, expected, within) in [
+        (0, 1, 0.4, true),
+        (17, 517, 200.0, true),
+        (17, 518, 200.4, false),
+    ] {
+        // Only the workload advances the counters. Two idle samples must fail.
+        let counters = Cell::new((start, before));
+        let (elapsed, percent) = measure_workload(
+            || Some(counters.get()),
+            || counters.set((start + interval, after)),
+        )
+        .unwrap();
+        assert_eq!(elapsed, interval);
+        assert_eq!(percent, expected);
+        assert_eq!(resource_budget::cpu_within_budget(percent), within);
+    }
+}
+
+#[test]
+fn cpu_budget_rejects_missing_stalled_or_reversed_counters() {
+    let start = Instant::now();
+    let end = start + Duration::from_secs(1);
+    let before = Some((start, 5));
+    let after = Some((end, 6));
+    let stalled_cpu = "process CPU time did not advance during workload";
+    let stalled_clock = "wall clock did not advance during workload";
+    for (samples, expected) in [
+        ([None, after], "CPU sample unavailable before workload"),
+        ([before, None], "CPU sample unavailable after workload"),
+        ([before, Some((end, 5))], stalled_cpu),
+        ([before, Some((end, 4))], stalled_cpu),
+        ([before, Some((start, 6))], stalled_clock),
+        ([Some((end, 5)), Some((start, 6))], stalled_clock),
+    ] {
+        let mut readings = samples.into_iter();
+        let result = measure_workload(|| readings.next().unwrap(), || {});
+        assert_eq!(result.unwrap_err(), expected, "samples {samples:?}");
+    }
 }
 
 // ============================================================================
@@ -444,20 +509,8 @@ fn test_combined_memory() {
     );
 }
 
-/// #4829: absolute resource-budget (RSS / CPU) assertion test.
-///
-/// All existing tests only verified *relative* leaks (growth rate / variance).
-/// This test compares the process RSS (peak) and CPU usage right after running a
-/// real vision + storage workload against an **absolute upper bound**, verifying
-/// that the workload does not exceed the provisional budget.
-///
-/// - The measurement is REAL: `get_rss()`/`sample_cpu_percent()` sample the actual
-///   RSS/CPU of the currently running process via sysinfo (not a hardcoded-value
-///   assertion).
-/// - The budget numbers are provisional (see the constant-definition comment).
-///   They must be replaced with the confirmed SSOT.
-/// - Long-running + environment-dependent, so it stays opt-in via `#[ignore]`
-///   (`--ignored`).
+/// Verify sampled peak RSS and mean process CPU against the provisional limits in
+/// `maekon_core::resource_budget` during the nightly vision and storage workload.
 #[test]
 #[ignore = "absolute resource-budget assertion - run with cargo test --ignored"]
 fn test_absolute_resource_budget() {
@@ -488,40 +541,36 @@ fn test_absolute_resource_budget() {
     let img2 = create_test_image(1920, 1080, 43);
 
     let mut peak_rss = baseline_rss;
-    let start = Instant::now();
+    let (elapsed, cpu_percent) = measure_workload(process_cpu_sample, || {
+        for i in 0..ITERATIONS {
+            // vision pipeline (delta + thumbnail + webp encoding)
+            let _delta = delta::compute_delta(&img1, &img2);
+            let thumb = thumbnail::fast_resize(&img2, 480, 270).unwrap();
+            let _encoded = encoder::encode_webp(&thumb, WebPQuality::Medium).unwrap();
 
-    for i in 0..ITERATIONS {
-        // vision pipeline (delta + thumbnail + webp encoding)
-        let _delta = delta::compute_delta(&img1, &img2);
-        let thumb = thumbnail::fast_resize(&img2, 480, 270).unwrap();
-        let _encoded = encoder::encode_webp(&thumb, WebPQuality::Medium).unwrap();
-
-        // storage pipeline (batch event save)
-        let events: Vec<Event> = (0..5)
-            .map(|j| {
-                Event::User(UserEvent {
-                    event_id: Uuid::new_v4(),
-                    event_type: UserEventType::WindowChange,
-                    timestamp: chrono::Utc::now(),
-                    app_name: format!("App{}", j),
-                    window_title: format!("Window {} - {}", i, j),
+            // storage pipeline (batch event save)
+            let events: Vec<Event> = (0..5)
+                .map(|j| {
+                    Event::User(UserEvent {
+                        event_id: Uuid::new_v4(),
+                        event_type: UserEventType::WindowChange,
+                        timestamp: chrono::Utc::now(),
+                        app_name: format!("App{}", j),
+                        window_title: format!("Window {} - {}", i, j),
+                    })
                 })
-            })
-            .collect();
-        if let Err(e) = storage.save_events_batch(&events) {
-            debug!("save_events_batch failed: {e}");
-        }
+                .collect();
+            storage
+                .save_events_batch(&events)
+                .expect("budget workload must save every event batch");
 
-        // Sample the real RSS every 10 iterations to update the peak (REAL measurement)
-        if i.is_multiple_of(10) {
-            peak_rss = peak_rss.max(get_rss());
+            if i.is_multiple_of(10) {
+                peak_rss = peak_rss.max(get_rss());
+            }
         }
-    }
-
-    // Final RSS / CPU sample right after the workload ends (REAL measurement)
+    })
+    .expect("cannot verify the CPU budget");
     peak_rss = peak_rss.max(get_rss());
-    let cpu_percent = sample_cpu_percent();
-    let elapsed = start.elapsed();
 
     println!(
         "baseline RSS: {:.2} MB, peak RSS: {:.2} MB, CPU: {:.1}%, elapsed: {:.2}s",
@@ -546,18 +595,10 @@ fn test_absolute_resource_budget() {
         resource_budget::RSS_BUDGET_BYTES as f64 / 1024.0 / 1024.0,
     );
 
-    // If the CPU measurement is 0.0 (happens in some environments), skip the
-    // assertion — prefer avoiding a false-fail over preventing a false-pass. Only
-    // verify the upper bound when it is greater than 0.0.
-    if cpu_percent > 0.0 {
-        assert!(
-            resource_budget::cpu_within_budget(cpu_percent),
-            "CPU {:.1}% exceeds the provisional budget of {:.0}%. \
-             (Re-tune the SSOT in maekon_core::resource_budget)",
-            cpu_percent,
-            resource_budget::CPU_BUDGET_PERCENT,
-        );
-    } else {
-        println!("[INFO] CPU measurement is 0.0 — skipping the CPU assertion in this environment");
-    }
+    assert!(
+        resource_budget::cpu_within_budget(cpu_percent),
+        "CPU {:.1}% exceeds the provisional budget of {:.0}%",
+        cpu_percent,
+        resource_budget::CPU_BUDGET_PERCENT,
+    );
 }

@@ -1,18 +1,23 @@
 //! Self-signed TLS certificate generation + TOFU pin store logic.
 //!
-//! Uses `rcgen` for cert generation and SHA-256 fingerprints for TOFU.
+//! Uses `rcgen` with ECDSA P-384 (`secp384r1`, SHA-384) and 365-day validity
+//! (ADR-099 Phase B-1, #14201) and SHA-384 fingerprints for TOFU (with a legacy
+//! SHA-256 helper retained for zero-downtime compatibility with existing pins).
 //! Certs are persisted as PEM files in the config directory.
 //! Requires the `lan-sync` feature flag.
 
 use std::path::Path;
 
-use chrono::Datelike;
+use chrono::{Datelike, Duration};
 use sha2::Digest;
 use tracing::{debug, info};
 
 use maekon_core::error::CoreError;
 
-/// Generate a self-signed TLS certificate for the given device ID.
+/// Maximum validity window for LAN sync self-signed certificates (365 days; ADR-099 Phase B-1).
+pub const CERT_VALIDITY_DAYS: i64 = 365;
+
+/// Generate a self-signed ECDSA P-384 / SHA-384 TLS certificate for the given device ID.
 ///
 /// Returns (cert_pem, key_pem) as byte vectors.
 pub fn generate_self_signed_cert(device_id: &str) -> Result<(Vec<u8>, Vec<u8>), CoreError> {
@@ -27,14 +32,19 @@ pub fn generate_self_signed_cert(device_id: &str) -> Result<(Vec<u8>, Vec<u8>), 
         rcgen::DnType::CommonName,
         format!("MAEKON Sync {device_id}"),
     );
-    // Valid for 10 years from now
+    // Short-lived certificate (365 days) via Duration::days to stay leap-day safe.
     let now = chrono::Utc::now();
-    let expiry_year = now.year() + 10;
-    params.not_after = rcgen::date_time_ymd(expiry_year, now.month() as u8, now.day() as u8);
+    let expiry = now + Duration::days(CERT_VALIDITY_DAYS);
+    params.not_before = rcgen::date_time_ymd(now.year(), now.month() as u8, now.day() as u8);
+    params.not_after =
+        rcgen::date_time_ymd(expiry.year(), expiry.month() as u8, expiry.day() as u8);
 
-    let key_pair = rcgen::KeyPair::generate().map_err(|e| CoreError::Internal {
-        code: maekon_core::error_codes::InternalCode::Generic,
-        message: format!("key generation: {e}"),
+    // ADR-099 D1: ECDSA P-384 / SHA-384 preserves ~128-bit strength under hypothetical O(N^(1/3)) ECDLP.
+    let key_pair = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P384_SHA384).map_err(|e| {
+        CoreError::Internal {
+            code: maekon_core::error_codes::InternalCode::Generic,
+            message: format!("key generation: {e}"),
+        }
     })?;
     let cert = params
         .self_signed(&key_pair)
@@ -46,24 +56,39 @@ pub fn generate_self_signed_cert(device_id: &str) -> Result<(Vec<u8>, Vec<u8>), 
     let cert_pem = cert.pem().into_bytes();
     let key_pem = key_pair.serialize_pem().into_bytes();
 
-    debug!(device_id, "generated self-signed TLS certificate");
+    debug!(
+        device_id,
+        validity_days = CERT_VALIDITY_DAYS,
+        algorithm = "ECDSA-P384-SHA384",
+        "generated self-signed TLS certificate"
+    );
     Ok((cert_pem, key_pem))
 }
 
-/// Compute the SHA-256 fingerprint of a PEM-encoded certificate.
+/// Compute the SHA-384 fingerprint of a PEM-encoded certificate (96 lowercase hex chars).
 ///
 /// Returns the hex-encoded fingerprint.
 pub fn compute_cert_fingerprint(cert_pem: &[u8]) -> Result<String, CoreError> {
-    // Parse PEM to get DER bytes
+    let der_bytes = parse_cert_der(cert_pem)?;
+    let hash = sha2::Sha384::digest(&der_bytes);
+    Ok(hex::encode(hash))
+}
+
+/// Compute the legacy SHA-256 fingerprint of a PEM-encoded certificate (64 lowercase hex chars).
+///
+/// Used only for backward-compatible verification against pre-ADR-099 stored TOFU pins.
+pub fn compute_legacy_sha256_fingerprint(cert_pem: &[u8]) -> Result<String, CoreError> {
+    let der_bytes = parse_cert_der(cert_pem)?;
+    let hash = sha2::Sha256::digest(&der_bytes);
+    Ok(hex::encode(hash))
+}
+
+fn parse_cert_der(cert_pem: &[u8]) -> Result<Vec<u8>, CoreError> {
     let pem_str = std::str::from_utf8(cert_pem).map_err(|e| CoreError::Internal {
         code: maekon_core::error_codes::InternalCode::Generic,
         message: format!("invalid PEM encoding: {e}"),
     })?;
-
-    // Extract DER from PEM manually
-    let der_bytes = extract_der_from_pem(pem_str)?;
-    let hash = sha2::Sha256::digest(&der_bytes);
-    Ok(hex::encode(hash))
+    extract_der_from_pem(pem_str)
 }
 
 /// Extract DER bytes from a PEM string.
@@ -210,8 +235,72 @@ mod tests {
         let fp1 = compute_cert_fingerprint(&cert_pem).unwrap();
         let fp2 = compute_cert_fingerprint(&cert_pem).unwrap();
         assert_eq!(fp1, fp2);
-        // SHA-256 hex is 64 chars
-        assert_eq!(fp1.len(), 64);
+        // SHA-384 hex is 96 chars (ADR-099 Phase B-1)
+        assert_eq!(fp1.len(), 96);
+        let der = parse_cert_der(&cert_pem).unwrap();
+        assert_eq!(fp1, hex::encode(sha2::Sha384::digest(&der)));
+        // Legacy SHA-256 helper remains 64 chars and matches DER SHA-256 digest
+        let legacy = compute_legacy_sha256_fingerprint(&cert_pem).unwrap();
+        assert_eq!(legacy.len(), 64);
+        assert_eq!(legacy, hex::encode(sha2::Sha256::digest(&der)));
+    }
+
+    #[test]
+    fn generate_cert_uses_p384_key_and_365_day_policy() {
+        assert_eq!(CERT_VALIDITY_DAYS, 365);
+        let before = chrono::Utc::now();
+        let (cert_pem, _) = generate_self_signed_cert("test-p384").unwrap();
+        let after = chrono::Utc::now();
+        let der = parse_cert_der(&cert_pem).unwrap();
+        // ASN.1 DER encoding of secp384r1 OID (1.3.132.0.34): 06 05 2B 81 04 00 22
+        let secp384r1_oid: &[u8] = &[0x06, 0x05, 0x2b, 0x81, 0x04, 0x00, 0x22];
+        assert!(
+            der.windows(secp384r1_oid.len()).any(|w| w == secp384r1_oid),
+            "generated self-signed certificate must contain secp384r1 (P-384) OID"
+        );
+        // ASN.1 DER encoding of ecdsa-with-SHA384 OID (1.2.840.10045.4.3.3): 06 08 2A 86 48 CE 3D 04 03 03
+        let ecdsa_sha384_oid: &[u8] = &[0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x03];
+        assert!(
+            der.windows(ecdsa_sha384_oid.len())
+                .any(|w| w == ecdsa_sha384_oid),
+            "generated self-signed certificate must be signed with ecdsa-with-SHA384"
+        );
+        // Verify X.509 UTCTime (0x17 0x0d YYMMDDHHMMSSZ) encodes not_after ~365 days in the future,
+        // NOT in the past (kills `+` -> `-` duration mutations).
+        let exp_early = before + Duration::days(CERT_VALIDITY_DAYS);
+        let exp_late = after + Duration::days(CERT_VALIDITY_DAYS);
+        let tag_early = format!(
+            "{:02}{:02}{:02}",
+            exp_early.year() % 100,
+            exp_early.month(),
+            exp_early.day()
+        );
+        let tag_late = format!(
+            "{:02}{:02}{:02}",
+            exp_late.year() % 100,
+            exp_late.month(),
+            exp_late.day()
+        );
+        let utc_times: Vec<String> = der
+            .windows(15)
+            .filter(|w| w[0] == 0x17 && w[1] == 0x0d && w[14] == b'Z')
+            .filter_map(|w| std::str::from_utf8(&w[2..15]).ok().map(str::to_string))
+            .collect();
+        assert!(
+            utc_times.len() >= 2,
+            "expected at least 2 UTCTime fields (notBefore/notAfter), got {utc_times:?}"
+        );
+        assert!(
+            utc_times[1] > utc_times[0],
+            "notAfter ({}) must be strictly after notBefore ({})",
+            utc_times[1],
+            utc_times[0]
+        );
+        assert!(
+            utc_times[1].starts_with(&tag_early) || utc_times[1].starts_with(&tag_late),
+            "notAfter ({}) must match +365d date ({tag_early} or {tag_late})",
+            utc_times[1]
+        );
     }
 
     #[test]

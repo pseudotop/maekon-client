@@ -22,6 +22,7 @@ pub enum ReviewFailure {
     ItemMismatch,
     ArithmeticMismatch,
     InvalidRequest,
+    SavedCopyChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -116,6 +117,57 @@ pub struct QuoteReview {
     pub claimed_total_source: CellSource,
     pub difference: i64,
     pub status: ReviewStatus,
+}
+
+/// Native evidence for a single supplier unit price. Never accept this from a renderer.
+#[derive(PartialEq, Eq)]
+pub struct UnitPriceSource {
+    pub case_id: String,
+    pub request_revision: String,
+    pub quote_revision: String,
+    pub request_sha256: String,
+    pub quote_sha256: String,
+    pub item_code: String,
+    pub quantity: u64,
+    pub unit: QuantityUnit,
+    pub currency: &'static str,
+    pub unit_price: u64,
+    pub cell: CellSource,
+}
+
+impl QuoteReview {
+    /// The row index addresses the reviewed quote order, independent of worksheet layout.
+    pub fn unit_price_source(&self, index: usize) -> Result<UnitPriceSource, ReviewFailure> {
+        if self.status != ReviewStatus::Match || self.claimed_total != self.total {
+            return Err(ReviewFailure::ArithmeticMismatch);
+        }
+        let row = self.lines.get(index).ok_or(ReviewFailure::InvalidRequest)?;
+        if self
+            .lines
+            .iter()
+            .filter(|l| l.item_code == row.item_code)
+            .count()
+            != 1
+        {
+            return Err(ReviewFailure::AmbiguousEvidence);
+        }
+        Ok(UnitPriceSource {
+            case_id: self.case_id.clone(),
+            request_revision: self.request_revision.clone(),
+            quote_revision: self.quote_revision.clone(),
+            request_sha256: self.request_sha256.clone(),
+            quote_sha256: self.quote_sha256.clone(),
+            item_code: row.item_code.clone(),
+            quantity: row.quantity,
+            unit: row.unit,
+            currency: self.currency,
+            unit_price: row.unit_price,
+            cell: CellSource {
+                sheet: row.quote_source.sheet.clone(),
+                cell: row.quote_source.unit_price.clone(),
+            },
+        })
+    }
 }
 
 /// Independently sum source quantities and prices, then round 10% VAT half up.

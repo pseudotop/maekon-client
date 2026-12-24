@@ -1,5 +1,20 @@
 //! Workflow Intelligence.
 
+pub mod agent_fleet_fusion;
+#[cfg(test)]
+mod agent_fleet_tests;
+pub mod concurrency_simulator;
+#[cfg(test)]
+mod concurrency_simulator_tests;
+
+pub use agent_fleet_fusion::{
+    fuse_foreground_and_fleet, AgentFleetContentionPattern, AgentFleetFusionReport,
+    AgentFleetSegment, ForegroundFocusSnapshot,
+};
+pub use concurrency_simulator::{
+    simulate_concurrency_policies, ConcurrencyPolicyKind, CounterfactualConcurrencyRecommendation,
+};
+
 use chrono::{DateTime, Utc};
 use maekon_core::models::work_session::AppCategory;
 use std::collections::{HashMap, HashSet};
@@ -70,7 +85,7 @@ struct PlaybookStats {
     representative_intents: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlaybookSignal {
     pub description: String,
     pub confidence: f32,

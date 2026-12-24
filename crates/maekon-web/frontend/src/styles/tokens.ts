@@ -132,10 +132,25 @@ export const motion = {
 } as const
 
 export const elevation = {
-  dropdown: 'shadow-lg z-dropdown',
-  dialog: 'shadow-xl z-dialog',
-  overlay: 'shadow-2xl z-overlay',
-  tooltip: 'shadow-md z-tooltip',
+  dropdown: 'shadow-lg z-dropdown lumina-card',
+  dialog: 'shadow-xl z-dialog lumina-card-hero',
+  overlay: 'shadow-2xl z-overlay lumina-card-hero',
+  tooltip: 'shadow-md z-tooltip lumina-card',
+} as const
+
+export const machined = {
+  card: 'lumina-card bg-surface-elevated',
+  hero: 'lumina-card-hero bg-surface-elevated',
+  well: 'lumina-well rounded-lg',
+  tactile: 'lumina-btn-tactile',
+  kbd: 'lumina-kbd inline-flex items-center justify-center rounded bg-surface-elevated px-1.5 py-0.5 text-[11px] font-mono font-medium text-content-secondary',
+  iconTile: {
+    sm: 'inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-inset text-content-strong lumina-well',
+    md: 'inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface-inset text-content-strong lumina-well',
+    lg: 'inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-surface-inset text-content-strong lumina-well',
+  },
+  statusDot: 'inline-block h-1.5 w-1.5 shrink-0 rounded-full',
+  tabular: 'lumina-tabular',
 } as const
 
 export const iconSize = {
@@ -246,8 +261,8 @@ export const layout = {
   },
   commandPalette: {
     position: 'pt-[15vh]',
-    overlay: 'bg-black/50',
-    bg: 'bg-surface-overlay',
+    overlay: 'bg-black/50 backdrop-blur-sm',
+    bg: 'bg-surface-overlay lumina-card-hero',
     border: 'border border-muted',
     shadow: 'shadow-2xl',
     width: 'w-full max-w-xl',

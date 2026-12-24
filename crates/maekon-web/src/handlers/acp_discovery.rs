@@ -9,6 +9,7 @@ use axum::{extract::State, Json};
 use maekon_api_contracts::ai_providers::{
     AcpSurfaceDiscovery, AcpSurfaceDiscoveryRequest, DEFAULT_ACP_DISCOVERY_SURFACE_ID,
 };
+use maekon_core::acp_mode_policy::retain_approval_keeping_modes;
 
 use crate::error::ApiError;
 use crate::services::web_contexts::AcpDiscoveryWebContext;
@@ -32,7 +33,9 @@ pub async fn discover_acp_surface(
     })?;
 
     let surface_id = resolve_surface_id(request.surface_id.as_deref());
-    let discovery = port.discover_surface(surface_id).await?;
+    let mut discovery = port.discover_surface(surface_id).await?;
+    // #14325: offer only the modes a new session would apply.
+    retain_approval_keeping_modes(&mut discovery);
     Ok(Json(discovery))
 }
 
@@ -95,12 +98,19 @@ mod tests {
                 model_id: "gemini-4-neon-high".to_string(),
                 name: "Gemini 4 Neon (High)".to_string(),
             }],
-            current_mode_id: Some("default".to_string()),
-            available_modes: vec![AcpModeOption {
-                id: "default".to_string(),
-                name: "Default".to_string(),
-                description: None,
-            }],
+            current_mode_id: Some("bypassPermissions".to_string()),
+            available_modes: vec![
+                AcpModeOption {
+                    id: "default".to_string(),
+                    name: "Default".to_string(),
+                    description: None,
+                },
+                AcpModeOption {
+                    id: "bypassPermissions".to_string(),
+                    name: "Bypass Permissions".to_string(),
+                    description: None,
+                },
+            ],
             config_options: vec![AcpConfigOption {
                 id: "thought_level".to_string(),
                 name: "Thinking Level".to_string(),
@@ -185,6 +195,14 @@ mod tests {
         assert_eq!(parsed.surface_id, DEFAULT_ACP_DISCOVERY_SURFACE_ID);
         assert_eq!(parsed.available_models.len(), 1);
         assert_eq!(parsed.config_options[0].id, "thought_level");
+        // #14325: a mode that skips approvals is never offered or preselected.
+        let modes: Vec<&str> = parsed
+            .available_modes
+            .iter()
+            .map(|mode| mode.id.as_str())
+            .collect();
+        assert_eq!(modes, ["default"]);
+        assert_eq!(parsed.current_mode_id, None);
     }
 
     #[tokio::test]

@@ -57,6 +57,20 @@ impl LocalLlmSession {
 #[async_trait]
 impl ConversationSession for LocalLlmSession {
     async fn send_message(&self, message: &SessionMessage) -> Result<ResponseStream, CoreError> {
+        use maekon_core::config_manager::{AiEgress, AiTransport};
+        let url = format!("{}/api/chat", self.base_url);
+        let client = match AiEgress::Llm.check(&url)? {
+            AiTransport::Unmanaged => self.http_client.clone(),
+            AiTransport::Managed => reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .connect_timeout(super::types::OLLAMA_CONNECT_TIMEOUT)
+                .read_timeout(super::types::OLLAMA_READ_TIMEOUT)
+                .build()
+                .map_err(|_| CoreError::Network {
+                    code: maekon_core::error_codes::NetworkCode::Generic,
+                    message: "Cannot build managed chat client".into(),
+                })?,
+        };
         // #7574: acquire the turn guard before any history mutation so a
         // concurrent second `send_message` call blocks until this turn's
         // stream is fully drained/dropped, instead of racing on `history`.
@@ -87,7 +101,6 @@ impl ConversationSession for LocalLlmSession {
             history.iter().map(ollama_message_payload).collect()
         };
 
-        let url = format!("{}/api/chat", self.base_url);
         let body = serde_json::json!({
             "model": self.model,
             "messages": messages,
@@ -102,7 +115,7 @@ impl ConversationSession for LocalLlmSession {
             "sending Ollama chat request"
         );
 
-        let send_result = self.http_client.post(&url).json(&body).send().await;
+        let send_result = client.post(&url).json(&body).send().await;
 
         let response = match send_result {
             Ok(response) => response,

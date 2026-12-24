@@ -1,9 +1,8 @@
 //! The Skill Pack activation resolver (ADR-029 §6/§10, #8588).
 //!
-//! One pure function decides every activation. Keeping it pure and total means
-//! the fail-closed ordering is testable without a database, a registry, or a
-//! network — and that there is exactly one place where "may this text become an
-//! instruction?" is answered.
+//! Eligibility and activation share one pure set of trust gates. Advisory queries
+//! can inspect eligibility without inventing a user selection or producing an
+//! instruction. Only explicit activation can construct an active skill.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -46,19 +45,89 @@ pub struct SkillActivationRequest<'a> {
     pub lifetime_secs: i64,
 }
 
-/// Resolve an activation, failing closed at the first unmet gate.
+/// Current, caller-observed inputs for an advisory eligibility check.
 ///
-/// Gate order is deliberate and load-bearing: trust of the owning package is
-/// settled before the body is even hashed, and capabilities are resolved last so
-/// a capability decision is never recorded for a package that was never
-/// trustworthy in the first place.
-pub fn resolve_activation(request: SkillActivationRequest<'_>) -> SkillActivationOutcome {
-    let entry = request.entry;
+/// The caller must bind the catalog entry, owning install, availability and
+/// effective grants to the same verified registry snapshot. This pure function
+/// does not read a registry or authenticate a caller-supplied availability.
+/// There is no selection or activation lifetime in this request.
+#[derive(Debug, Clone, Copy)]
+pub struct SkillEligibilityRequest<'a> {
+    /// Verified catalog entry for the candidate.
+    pub entry: &'a SkillPackEntry,
+    /// Current install record for the owning package.
+    pub install: &'a ExtensionInstall,
+    /// Current manifest trust/policy verdict for that package.
+    pub availability: &'a Availability,
+    /// Actual body bytes to bound and compare with the catalog digest.
+    pub presented_body: &'a str,
+    /// Current capability intersection, never grants proposed by a model.
+    pub effective_grants: &'a EffectiveGrants,
+    /// Full catalog graph for cycle/depth validation.
+    pub reference_graph: &'a BTreeMap<String, Vec<String>>,
+}
 
-    // Gate 1 — nothing was selected. Benign: the caller runs with no skill.
+/// Advisory verdict about the supplied snapshot, never activation authority.
+///
+/// Contains neither a body nor an `ActiveSkill`/`TrustedInstruction`. It is not
+/// a durable approval: callers must re-read and revalidate after an asynchronous
+/// recommendation, and execution still requires normal explicit activation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub enum SkillEligibilityOutcome {
+    /// All gates passed for this snapshot; optional capabilities may be withheld.
+    Eligible {
+        /// Resolution of declared capabilities only.
+        decisions: Vec<CapabilityDecision>,
+    },
+    /// First failing gate, with decisions only if capabilities were reached.
+    Blocked {
+        /// Exact reason for rejecting this snapshot.
+        reason: SkillBlockedReason,
+        /// Declared-capability decisions; empty for an earlier trust/body gate.
+        decisions: Vec<CapabilityDecision>,
+    },
+}
+
+/// Resolve an activation, retaining explicit selection as the first gate.
+pub fn resolve_activation(request: SkillActivationRequest<'_>) -> SkillActivationOutcome {
     let Some(selection) = request.selection else {
-        return blocked(SkillBlockedReason::NoSelection);
+        return SkillActivationOutcome::Blocked {
+            reason: SkillBlockedReason::NoSelection,
+            decisions: Vec::new(),
+        };
     };
+    match resolve_eligibility(SkillEligibilityRequest {
+        entry: request.entry,
+        install: request.install,
+        availability: request.availability,
+        presented_body: request.presented_body,
+        effective_grants: request.effective_grants,
+        reference_graph: request.reference_graph,
+    }) {
+        SkillEligibilityOutcome::Eligible { decisions } => {
+            SkillActivationOutcome::Activated(Box::new(build_active_skill(
+                request.entry,
+                selection.clone(),
+                request.presented_body.to_string(),
+                decisions,
+                request.now,
+                request.lifetime_secs,
+            )))
+        }
+        SkillEligibilityOutcome::Blocked { reason, decisions } => {
+            SkillActivationOutcome::Blocked { reason, decisions }
+        }
+    }
+}
+
+/// Check current eligibility without selecting or activating a skill.
+///
+/// Gate order matches activation: package trust precedes body hashing, then
+/// reference bounds, then capability decisions. Only the explicit-selection
+/// gate belongs to activation. Success here does not authorize execution.
+pub fn resolve_eligibility(request: SkillEligibilityRequest<'_>) -> SkillEligibilityOutcome {
+    let entry = request.entry;
 
     // Gate 2 — the owning package must clear every §10 availability gate. This
     // is where an unverified signature, an untrusted publisher, an incompatible
@@ -154,7 +223,7 @@ pub fn resolve_activation(request: SkillActivationRequest<'_>) -> SkillActivatio
             CapabilityOutcome::Withheld { grant } => *grant,
             CapabilityOutcome::Granted => CapabilityGrant::NotRequested,
         };
-        return SkillActivationOutcome::Blocked {
+        return SkillEligibilityOutcome::Blocked {
             reason: SkillBlockedReason::RequiredCapabilityMissing {
                 capability: missing.capability.clone(),
                 grant,
@@ -163,14 +232,7 @@ pub fn resolve_activation(request: SkillActivationRequest<'_>) -> SkillActivatio
         };
     }
 
-    SkillActivationOutcome::Activated(Box::new(build_active_skill(
-        entry,
-        selection.clone(),
-        request.presented_body.to_string(),
-        decisions,
-        request.now,
-        request.lifetime_secs,
-    )))
+    SkillEligibilityOutcome::Eligible { decisions }
 }
 
 /// Classify every declared capability against the effective grants.
@@ -315,8 +377,8 @@ impl StoredActivation {
 }
 
 /// Shorthand for a block with no capability decisions recorded yet.
-fn blocked(reason: SkillBlockedReason) -> SkillActivationOutcome {
-    SkillActivationOutcome::Blocked {
+fn blocked(reason: SkillBlockedReason) -> SkillEligibilityOutcome {
+    SkillEligibilityOutcome::Blocked {
         reason,
         decisions: Vec::new(),
     }

@@ -21,6 +21,9 @@ const LOCALES: Record<string, JsonRecord> = { en, ko, ja, 'zh-CN': zhCN, es }
 const REQUIRED = [
   'action',
   'description',
+  'restartAction',
+  'restartFailed',
+  'restartSaveFirst',
   'result.budgetExhausted',
   'result.consentRequired',
   'result.failed',

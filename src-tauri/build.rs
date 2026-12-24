@@ -124,6 +124,7 @@ const APP_COMMANDS: &[&str] = &[
     "get_tray_geometry",
     "simulate_tray_action",
     "request_app_quit",
+    "request_app_restart",
     "get_consent",
     "set_consent",
     "withdraw_consent",

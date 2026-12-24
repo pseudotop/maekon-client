@@ -111,7 +111,7 @@ expect_used = "warn"
 
 [workspace.package]
 edition = "2021"
-version = "0.0.1-rc.13"
+version = "0.0.1-rc.14"
 license = "Apache-2.0"
 # #11339: 1.88.0 was declared for jsonwebtoken 11.0.0 (#9375) and stayed there
 # long after the lockfile stopped honouring it. Nothing verified the claim — no
@@ -144,14 +144,14 @@ tokio = { version = "1", features = ["full"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
-# HTTP 클라이언트 (native-tls로 ring 의존성 회피)
-reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "stream", "native-tls", "form", "multipart"] }
+# HTTP client (ADR-099 D2: rustls + aws-lc-rs + rustls-platform-verifier for hybrid TLS 1.3 X25519MLKEM768)
+reqwest = { version = "0.13", default-features = false, features = ["json", "gzip", "stream", "rustls", "form", "multipart"] }
 
 # SSE 수신 스트림 파서
 eventsource-stream = "0.2"
 
-# WebSocket (native-tls로 ring 의존성 회피)
-tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+# WebSocket (ADR-099 D2: rustls with OS native roots; aws-lc-rs provider installed at connect)
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 
 # 시스템 모니터링
 # #11339: unpinned. 0.39.x declares `rust_version = 1.95`, which the workspace
@@ -279,6 +279,8 @@ jsonwebtoken = { version = "11", features = ["aws_lc_rs"] }
 notify = "8"
 notify-debouncer-mini = "0.7"
 rustls = "0.23"
+# OS certificate verifier for rustls clients outside reqwest (#14297).
+rustls-platform-verifier = "0.7"
 time = "0.3"
 tokio-rustls = "0.26"
 ulid = "3"

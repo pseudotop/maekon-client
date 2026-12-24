@@ -15,6 +15,7 @@ use maekon_core::config::CredentialBackendKind;
 use maekon_core::config_manager::ConfigManager;
 use maekon_core::ports::acp_discovery::AcpSurfaceDiscoveryPort;
 use maekon_core::ports::adaptive_search::AdaptiveSearchPort;
+use maekon_core::ports::agent_fleet::AgentFleetTelemetryPort;
 use maekon_core::ports::audit_chain_verifier::AuditChainVerifierPort;
 use maekon_core::ports::audit_log::AuditLogPort;
 use maekon_core::ports::automation::AutomationPort;
@@ -266,6 +267,10 @@ pub struct AnalysisState {
     pub override_store: Option<Arc<dyn OverrideStore>>,
     pub recluster_requested: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub coaching_engine: Option<Arc<dyn CoachingPort>>,
+    /// #14407 (MK-SYSOPT-01.4): optional local read-only agent-fleet telemetry
+    /// port gated on `CONS-PC02` (`activity_pattern_learning`). `None` leaves
+    /// `GET /api/dashboard/day` unchanged for full backward compatibility.
+    pub agent_fleet_telemetry: Option<Arc<dyn AgentFleetTelemetryPort>>,
 }
 
 /// Session management — conversation sessions + pomodoro.

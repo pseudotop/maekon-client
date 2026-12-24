@@ -1,47 +1,53 @@
+@import "../styles/lumina-tokens.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
-/* Design tokens required by overlay-only windows. */
+/*
+ * Fallback baseline tokens for static raw-file assertions (see overlay/App.test.tsx).
+ * Active theme overrides (:root[data-theme="..."], :root.dark) come from lumina-tokens.css
+ * with higher selector specificity (0,2,0).
+ */
 :root {
-  --brand: 13 148 136;
-  --brand-hover: 15 118 110;
-  --brand-text: 13 148 136;
-  --brand-signal: 20 184 166;
-  --brand-bar: 13 148 136;
+  --brand: 28 25 23;
+  --brand-hover: 41 37 36;
+  --brand-text: 28 25 23;
+  --brand-signal: 87 83 78;
+  --brand-bar: 28 25 23;
 
-  --surface-base: 255 255 255;
-  --surface-elevated: 241 245 249;
-  --surface-muted: 226 232 240;
-  --surface-inset: 248 250 252;
-  --surface-sunken: 248 250 252;
-  --surface-overlay: 255 255 255;
+  --surface-base: 253 252 249;
+  --surface-elevated: 255 255 255;
+  --surface-muted: 237 233 226;
+  --surface-inset: 243 240 234;
+  --surface-sunken: 250 248 244;
+  --surface-overlay: 255 254 251;
 
-  --content: 15 23 42;
-  --content-secondary: 71 85 105;
-  --content-tertiary: 100 116 139;
+  --content: 24 22 20;
+  --content-secondary: 87 83 78;
+  --content-tertiary: 120 113 108;
   --content-inverse: 255 255 255;
-  --content-muted: 148 163 184;
-  --content-strong: 51 65 85;
+  --content-muted: 140 133 127;
+  --content-strong: 41 37 36;
 
-  --border: 203 213 225;
-  --border-muted: 226 232 240;
-  --border-strong: 148 163 184;
+  --border: 214 211 205;
+  --border-muted: 231 227 220;
+  --border-strong: 168 162 158;
 
-  --semantic-success: 22 163 74;
+  --semantic-success: 21 128 61;
   --semantic-warning: 180 83 9;
-  --semantic-error: 220 38 38;
-  --semantic-info: 37 99 235;
-  --semantic-error-hover: 185 28 28;
-  --semantic-warning-hover: 217 119 6;
+  --semantic-error: 185 28 28;
+  --semantic-info: 29 78 216;
+  --semantic-error-hover: 153 27 27;
+  --semantic-warning-hover: 146 64 14;
 
-  --status-connected: 34 197 94;
-  --status-connecting: 234 179 8;
-  --status-disconnected: 100 116 139;
-  --status-error: 239 68 68;
+  --status-connected: 22 163 74;
+  --status-connecting: 217 119 6;
+  --status-disconnected: 120 113 108;
+  --status-error: 220 38 38;
 
-  --hover: 241 245 249;
-  --active: 226 232 240;
+  --hover: 243 240 234;
+  --active: 231 227 220;
 }
 
 /* TrackingBorder blink animation — inline styles reference this keyframe */

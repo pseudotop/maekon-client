@@ -19,6 +19,8 @@ maekon-network/src/
 ├── lib.rs                  # 크레이트 루트
 ├── auth.rs                 # TokenManager - JWT 인증
 ├── http_client.rs          # HttpApiClient - REST API
+├── user_context.rs         # 서버 /api/v1/user-context 경로의 주소와 JSON
+├── server_session.rs       # ServerSession, SessionStream - 서버에 연 세션
 ├── sse_client.rs           # SseStreamClient - SSE 수신
 ├── compression.rs          # AdaptiveCompressor
 ├── batch_uploader.rs       # BatchUploader - 배치 전송
@@ -98,9 +100,30 @@ pub struct HttpApiClient {
 **엔드포인트**:
 | 메서드 | 경로 | 설명 |
 |--------|------|------|
-| POST | `/user_context/contexts` | 컨텍스트 업로드 |
-| POST | `/user_context/frames` | 프레임 배치 업로드 |
-| POST | `/suggestions/{id}/feedback` | 제안 피드백 |
+| POST | `/api/v1/user-context/sessions/` | 세션 열기 |
+| POST | `/api/v1/user-context/sessions/{id}/heartbeat` | 세션 유지 |
+| DELETE | `/api/v1/user-context/sessions/{id}` | 세션 종료 |
+| POST | `/api/v1/user-context/batches/` | 이벤트 업로드 |
+| POST | `/api/v1/user-context/suggestions/feedback` | 제안 피드백 |
+
+`tests/fixtures/user_context_requests.json`에 경로마다 요청이 하나씩 있고, 스트림을 여는 요청도
+있다. 이 크레이트의 시험은 앱이 보내는 요청을 이 파일과 비교하고, 서버의 시험은 같은 요청을 실제
+라우터에 보낸다.
+
+서버가 이벤트를 저장했다고 답해야 업로드가 끝난 것으로 본다. 서버는 하나도 저장하지 못했을 때도
+200으로 답한다.
+
+### ServerSession, SessionStream (server_session.rs)
+
+앱은 실행할 때마다 자기 실행에 이름을 붙인다. 서버는 자기가 연 세션만 알고, 하트비트가 한 시간
+동안 없으면 세션을 닫는다. 모르는 세션의 하트비트와 스트림에는 404로 답하고, 실행의 이름으로 올린
+이벤트는 서버의 어느 세션에도 속하지 않는다. `ServerSession`(`ApiClient` 포트)과
+`SessionStream`(`SseClient` 포트)이 그 사이에 있어서 앱의 나머지는 실행의 이름만 쓴다.
+
+- 첫 업로드나 하트비트가 세션을 연다. 둘 다 사용자가 자료를 보내는 데 동의한 뒤에만 나간다.
+  스트림은 동의를 확인하지 않으므로 세션을 기다리기만 하고 직접 열지 않는다.
+- 하트비트나 스트림이 404를 받거나 다른 사람이 로그인하면 다음 업로드나 하트비트가 새 세션을 열고,
+  스트림도 그 세션으로 옮겨 간다.
 
 ### SseStreamClient (sse_client.rs)
 

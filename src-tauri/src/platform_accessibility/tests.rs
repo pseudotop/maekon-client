@@ -294,4 +294,168 @@ mod tests {
         assert!(!json.contains("user@example.com"));
         assert!(!json.contains("Save user"));
     }
+
+    #[test]
+    fn authorized_accessibility_finder_blocks_find_and_scene_when_privacy_mode_active() {
+        use maekon_core::error_codes::PermissionCode;
+        use maekon_core::models::context::WindowBounds;
+        use maekon_core::ports::vision::{
+            CaptureAccess, CaptureObservationError, CaptureObserver, CaptureScene, CaptureWindow,
+        };
+        use maekon_vision::capture_authority::{CaptureEnvironment, LiveCaptureAuthority};
+
+        struct StaticObserver;
+        impl CaptureObserver for StaticObserver {
+            fn check_permission(&self) -> Result<(), CaptureObservationError> {
+                Ok(())
+            }
+            fn observe(
+                &self,
+                _display_id: Option<u32>,
+            ) -> Result<CaptureScene, CaptureObservationError> {
+                let bounds = WindowBounds {
+                    x: 0,
+                    y: 0,
+                    width: 1280,
+                    height: 720,
+                };
+                let fg = CaptureWindow {
+                    native_id: 7,
+                    pid: 99,
+                    app_name: "Notes".to_string(),
+                    title: "Draft".to_string(),
+                    bounds,
+                };
+                Ok(CaptureScene {
+                    foreground: fg.clone(),
+                    display_id: 1,
+                    display_bounds: bounds,
+                    windows: vec![fg],
+                })
+            }
+        }
+
+        let fixture =
+            crate::commands::capture_status::tests::PauseFixture::with_config_manager(true);
+        let config_manager = fixture
+            .state
+            .config_manager
+            .clone()
+            .expect("fixture provides live ConfigManager");
+        let consent = fixture
+            .state
+            .capture
+            .consent_manager
+            .clone()
+            .expect("fixture provides ConsentManager");
+        let authority = Arc::new(LiveCaptureAuthority::new(
+            config_manager.clone(),
+            consent,
+            fixture.state.capture_pause_state.clone(),
+            Arc::new(StaticObserver),
+            Arc::new(|| CaptureEnvironment {
+                now: chrono::Local::now(),
+                battery_saver_active: false,
+            }),
+        ));
+
+        let raw_finder = PlatformAccessibilityElementFinder {
+            pii_filter_level: PiiFilterLevel::Strict,
+            capture_authority: Some(authority.clone()),
+        };
+        let prior_permit = raw_finder
+            .authorize_capture()
+            .expect("authorization succeeds before Privacy Mode")
+            .expect("capture authority is attached");
+        assert_eq!(
+            prior_permit
+                .check(CaptureAccess::CurrentScene)
+                .expect("prior permit succeeds while Privacy Mode is off"),
+            ()
+        );
+
+        // Turn Privacy Mode on: both ElementFinder entry points must reject
+        // before spawning any platform accessibility subprocess.
+        config_manager
+            .update_with(|cfg| {
+                cfg.vision.privacy_mode = true;
+                Ok(())
+            })
+            .expect("enable privacy mode");
+
+        let finder = create_authorized_platform_accessibility_finder(
+            PiiFilterLevel::Strict,
+            Some(authority),
+        );
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        let (find_err, scene_err) = rt.block_on(async {
+            let find_err = finder
+                .find_element(Some("Save"), None, None)
+                .await
+                .expect_err("find_element must be blocked when Privacy Mode is active");
+            let scene_err = finder
+                .analyze_scene(Some("Notes"), None)
+                .await
+                .expect_err("analyze_scene must be blocked when Privacy Mode is active");
+            (find_err, scene_err)
+        });
+        assert!(
+            matches!(
+                find_err,
+                CoreError::PermissionDenied {
+                    code: PermissionCode::PrivacyDenied,
+                    ..
+                }
+            ),
+            "expected PrivacyDenied from find_element, got {find_err:?}"
+        );
+
+        assert!(
+            matches!(
+                scene_err,
+                CoreError::PermissionDenied {
+                    code: PermissionCode::PrivacyDenied,
+                    ..
+                }
+            ),
+            "expected PrivacyDenied from analyze_scene, got {scene_err:?}"
+        );
+
+        // Toggle Privacy Mode back off (false -> true -> false):
+        // the prior permit stays permanently revoked, while a fresh authorization succeeds.
+        config_manager
+            .update_with(|cfg| {
+                cfg.vision.privacy_mode = false;
+                Ok(())
+            })
+            .expect("disable privacy mode");
+
+        let revoked_err = prior_permit
+            .check(CaptureAccess::CurrentScene)
+            .expect_err("false->true->false toggle must never revive a pre-privacy-mode permit");
+        assert!(
+            matches!(
+                revoked_err,
+                CoreError::PermissionDenied {
+                    code: PermissionCode::PrivacyDenied,
+                    ..
+                }
+            ),
+            "expected PrivacyDenied for revoked permit, got {revoked_err:?}"
+        );
+
+        let fresh_permit = raw_finder
+            .authorize_capture()
+            .expect("fresh authorization succeeds after Privacy Mode release")
+            .expect("capture authority is attached");
+        assert_eq!(
+            fresh_permit
+                .check(CaptureAccess::CurrentScene)
+                .expect("fresh permit succeeds after Privacy Mode release"),
+            ()
+        );
+    }
 }

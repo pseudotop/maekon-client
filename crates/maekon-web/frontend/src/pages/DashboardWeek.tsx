@@ -12,6 +12,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchCurrentDigest, fetchSummary } from '../api/client'
 import type { DailySummary, WeeklyDigest } from '../api/contracts'
 import CaptureProcessingStatus, { hasCapturedActivity } from '../components/CaptureProcessingStatus'
+import { OVERVIEW_SIBLING_TABS, ResponsiveSubTabs } from '../components/shell/ResponsiveSubTabs'
 import { Card, CardContent, CardTitle, Skeleton } from '../components/ui'
 import { workTypeLabel } from '../features/activityLabels'
 import { colors, iconSize, typography } from '../styles/tokens'
@@ -109,7 +110,8 @@ export default function DashboardWeek() {
 
   if (!digest) {
     return (
-      <div className="p-4">
+      <div className="space-y-4 p-4">
+        <ResponsiveSubTabs routePath="/" extraItems={OVERVIEW_SIBLING_TABS} />
         <Card variant="default" padding="md">
           <CardTitle>{t('week.title', 'Weekly Digest')}</CardTitle>
           <CardContent>
@@ -139,6 +141,8 @@ export default function DashboardWeek() {
           <span className="rounded bg-surface-muted px-2 py-0.5 text-xs">{t('week.stale', 'Last available week')}</span>
         )}
       </div>
+
+      <ResponsiveSubTabs routePath="/" extraItems={OVERVIEW_SIBLING_TABS} />
 
       {analysisPending && <CaptureProcessingStatus summary={rawTodaySummary} />}
 

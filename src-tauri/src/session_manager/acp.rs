@@ -24,6 +24,10 @@ use std::sync::Arc;
 use tracing::{info, warn};
 
 use maekon_api_contracts::provider_specs;
+#[cfg(any(feature = "analysis", test))]
+use maekon_core::acp_mode_policy::mode_to_apply;
+#[cfg(any(feature = "analysis", test))]
+use maekon_core::config::{AiSessionConfig, ExternalApiEndpoint};
 use maekon_core::error::CoreError;
 use maekon_core::models::ai_session::SessionConfig;
 use maekon_core::ports::conversation_session::ConversationSession;
@@ -50,6 +54,51 @@ fn resolve_acp_cwd(configured: Option<&str>) -> String {
 #[cfg(any(feature = "analysis", test))]
 fn acp_provider_name(tool_id: &str) -> String {
     format!("subprocess-{tool_id}")
+}
+
+/// CLI options saved in Settings that a new ACP session starts with (#14325).
+#[cfg(any(feature = "analysis", test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SavedAcpOptions {
+    model: Option<String>,
+    mode: Option<String>,
+    thought_level: Option<String>,
+    /// A mode was saved but would let the CLI act without asking.
+    mode_refused: bool,
+}
+
+/// The saved model applies only to the CLI it was picked for. The saved mode
+/// applies only when it keeps the CLI asking before it acts.
+#[cfg(any(feature = "analysis", test))]
+fn saved_acp_options(
+    session: &AiSessionConfig,
+    llm_api: Option<&ExternalApiEndpoint>,
+    surface_id: &str,
+) -> SavedAcpOptions {
+    let model = llm_api
+        .filter(|endpoint| {
+            endpoint
+                .surface_id
+                .as_deref()
+                .is_some_and(|saved| saved.eq_ignore_ascii_case(surface_id))
+        })
+        .and_then(|endpoint| non_blank(endpoint.model.as_deref()));
+    let mode = mode_to_apply(session.acp_mode.as_deref()).map(str::to_string);
+    let mode_refused = mode.is_none() && non_blank(session.acp_mode.as_deref()).is_some();
+    SavedAcpOptions {
+        model,
+        mode,
+        thought_level: non_blank(session.acp_thought_level.as_deref()),
+        mode_refused,
+    }
+}
+
+#[cfg(any(feature = "analysis", test))]
+fn non_blank(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 impl SessionManagerImpl {
@@ -108,11 +157,24 @@ impl SessionManagerImpl {
                 title: "Maekon".to_string(),
                 version: env!("CARGO_PKG_VERSION").to_string(),
             };
+            let saved = saved_acp_options(
+                &self.config,
+                self.context_assembler
+                    .as_ref()
+                    .and_then(|context| context.ai_provider().llm_api.as_ref()),
+                &surface.surface_id,
+            );
+            if saved.mode_refused {
+                warn!(
+                    surface_id = %surface.surface_id,
+                    "saved ACP mode would let the CLI act without asking; keeping the agent default (#14325)"
+                );
+            }
             let acp_config = AcpSessionConfig {
                 cwd: resolve_acp_cwd(config.cwd.as_deref()),
-                model: config.model.clone(),
-                mode: None,
-                thought_level: None,
+                model: config.model.clone().or(saved.model),
+                mode: saved.mode,
+                thought_level: saved.thought_level,
                 provider_name: acp_provider_name(&transport.tool_id),
             };
 
@@ -157,7 +219,7 @@ mod tests {
     use crate::session_manager::SessionManagerImpl;
     use crate::subprocess_provider::DetectedSubprocessCli;
 
-    use super::{acp_provider_name, resolve_acp_cwd};
+    use super::{acp_provider_name, resolve_acp_cwd, saved_acp_options, SavedAcpOptions};
 
     struct NoopAudit;
 
@@ -241,6 +303,68 @@ mod tests {
             acp_provider_name("antigravity_acp"),
             "subprocess-antigravity_acp"
         );
+    }
+
+    fn saved_endpoint(surface_id: &str, model: &str) -> maekon_core::config::ExternalApiEndpoint {
+        maekon_core::config::ExternalApiEndpoint {
+            endpoint: String::new(),
+            api_key: String::new(),
+            model: Some(model.to_string()),
+            timeout_secs: 30,
+            provider_type: maekon_core::config::AiProviderType::default(),
+            surface_id: Some(surface_id.to_string()),
+            credential: None,
+        }
+    }
+
+    #[test]
+    fn saved_acp_options_apply_the_model_only_to_its_own_cli() {
+        let agy = "provider_surface.google.antigravity_acp";
+        let session = AiSessionConfig {
+            acp_mode: Some(" plan ".to_string()),
+            acp_thought_level: Some(" high ".to_string()),
+            ..AiSessionConfig::default()
+        };
+        let same = saved_endpoint("PROVIDER_SURFACE.GOOGLE.ANTIGRAVITY_ACP", " gemini-4-neon ");
+        assert_eq!(
+            saved_acp_options(&session, Some(&same), agy),
+            SavedAcpOptions {
+                model: Some("gemini-4-neon".to_string()),
+                mode: Some("plan".to_string()),
+                thought_level: Some("high".to_string()),
+                mode_refused: false,
+            }
+        );
+
+        let other = saved_endpoint("provider_surface.openai.direct_api", "gpt-6-sol");
+        assert_eq!(saved_acp_options(&session, Some(&other), agy).model, None);
+        assert_eq!(saved_acp_options(&session, None, agy).model, None);
+        let blank = saved_endpoint(agy, "   ");
+        assert_eq!(saved_acp_options(&session, Some(&blank), agy).model, None);
+    }
+
+    #[test]
+    fn saved_acp_options_refuse_a_mode_that_skips_approvals() {
+        let agy = "provider_surface.google.antigravity_acp";
+        let refused = AiSessionConfig {
+            acp_mode: Some("bypassPermissions".to_string()),
+            ..AiSessionConfig::default()
+        };
+        let options = saved_acp_options(&refused, None, agy);
+        assert_eq!(options.mode, None);
+        assert!(options.mode_refused);
+
+        for unset in [None, Some("   ".to_string())] {
+            let session = AiSessionConfig {
+                acp_mode: unset,
+                acp_thought_level: Some("  ".to_string()),
+                ..AiSessionConfig::default()
+            };
+            assert_eq!(
+                saved_acp_options(&session, None, agy),
+                SavedAcpOptions::default()
+            );
+        }
     }
 
     #[tokio::test]

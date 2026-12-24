@@ -3,6 +3,8 @@
 //! Internal types (`TokenResponse`, `TokenState`) remain private to the `auth`
 //! module family.  Only `TokenManager` is re-exported from `auth/mod.rs`.
 
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use chrono::{DateTime, Duration, Utc};
 use maekon_core::error::CoreError;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,6 +70,16 @@ pub struct SessionSnapshot {
     pub identifier: Option<String>,
     pub organization_id: Option<String>,
     pub expires_at: Option<String>,
+}
+
+fn token_subject(token: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Claims {
+        sub: String,
+    }
+    let payload = token.split('.').nth(1)?;
+    let claims = URL_SAFE_NO_PAD.decode(payload).ok()?;
+    Some(serde_json::from_slice::<Claims>(&claims).ok()?.sub)
 }
 
 // ── TokenManager struct ───────────────────────────────────────────────────────
@@ -485,6 +497,16 @@ impl TokenManager {
             identifier: s.identifier.clone(),
             organization_id: s.organization_id.clone(),
         })
+    }
+
+    /// Id of the signed-in person, as the server wrote it into the access token.
+    ///
+    /// The signature is not checked, so use it only to tell the server who is
+    /// asking: the server reads the same token itself. `None` when nobody is
+    /// signed in or the token is not a JWT.
+    pub async fn user_id(&self) -> Option<String> {
+        let state = self.state.read().await;
+        token_subject(&state.as_ref()?.access_token)
     }
 
     // ── Token accessors ───────────────────────────────────────────────────────

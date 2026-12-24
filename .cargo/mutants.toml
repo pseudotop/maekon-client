@@ -46,9 +46,49 @@
 # the Linux mutants runners. The cross-platform and Unix `ManagedChild` logic in
 # `process_tree/mod.rs` stays measured, while `acp_transport_integration.rs`
 # verifies live child+grandchild Job Object reap natively on Windows.
+# The Windows host-pressure / WorkingSet Win32 FFI backend (#14404) is the same
+# platform-only gap: `windows_pressure/native.rs` is `#[cfg(target_os = "windows")]`
+# (`GlobalMemoryStatusEx` / `K32GetProcessMemoryInfo`) and is never compiled by
+# the Linux mutants runners. The pure conversion logic in `windows_pressure/mod.rs`
+# stays measured, while Windows CI runs its live native unit test.
+#
+# The capture-scene enumeration (#12018) combines both gaps.
+# `capture_observer/native.rs` holds one `observe_windows` per OS: the Linux
+# runners never compile the Windows and macOS versions, and the Linux version
+# needs the X server they do not have. `maekon-monitor/src/windows.rs` is
+# `#[cfg(target_os = "windows")]` Win32 FFI. What the app decides from the
+# enumerated windows stays measured in `capture_observer/mod.rs`
+# (`capture_scene_from_windows`) and in maekon-vision's `capture_authority`.
+#
+# The table reader of the price guidance (#14442) is the native_ocr kind of gap:
+# `accessibility/windows/table.rs` compiles only for Windows. Which elements form a table
+# stays measured in `accessibility/table_shape.rs`, and which cell is meant in maekon-core's
+# `price_cell.rs`. The same holds for its outline, `accessibility/windows/outline.rs`: the
+# picture stays measured in `accessibility/outline_shape.rs`, and when it may be shown in
+# maekon-core's `price_guidance.rs`. `tests/cell_outline.rs` checks the window on Windows.
+#
+# The focused UIA calls and native window queries (#14564) are Windows-only.
+# Focus, visibility, pattern choice, UTF-16 bounds and the extractor's PII
+# handling run in portable tests in windows/focus.rs and windows/mod.rs.
+#
+# The Windows file-handle and cloud-placeholder checks of the local course
+# evidence reader (#12066) are the same platform-only gap:
+# `course_evidence_reader/source_file/windows.rs` compiles only on Windows
+# (`CreateFileW` / `GetFinalPathNameByHandleW` / `FILE_ATTRIBUTE_RECALL_ON_*`).
+# The cross-platform reader, revision/span verification, and Unix file checks
+# in `course_evidence_reader.rs`, `source_file.rs`, and `source_file/unix.rs`
+# stay measured on the Linux mutants runners, while Windows CI runs the
+# native integration tests in `crates/maekon-storage/tests/course_evidence_reader.rs`.
 exclude_globs = [
     "crates/**/src/bin/*.rs",
+    "crates/maekon-monitor/src/capture_observer/native.rs",
+    "crates/maekon-monitor/src/windows.rs",
+    "crates/maekon-monitor/src/windows_pressure/native.rs",
     "crates/maekon-network/src/process_tree/windows.rs",
+    "crates/maekon-storage/src/course_evidence_reader/source_file/windows.rs",
+    "crates/maekon-vision/src/accessibility/windows/native_focus.rs",
+    "crates/maekon-vision/src/accessibility/windows/outline.rs",
+    "crates/maekon-vision/src/accessibility/windows/table.rs",
     "crates/maekon-vision/src/native_ocr/windows.rs",
     "crates/maekon-vision/src/native_ocr/macos.rs",
     "crates/maekon-vision/src/dirty_region/x11.rs",

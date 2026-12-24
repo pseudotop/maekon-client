@@ -1,57 +1,54 @@
+@import "./styles/lumina-tokens.css";
+
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
 
 /*
- * Design Token CSS Custom Properties
- * RGB triplets for Tailwind alpha support: rgb(var(--token) / <alpha-value>)
+ * Baseline light (:root = Warm Paper) and dark (.dark = Machined Obsidian) blocks
+ * kept inline for raw-file static contrast auditors (CRT-PRV-A11Y-003).
+ * Runtime multi-theme selectors (:root[data-theme="..."]) in lumina-tokens.css
+ * carry higher specificity (0,2,0) and govern all 3 WebViews identically.
  */
 :root {
-  /* Brand (teal) */
-  --brand: 13 148 136; /* teal-600 */
-  --brand-hover: 15 118 110; /* teal-700 */
-  --brand-text: 13 148 136; /* teal-600 */
-  --brand-signal: 20 184 166; /* teal-500 */
-  --brand-bar: 13 148 136; /* teal-600 — status bar */
+  --brand: 28 25 23;
+  --brand-hover: 41 37 36;
+  --brand-text: 28 25 23;
+  --brand-signal: 87 83 78;
+  --brand-bar: 28 25 23;
 
-  /* Surface */
-  --surface-base: 255 255 255; /* white */
-  --surface-elevated: 241 245 249; /* slate-100 */
-  --surface-muted: 226 232 240; /* slate-200 */
-  --surface-inset: 248 250 252; /* slate-50 */
-  --surface-sunken: 248 250 252; /* slate-50 — subtle recessed bg in light mode */
-  --surface-overlay: 255 255 255; /* white — modal/popover bg */
+  --surface-base: 253 252 249;
+  --surface-elevated: 255 255 255;
+  --surface-muted: 237 233 226;
+  --surface-inset: 243 240 234;
+  --surface-sunken: 250 248 244;
+  --surface-overlay: 255 254 251;
 
-  /* Content (text / icon fill) */
-  --content: 15 23 42; /* slate-900 */
-  --content-secondary: 71 85 105; /* slate-600 */
-  --content-tertiary: 100 116 139; /* slate-500 */
-  --content-inverse: 255 255 255; /* white */
-  --content-muted: 148 163 184; /* slate-400 */
-  --content-strong: 51 65 85; /* slate-700 */
+  --content: 24 22 20;
+  --content-secondary: 87 83 78;
+  --content-tertiary: 120 113 108;
+  --content-inverse: 255 255 255;
+  --content-muted: 140 133 127;
+  --content-strong: 41 37 36;
 
-  /* Border */
-  --border: 203 213 225; /* slate-300 */
-  --border-muted: 226 232 240; /* slate-200 */
-  --border-strong: 148 163 184; /* slate-400 */
+  --border: 214 211 205;
+  --border-muted: 231 227 220;
+  --border-strong: 168 162 158;
 
-  /* Semantic */
-  --semantic-success: 22 163 74; /* green-600 */
-  --semantic-warning: 180 83 9; /* amber-700 — WCAG AA 5.0:1 on white */
-  --semantic-error: 220 38 38; /* red-600 */
-  --semantic-info: 37 99 235; /* blue-600 */
-  --semantic-error-hover: 185 28 28;
-  --semantic-warning-hover: 217 119 6;
+  --semantic-success: 21 128 61;
+  --semantic-warning: 180 83 9;
+  --semantic-error: 185 28 28;
+  --semantic-info: 29 78 216;
+  --semantic-error-hover: 153 27 27;
+  --semantic-warning-hover: 146 64 14;
 
-  /* Status dots */
-  --status-connected: 34 197 94; /* green-500 */
-  --status-connecting: 234 179 8; /* yellow-500 */
-  --status-disconnected: 100 116 139; /* slate-500 */
-  --status-error: 239 68 68; /* red-500 */
+  --status-connected: 22 163 74;
+  --status-connecting: 217 119 6;
+  --status-disconnected: 120 113 108;
+  --status-error: 220 38 38;
 
-  /* Interactive */
-  --hover: 241 245 249; /* slate-100 */
-  --active: 226 232 240; /* slate-200 */
+  --hover: 243 240 234;
+  --active: 231 227 220;
 
   /* Shell layout */
   --titlebar-height: 32px;
@@ -61,47 +58,39 @@
 }
 
 .dark {
-  /* Brand (teal) */
-  --brand: 20 184 166; /* teal-500 */
-  --brand-hover: 45 212 191; /* teal-400 */
-  --brand-text: 45 212 191; /* teal-400 */
-  --brand-signal: 45 212 191; /* teal-400 */
-  --brand-bar: 15 118 110; /* teal-700 — status bar */
+  --brand: 99 102 114;
+  --brand-hover: 118 122 135;
+  --brand-text: 228 228 234;
+  --brand-signal: 161 161 174;
+  --brand-bar: 21 21 26;
 
-  /* Surface */
-  --surface-base: 15 23 42; /* slate-900 */
-  --surface-elevated: 30 41 59; /* slate-800 */
-  --surface-muted: 15 23 42; /* slate-900 */
-  --surface-inset: 2 6 23; /* slate-950 */
-  --surface-sunken: 2 6 23; /* slate-950 */
-  --surface-overlay: 30 41 59; /* slate-800 — modal/popover bg */
+  --surface-sunken: 8 8 10;
+  --surface-inset: 11 11 14;
+  --surface-base: 14 14 18;
+  --surface-elevated: 21 21 26;
+  --surface-muted: 27 27 33;
+  --surface-overlay: 24 24 30;
 
-  /* Content */
-  --content: 255 255 255; /* white */
-  --content-secondary: 186 198 213; /* ~slate-300, WCAG AA ~5.5:1 on slate-900 */
-  --content-tertiary: 100 116 139; /* slate-500 */
-  --content-inverse: 255 255 255; /* white */
-  --content-muted: 120 137 158; /* bumped from slate-500 for ~3.8:1 on slate-900 */
-  --content-strong: 203 213 225; /* slate-300 */
+  --content: 244 244 246;
+  --content-secondary: 166 168 179;
+  --content-tertiary: 130 133 146;
+  --content-inverse: 255 255 255;
+  --content-muted: 110 113 126;
+  --content-strong: 228 228 234;
 
-  /* Border */
-  --border: 51 65 85; /* slate-700 */
-  --border-muted: 51 65 85; /* slate-700 */
-  --border-strong: 71 85 105; /* slate-600 */
+  --border: 42 43 52;
+  --border-muted: 34 35 43;
+  --border-strong: 63 65 78;
 
-  /* Semantic */
-  --semantic-success: 74 222 128; /* green-400 */
-  --semantic-warning: 250 204 21; /* yellow-400 */
-  --semantic-error: 248 113 113; /* red-400 */
-  --semantic-info: 96 165 250; /* blue-400 */
-  --semantic-error-hover: 248 113 113;
-  --semantic-warning-hover: 251 191 36;
+  --semantic-success: 74 222 128;
+  --semantic-warning: 251 191 36;
+  --semantic-error: 248 113 113;
+  --semantic-info: 96 165 250;
+  --semantic-error-hover: 239 68 68;
+  --semantic-warning-hover: 245 158 11;
 
-  /* Status dots — same in both modes */
-
-  /* Interactive */
-  --hover: 51 65 85; /* slate-700 */
-  --active: 30 41 59; /* slate-800 */
+  --hover: 31 32 40;
+  --active: 39 40 50;
 }
 
 body {
@@ -188,6 +177,27 @@ body {
 
 .app-shell-statusbar {
   grid-column: 1 / -1;
+}
+
+.app-shell-bottom-snap {
+  grid-column: 1 / -1;
+}
+
+/* Excel side-by-side half-screen snap mode (<720px): hide fixed left rails and surface bottom 4-Hub bar */
+@media (max-width: 719px) {
+  .app-shell,
+  .app-shell.sidebar-hidden {
+    grid-template-columns: 1fr;
+    grid-template-rows: var(--titlebar-height) 1fr auto var(--statusbar-height);
+  }
+
+  .app-shell > [data-shell-left-rail] {
+    display: none;
+  }
+
+  [data-hub-top-switcher="true"] {
+    display: none;
+  }
 }
 
 /* Section highlight animation for sidebar navigation */

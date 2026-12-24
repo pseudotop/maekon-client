@@ -60,6 +60,11 @@ Adjusts processing level based on event importance for resource efficiency:
 | ≥ 0.3 | Thumbnail | Idle state |
 | < 0.3 | Metadata only | Background |
 
+These sizes apply when `privacy.pii_filter_level` is `Off`. With a filter on, a screen keeps its full
+size only after its text was read and the personal data on it was masked (importance ≥ 0.8, with OCR
+consent and an OCR engine). Every other screen, including the ones from just before and after an
+event, is stored too small to read, at most 80×45 (`unread_picture.rs`).
+
 ## Key Components
 
 ### ScreenCapture (capture.rs)

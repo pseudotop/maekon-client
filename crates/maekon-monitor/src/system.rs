@@ -1,10 +1,11 @@
+use crate::host_pressure::{compute_pressure_snapshot, PressureBaseline, RawHostPressureSample};
 use async_trait::async_trait;
 use maekon_core::error::CoreError;
 use maekon_core::error_codes::InternalCode;
-use maekon_core::models::system::{NetworkInfo, PowerStatus, SystemMetrics};
+use maekon_core::models::system::{HostPressureSnapshot, NetworkInfo, PowerStatus, SystemMetrics};
 use maekon_core::ports::monitor::SystemMonitor;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use sysinfo::{Disks, Networks, System};
 use tracing::debug;
 
@@ -19,6 +20,8 @@ pub struct SysInfoMonitor {
     networks: Arc<Mutex<Networks>>,
     /// #6441 (F15): timestamp of the last disk statfs refresh (gates the cooldown).
     last_disk_refresh: Arc<Mutex<Instant>>,
+    /// Previous sample baseline for monotonic VM delta and sleep/wake clock-jump detection.
+    pressure_baseline: Arc<Mutex<Option<PressureBaseline>>>,
 }
 
 impl SysInfoMonitor {
@@ -34,6 +37,7 @@ impl SysInfoMonitor {
             networks: Arc::new(Mutex::new(Networks::new_with_refreshed_list())),
             // Disks were just refreshed above, so the next refresh is one cooldown out.
             last_disk_refresh: Arc::new(Mutex::new(Instant::now())),
+            pressure_baseline: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -146,6 +150,92 @@ impl SysInfoMonitor {
 
         Ok(metrics)
     }
+
+    /// Collect raw OS host memory-pressure counters, falling back to `sysinfo`
+    /// memory/swap figures when a native kernel query is unavailable.
+    fn collect_raw_host_pressure_sync(
+        sys: &Arc<Mutex<System>>,
+    ) -> Result<RawHostPressureSample, CoreError> {
+        #[cfg(target_os = "macos")]
+        if let Some(sample) = crate::macos::collect_raw_host_pressure_macos() {
+            return Ok(sample);
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(sample) = crate::linux_pressure::collect_raw_host_pressure_linux() {
+            return Ok(sample);
+        }
+
+        #[cfg(target_os = "windows")]
+        if let Some(sample) = crate::windows_pressure::collect_raw_host_pressure_windows() {
+            return Ok(sample);
+        }
+
+        let (total_memory_bytes, available_bytes, swap_used_bytes, swap_total_bytes) = {
+            let mut sys_guard = sys.lock().map_err(|e| CoreError::Internal {
+                code: InternalCode::Generic,
+                message: format!("Failed to acquire system lock: {e}"),
+            })?;
+            sys_guard.refresh_memory();
+            (
+                sys_guard.total_memory(),
+                sys_guard.available_memory(),
+                sys_guard.used_swap(),
+                sys_guard.total_swap(),
+            )
+        };
+
+        let clamped_available = available_bytes.min(total_memory_bytes);
+        Ok(RawHostPressureSample {
+            total_memory_bytes,
+            available_bytes: clamped_available,
+            phys_footprint_bytes: total_memory_bytes.saturating_sub(clamped_available),
+            swap_used_bytes,
+            swap_total_bytes,
+            cumulative_pageouts: 0,
+            cumulative_swapouts: 0,
+            cumulative_compressor_events: 0,
+            vm_pressure_level: None,
+            psi_some_avg10: None,
+            psi_full_avg10: None,
+        })
+    }
+
+    fn collect_host_pressure_sync(
+        sys: Arc<Mutex<System>>,
+        pressure_baseline: Arc<Mutex<Option<PressureBaseline>>>,
+    ) -> Result<HostPressureSnapshot, CoreError> {
+        let sample = Self::collect_raw_host_pressure_sync(&sys)?;
+        let curr_wall = SystemTime::now();
+        let curr_monotonic = Instant::now();
+        let timestamp = chrono::Utc::now();
+
+        let snapshot = {
+            let mut baseline_guard = pressure_baseline
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (snapshot, next_baseline) = compute_pressure_snapshot(
+                baseline_guard.as_ref(),
+                sample,
+                curr_wall,
+                curr_monotonic,
+                timestamp,
+            );
+            *baseline_guard = Some(next_baseline);
+            snapshot
+        };
+
+        debug!(
+            "host pressure: regime={:?}, avail={:.1}%, pageout_delta={}, swapout_delta={}, clock_jump_reset={}",
+            snapshot.regime,
+            snapshot.available_ratio * 100.0,
+            snapshot.pageout_delta,
+            snapshot.swapout_delta,
+            snapshot.clock_jump_reset
+        );
+
+        Ok(snapshot)
+    }
 }
 
 impl Default for SysInfoMonitor {
@@ -191,18 +281,32 @@ impl SystemMonitor for SysInfoMonitor {
             Ok(PowerStatus::default())
         }
     }
+
+    async fn collect_host_pressure(&self) -> Result<HostPressureSnapshot, CoreError> {
+        let sys = Arc::clone(&self.sys);
+        let pressure_baseline = Arc::clone(&self.pressure_baseline);
+
+        tokio::task::spawn_blocking(move || {
+            Self::collect_host_pressure_sync(sys, pressure_baseline)
+        })
+        .await
+        .map_err(|e| CoreError::Internal {
+            code: InternalCode::Generic,
+            message: format!("spawn_blocking join error: {e}"),
+        })?
+    }
 }
 
 /// Whether [`SysInfoMonitor::current_power_status`] returns REAL battery/power
 /// data on this platform.
 ///
-/// Only macOS has a live bridge today (`pmset -g batt` via
-/// `crate::macos::current_power_status_macos`) — Windows and Linux always take
-/// the `#[cfg(not(target_os = "macos"))]` branch above and return
-/// `PowerStatus::default()` (an empty struct: no external-power/battery-percent
-/// signal, `low_battery`/`battery_saver_active` permanently `false`). A user
-/// enabling `schedule.pause_on_battery_saver` on those platforms would be
-/// opting into a toggle that can never actually fire.
+/// Only macOS has a live bridge today (native IOKit PowerSources FFI with
+/// `pmset -g batt` fallback via `crate::macos::current_power_status_macos`) —
+/// Windows and Linux always take the `#[cfg(not(target_os = "macos"))]` branch
+/// above and return `PowerStatus::default()` (an empty struct: no external-power/
+/// battery-percent signal, `low_battery`/`battery_saver_active` permanently
+/// `false`). A user enabling `schedule.pause_on_battery_saver` on those
+/// platforms would be opting into a toggle that can never actually fire.
 ///
 /// `FeatureCapabilitySnapshot.power_status_available` (src-tauri) is the
 /// single consumer of this predicate (#7678).
@@ -299,5 +403,26 @@ mod tests {
                 "message must contain 'spawn_blocking join error': {message}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn collect_host_pressure_returns_bounded_snapshot_and_updates_baseline() {
+        let monitor = SysInfoMonitor::new();
+        let first = monitor
+            .collect_host_pressure()
+            .await
+            .expect("first collect_host_pressure must succeed");
+        assert!(first.total_memory_bytes > 0);
+        assert!(first.available_bytes <= first.total_memory_bytes);
+        assert!((0.0..=1.0).contains(&first.available_ratio));
+        assert!(first.timestamp.is_some());
+        assert!(!first.clock_jump_reset);
+
+        let second = monitor
+            .collect_host_pressure()
+            .await
+            .expect("second collect_host_pressure must succeed");
+        assert!(second.total_memory_bytes > 0);
+        assert!((0.0..=1.0).contains(&second.available_ratio));
     }
 }

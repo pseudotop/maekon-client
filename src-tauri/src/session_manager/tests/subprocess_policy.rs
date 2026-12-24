@@ -252,3 +252,110 @@ async fn subprocess_policy_app_server_thread_start_preserves_verified_policy() {
         }
     }
 }
+
+#[cfg(feature = "analysis")]
+#[tokio::test]
+async fn managed_hosts_deny_unverifiable_providers_before_spawning_or_discovery() {
+    use crate::subprocess_provider::{
+        probe_known_cli_surfaces, CliProbeCache, SubprocessAcpDiscoveryAdapter,
+        SubprocessAnalysisProvider, SubprocessLlmProvider, SubprocessOcrProvider,
+    };
+    use maekon_core::config::AiProviderConfig;
+    use maekon_core::config_manager::ConfigManager;
+    use maekon_core::ports::acp_discovery::DEFAULT_ACP_DISCOVERY_SURFACE_ID;
+    use maekon_core::ports::analysis_provider::AnalysisProvider;
+    use maekon_core::ports::llm_provider::{LlmProvider, ScreenContext};
+    use maekon_core::ports::ocr_provider::OcrProvider;
+
+    const WORKER: &str = "MAEKON_TEST_AI_CLI_HOSTS";
+    let Some(root) = std::env::var_os(WORKER) else {
+        // Discovery sees only an inert executable. Isolate global policy,
+        // process PATH and the spawn marker from the unmanaged controls.
+        let fixture = InertCli::new("codex", None);
+        let output = tokio::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", std::thread::current().name().unwrap()])
+            .env(WORKER, &fixture.root)
+            .env("PATH", &fixture.root)
+            .env("PATHEXT", ".EXE")
+            .kill_on_drop(true)
+            .output()
+            .await
+            .unwrap();
+        let log = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && log.contains("1 passed"), "{log}");
+        assert!(!fixture.spawned());
+        return;
+    };
+    let fixture = InertCli::attached(root.into());
+    let path = fixture.root.join("managed.json");
+    std::fs::write(
+        &path,
+        r#"{"schema_version":3,"provider_surfaces":{"allowed_hosts":["allowed.test"]}}"#,
+    )
+    .unwrap();
+    let manager =
+        ConfigManager::with_paths(fixture.root.join("settings.json"), Some(path)).unwrap();
+    let ledger = Arc::new(maekon_storage::sqlite::SqliteStorage::open_in_memory(30).unwrap());
+    manager
+        .install_managed_ai_egress(ledger.clone(), |url| {
+            reqwest::Url::parse(url).ok()?.host_str().map(str::to_owned)
+        })
+        .unwrap();
+    assert!(probe_known_cli_surfaces().is_empty());
+    assert!(CliProbeCache::default().surfaces(true).await.is_empty());
+    assert!(ledger.recent_egress(100).is_empty());
+    let sessions = test_manager();
+    for surface in [
+        CODEX,
+        APP_SERVER,
+        CLAUDE,
+        GEMINI,
+        DEFAULT_ACP_DISCOVERY_SURFACE_ID,
+    ] {
+        let request = config(surface);
+        assert!(request.tools_enabled);
+        assert_denied_without_spawn(sessions.create_session(request).await, &fixture).await;
+    }
+    assert!(sessions.list_sessions().await.is_empty());
+
+    fn denied<T>(result: Result<T, CoreError>) {
+        let Err(CoreError::PolicyDenied { message, .. }) = result else {
+            panic!("expected a managed host denial")
+        };
+        assert!(message.contains("managed host allowlist"));
+    }
+    let ai = AiProviderConfig::default();
+    let ocr = SubprocessOcrProvider::new(fixture.surface(CODEX), &ai);
+    denied(ocr.extract_elements(b"private", "png").await);
+    let llm = SubprocessLlmProvider::new(fixture.surface(CODEX), &ai);
+    let screen = ScreenContext {
+        visible_texts: vec!["private".into()],
+        active_app: "private".into(),
+        active_window_title: "private".into(),
+        layout_description: None,
+    };
+    denied(llm.interpret_intent(&screen, "private").await);
+    let analysis = SubprocessAnalysisProvider::new(fixture.surface(CODEX), &ai);
+    denied(analysis.analyze("{}", "private").await);
+    denied(analysis.summarize_text("{}", "private").await);
+    denied(
+        SubprocessAcpDiscoveryAdapter
+            .discover_surface_with_detector(DEFAULT_ACP_DISCOVERY_SURFACE_ID, || {
+                panic!("managed discovery must not inspect executables")
+            })
+            .await,
+    );
+    assert!(!fixture.spawned());
+    let mut counts = std::collections::BTreeMap::new();
+    let rows = ledger.recent_egress(100);
+    for row in &rows {
+        assert_eq!(row.disposition, "blocked");
+        assert_eq!((row.byte_count, row.recipient_count), (0, 0));
+        assert!(!serde_json::to_string(row).unwrap().contains("private"));
+        *counts.entry(row.destination.as_str()).or_insert(0) += 1;
+    }
+    assert_eq!(
+        counts,
+        [("ai.ocr", 1), ("ai.llm", 8), ("ai.model_catalog", 1)].into()
+    );
+}

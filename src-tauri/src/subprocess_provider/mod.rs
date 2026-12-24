@@ -1,10 +1,14 @@
 mod acp_auth_probe;
 pub(crate) mod acp_discovery;
+pub(crate) mod admission;
 mod analysis_provider;
 mod auth_probe;
+pub(crate) mod candidate_cli;
 mod llm_provider;
 mod ocr_provider;
 mod parsing;
+mod probe_cache;
+pub(crate) mod process_tree;
 pub(crate) mod runtime;
 mod surface_selection;
 // `trust` (BinaryTrust / install_path_trust / default_allowed_roots) is
@@ -33,8 +37,12 @@ use maekon_api_contracts::provider_specs::{
 
 pub use acp_discovery::SubprocessAcpDiscoveryAdapter;
 pub use analysis_provider::SubprocessAnalysisProvider;
+pub use candidate_cli::{
+    SubprocessCliCandidateTransport, VerifiedCliRelease, VerifiedCliReleasePolicy,
+};
 pub use llm_provider::SubprocessLlmProvider;
 pub use ocr_provider::SubprocessOcrProvider;
+pub(crate) use probe_cache::CliProbeCache;
 pub(crate) use runtime::cli_id_for_surface_id;
 pub(crate) use runtime::runtime_ready_for_surface;
 pub(crate) use runtime::runtime_supported_for_surface;
@@ -201,6 +209,7 @@ struct SubprocessOcrEnvelope {
 
 // ── Internal helper re-exports for submodules ─────────────────
 
+use parsing::write_prompt_and_collect_output_contained;
 pub(crate) use parsing::{
     append_codex_reasoning_effort, append_model_flag, append_oneshot_flags,
     append_session_tool_restriction_flags, classify_subprocess_error_with_redactions,

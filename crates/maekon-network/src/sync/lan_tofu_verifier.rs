@@ -12,12 +12,23 @@ use parking_lot::Mutex;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha384};
 
-/// SHA-256 hex of the DER bytes (the fingerprint stored as the pin).
-// Consumed via the verifier by Task 5 (per-peer reqwest client). Allow dead_code until then.
+/// Hex length of a legacy SHA-256 TOFU certificate fingerprint.
+const LEGACY_SHA256_HEX_LEN: usize = 64;
+
+/// SHA-384 hex of the DER bytes (the primary fingerprint stored as the pin; ADR-099 Phase B-1).
 pub(super) fn fingerprint_hex(der: &[u8]) -> String {
+    hex::encode(Sha384::digest(der))
+}
+
+/// Legacy SHA-256 hex of the DER bytes for backward-compatible verification of pre-ADR-099 pins.
+pub(super) fn legacy_sha256_hex(der: &[u8]) -> String {
     hex::encode(Sha256::digest(der))
+}
+
+fn is_legacy_sha256_pin(fp: &str) -> bool {
+    fp.len() == LEGACY_SHA256_HEX_LEN && fp.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 /// TOFU rejection cause. Distinguishes the security-significant case
@@ -52,28 +63,58 @@ impl TofuReject {
     }
 }
 
-/// Pure TOFU decision. `Ok(true)` = first contact (the caller must upsert the
-/// pin); `Ok(false)` = matched the existing pin; `Err(TofuReject)` = rejected
-/// (with the cause).
-pub(super) fn tofu_decision(
-    presented_fp: &str,
+/// Pure TOFU decision with SHA-384 primary comparison and legacy 64-hex SHA-256 fallback.
+///
+/// `Ok(true)` = first contact (the caller must upsert the SHA-384 pin);
+/// `Ok(false)` = matched the existing pin (no write);
+/// `Err(TofuReject)` = rejected (with the cause).
+pub(super) fn tofu_decision_with_legacy(
+    presented_sha384: &str,
+    presented_sha256: &str,
     advertised_fp: Option<&str>,
     stored_pin: Option<(String, bool)>,
 ) -> Result<bool, TofuReject> {
     match stored_pin {
         Some((_, true)) => Err(TofuReject::AlreadyRevoked),
         Some((pinned, false)) => {
-            if pinned == presented_fp {
+            let matched = if is_legacy_sha256_pin(&pinned) {
+                pinned.eq_ignore_ascii_case(presented_sha256)
+            } else {
+                pinned == presented_sha384
+            };
+            if matched {
                 Ok(false)
             } else {
                 Err(TofuReject::PinMismatch)
             }
         }
         None => match advertised_fp {
-            Some(adv) if adv != presented_fp => Err(TofuReject::AdvertisedMismatch),
-            _ => Ok(true),
+            Some(adv) => {
+                let matched = if is_legacy_sha256_pin(adv) {
+                    adv.eq_ignore_ascii_case(presented_sha256)
+                } else {
+                    adv == presented_sha384
+                };
+                if matched {
+                    Ok(true)
+                } else {
+                    Err(TofuReject::AdvertisedMismatch)
+                }
+            }
+            None => Ok(true),
         },
     }
+}
+
+/// Pure TOFU decision for direct fingerprint equality (used by unit tests and callers
+/// comparing two digests of the same algorithm).
+#[cfg(test)]
+pub(super) fn tofu_decision(
+    presented_fp: &str,
+    advertised_fp: Option<&str>,
+    stored_pin: Option<(String, bool)>,
+) -> Result<bool, TofuReject> {
+    tofu_decision_with_legacy(presented_fp, presented_fp, advertised_fp, stored_pin)
 }
 
 /// TOFU fingerprint-pin verifier for LAN sync.
@@ -107,11 +148,17 @@ impl ServerCertVerifier for TofuVerifier {
         _ocsp_response: &[u8],
         _now: UnixTime,
     ) -> Result<ServerCertVerified, RustlsError> {
-        let fp = fingerprint_hex(end_entity.as_ref());
-        match tofu_decision(&fp, self.advertised_fp.as_deref(), self.stored_pin.clone()) {
+        let fp_sha384 = fingerprint_hex(end_entity.as_ref());
+        let fp_sha256 = legacy_sha256_hex(end_entity.as_ref());
+        match tofu_decision_with_legacy(
+            &fp_sha384,
+            &fp_sha256,
+            self.advertised_fp.as_deref(),
+            self.stored_pin.clone(),
+        ) {
             Ok(first_contact) => {
                 if first_contact {
-                    *self.captured.lock() = Some(fp);
+                    *self.captured.lock() = Some(fp_sha384);
                 }
                 Ok(ServerCertVerified::assertion())
             }
@@ -217,11 +264,139 @@ mod tests {
         assert_eq!(tofu_decision("fp", None, None), Ok(true));
     }
     #[test]
-    fn fingerprint_is_sha256_hex_of_der() {
+    fn fingerprint_is_sha384_hex_with_legacy_sha256_compat() {
         let der = b"\x01\x02\x03";
+        let fp384 = fingerprint_hex(der);
+        let fp256 = legacy_sha256_hex(der);
+        assert_eq!(fp384.len(), 96);
         assert_eq!(
-            fingerprint_hex(der),
+            fp384,
+            "86229dc6d2ffbeac7380744154aa700291c064352a0dbdc77b9ed3f2c8e1dac4dc325867d39ddff1d2629b7a393d47f6"
+        );
+        assert_eq!(
+            fp256,
             "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81"
         );
+        // Direct boundary checks for is_legacy_sha256_pin (kills true/false/&&/== mutants).
+        assert!(is_legacy_sha256_pin(&fp256));
+        assert!(!is_legacy_sha256_pin(&fp384));
+        assert!(!is_legacy_sha256_pin(&"z".repeat(64)));
+        assert!(!is_legacy_sha256_pin("abcd"));
+
+        // Primary SHA-384 stored pin match and mismatch.
+        assert_eq!(
+            tofu_decision_with_legacy(&fp384, &fp256, Some(&fp384), Some((fp384.clone(), false))),
+            Ok(false)
+        );
+        let wrong384 = "a".repeat(96);
+        assert_eq!(
+            tofu_decision_with_legacy(
+                &fp384,
+                &fp256,
+                Some(&fp384),
+                Some((wrong384.clone(), false))
+            ),
+            Err(TofuReject::PinMismatch)
+        );
+
+        // First-contact advertised fingerprint match and mismatch for both SHA-384 and legacy SHA-256.
+        assert_eq!(
+            tofu_decision_with_legacy(&fp384, &fp256, Some(&fp384), None),
+            Ok(true)
+        );
+        assert_eq!(
+            tofu_decision_with_legacy(&fp384, &fp256, Some(&wrong384), None),
+            Err(TofuReject::AdvertisedMismatch)
+        );
+        assert_eq!(
+            tofu_decision_with_legacy(&fp384, &fp256, Some(&fp256), None),
+            Ok(true)
+        );
+        let wrong256 = "0".repeat(64);
+        assert_eq!(
+            tofu_decision_with_legacy(&fp384, &fp256, Some(&wrong256), None),
+            Err(TofuReject::AdvertisedMismatch)
+        );
+
+        // Existing 64-hex SHA-256 pin still matches (case-insensitive) without false MITM revocation.
+        assert_eq!(
+            tofu_decision_with_legacy(
+                &fp384,
+                &fp256,
+                Some(&fp384),
+                Some((fp256.to_ascii_uppercase(), false))
+            ),
+            Ok(false)
+        );
+        // Tampered 64-hex SHA-256 pin is still rejected as PinMismatch.
+        assert_eq!(
+            tofu_decision_with_legacy(&fp384, &fp256, Some(&fp384), Some((wrong256, false))),
+            Err(TofuReject::PinMismatch)
+        );
+        // Revoked legacy pin stays fail-closed.
+        assert_eq!(
+            tofu_decision_with_legacy(&fp384, &fp256, Some(&fp384), Some((fp256.clone(), true))),
+            Err(TofuReject::AlreadyRevoked)
+        );
+    }
+
+    #[test]
+    fn tofu_verifier_captures_sha384_and_rejects_mismatch() {
+        let der = b"\x01\x02\x03";
+        let fp384 = fingerprint_hex(der);
+        let fp256 = legacy_sha256_hex(der);
+        let cert = CertificateDer::from(der.as_slice());
+        let server_name = ServerName::try_from("localhost").unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+
+        // First contact captures the SHA-384 fingerprint.
+        let captured = Arc::new(Mutex::new(None));
+        let pin_mismatch = Arc::new(Mutex::new(false));
+        let verifier = TofuVerifier {
+            advertised_fp: Some(fp384.clone()),
+            stored_pin: None,
+            captured: captured.clone(),
+            pin_mismatch: pin_mismatch.clone(),
+            provider: provider.clone(),
+        };
+        verifier
+            .verify_server_cert(&cert, &[], &server_name, &[], UnixTime::now())
+            .expect("first contact with matching advertised SHA-384 must succeed");
+        assert_eq!(*captured.lock(), Some(fp384.clone()));
+        assert!(!*pin_mismatch.lock());
+
+        // Legacy SHA-256 pin passes without mutating captured or pin_mismatch.
+        let captured_legacy = Arc::new(Mutex::new(None));
+        let pin_mismatch_legacy = Arc::new(Mutex::new(false));
+        let legacy_verifier = TofuVerifier {
+            advertised_fp: Some(fp384.clone()),
+            stored_pin: Some((fp256, false)),
+            captured: captured_legacy.clone(),
+            pin_mismatch: pin_mismatch_legacy.clone(),
+            provider: provider.clone(),
+        };
+        legacy_verifier
+            .verify_server_cert(&cert, &[], &server_name, &[], UnixTime::now())
+            .expect("matching legacy 64-hex SHA-256 pin must succeed");
+        assert_eq!(*captured_legacy.lock(), None);
+        assert!(!*pin_mismatch_legacy.lock());
+
+        // Stored-pin mismatch rejects and signals pin_mismatch.
+        let pin_mismatch_bad = Arc::new(Mutex::new(false));
+        let bad_verifier = TofuVerifier {
+            advertised_fp: Some(fp384),
+            stored_pin: Some(("0".repeat(64), false)),
+            captured: Arc::new(Mutex::new(None)),
+            pin_mismatch: pin_mismatch_bad.clone(),
+            provider,
+        };
+        let err = bad_verifier
+            .verify_server_cert(&cert, &[], &server_name, &[], UnixTime::now())
+            .expect_err("stored-pin mismatch must reject server cert");
+        assert!(
+            err.to_string().contains("does not match the pinned one"),
+            "unexpected rejection error: {err}"
+        );
+        assert!(*pin_mismatch_bad.lock());
     }
 }

@@ -52,6 +52,9 @@ pub enum ReauthOutcome {
     /// This method is unavailable on this platform/configuration (e.g. no
     /// biometric hardware). The frontend should fall back to PIN.
     Unsupported,
+    /// Too many wrong PINs in a row: PIN attempts are refused for this many
+    /// more seconds (rounded up). Other methods are unaffected.
+    LockedOut(u64),
 }
 
 impl ReauthOutcome {
@@ -59,6 +62,13 @@ impl ReauthOutcome {
     #[must_use]
     pub const fn is_authenticated(&self) -> bool {
         matches!(self, Self::Authenticated)
+    }
+
+    /// A [`Self::LockedOut`] for a wait of `wait`, rounded up to whole
+    /// seconds so a caller that waits that long is never refused again.
+    #[must_use]
+    pub fn locked_out(wait: Duration) -> Self {
+        Self::LockedOut(ceil_secs(wait))
     }
 }
 
@@ -112,6 +122,28 @@ pub struct ReauthGateStatus {
     /// Whether a currently-valid re-auth session exists (i.e. whether
     /// viewing is allowed right now).
     pub authenticated: bool,
+    /// Seconds until the current re-auth session expires, rounded up.
+    /// `None` when the gate is disabled or locked. Lets a viewer lock its
+    /// screen when the session runs out instead of waiting for a request to
+    /// be refused.
+    pub expires_in_secs: Option<u64>,
+}
+
+/// Time left in the idle window that started at `last`, or `None` once it
+/// has run out (or nothing was recorded). The end of the window is
+/// inclusive, matching [`within_idle_window`].
+fn idle_window_left(
+    last: Option<Instant>,
+    now: Instant,
+    idle_timeout: Duration,
+) -> Option<Duration> {
+    let elapsed = now.saturating_duration_since(last?);
+    idle_timeout.checked_sub(elapsed)
+}
+
+/// Whole seconds in `duration`, rounded up.
+fn ceil_secs(duration: Duration) -> u64 {
+    duration.as_secs() + u64::from(duration.subsec_nanos() > 0)
 }
 
 /// Pure idle-window check.
@@ -184,10 +216,24 @@ impl CaptureReauthGate {
         self.inner.lock().last_authenticated = Some(Instant::now());
     }
 
-    /// Re-locks — invalidates any valid re-auth session (app foreground
-    /// re-entry / manual lock).
+    /// Re-locks — invalidates any valid re-auth session (the viewer's
+    /// "Lock now"). Hiding the app does not lock: the session runs out after
+    /// the idle timeout instead.
     pub fn lock(&self) {
         self.inner.lock().last_authenticated = None;
+    }
+
+    /// Whether a successful re-authentication was recorded within `window`,
+    /// whether or not the gate is enabled.
+    ///
+    /// Step-up check for changes that weaken the gate itself (PIN changes,
+    /// disabling, a longer idle timeout): unlike `is_satisfied()`, a disabled
+    /// gate does not pass here, and the window is the caller's, not the idle
+    /// timeout. `lock()` revokes it.
+    #[must_use]
+    pub fn authenticated_within(&self, window: Duration) -> bool {
+        let guard = self.inner.lock();
+        within_idle_window(guard.last_authenticated, Instant::now(), window)
     }
 
     /// Updates the configuration (enabled / idle timeout).
@@ -211,15 +257,16 @@ impl CaptureReauthGate {
     #[must_use]
     pub fn status(&self) -> ReauthGateStatus {
         let guard = self.inner.lock();
-        let authenticated = if guard.enabled {
-            within_idle_window(guard.last_authenticated, Instant::now(), guard.idle_timeout)
+        let session_left = if guard.enabled {
+            idle_window_left(guard.last_authenticated, Instant::now(), guard.idle_timeout)
         } else {
-            true
+            None
         };
         ReauthGateStatus {
             enabled: guard.enabled,
             idle_timeout_secs: guard.idle_timeout.as_secs(),
-            authenticated,
+            authenticated: !guard.enabled || session_left.is_some(),
+            expires_in_secs: session_left.map(ceil_secs),
         }
     }
 }
@@ -285,6 +332,53 @@ mod tests {
             now,
             Duration::from_secs(300)
         ));
+    }
+
+    #[test]
+    fn idle_window_left_counts_down_to_an_inclusive_end() {
+        let base = Instant::now();
+        let idle = Duration::from_secs(300);
+        assert_eq!(
+            idle_window_left(Some(base), base + Duration::from_secs(60), idle),
+            Some(Duration::from_secs(240))
+        );
+        assert_eq!(
+            idle_window_left(Some(base), base + idle, idle),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(
+            idle_window_left(Some(base), base + Duration::from_secs(301), idle),
+            None
+        );
+        assert_eq!(idle_window_left(None, base, idle), None);
+    }
+
+    #[test]
+    fn ceil_secs_rounds_partial_seconds_up() {
+        assert_eq!(ceil_secs(Duration::from_millis(1_500)), 2);
+        assert_eq!(ceil_secs(Duration::from_secs(2)), 2);
+        assert_eq!(ceil_secs(Duration::ZERO), 0);
+    }
+
+    #[test]
+    fn status_reports_time_left_only_for_an_open_session() {
+        let gate = CaptureReauthGate::new(true, Duration::from_secs(300));
+        assert_eq!(gate.status().expires_in_secs, None);
+
+        gate.record_success();
+        // Only a moment has passed, and a partial second rounds up.
+        let left = gate.status().expires_in_secs.expect("open session");
+        assert!((290..=300).contains(&left), "{left}");
+
+        gate.lock();
+        assert_eq!(gate.status().expires_in_secs, None);
+
+        // A disabled gate lets viewing through but has no session to expire.
+        gate.update_config(false, Duration::from_secs(300));
+        gate.record_success();
+        let status = gate.status();
+        assert!(status.authenticated);
+        assert_eq!(status.expires_in_secs, None);
     }
 
     #[test]
@@ -366,6 +460,35 @@ mod tests {
     }
 
     #[test]
+    fn authenticated_within_requires_a_recorded_success() {
+        let gate = CaptureReauthGate::new(true, Duration::from_secs(300));
+        assert!(!gate.authenticated_within(Duration::from_secs(60)));
+        gate.record_success();
+        assert!(gate.authenticated_within(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn authenticated_within_ignores_the_disabled_pass_through() {
+        // A disabled gate lets viewing through, but that is not an
+        // authentication: a step-up check must still fail until one happens.
+        let gate = CaptureReauthGate::disabled();
+        assert!(gate.is_satisfied());
+        assert!(!gate.authenticated_within(Duration::from_secs(60)));
+        gate.record_success();
+        assert!(gate.authenticated_within(Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn authenticated_within_is_revoked_by_lock_and_expires() {
+        let gate = CaptureReauthGate::new(true, Duration::from_secs(300));
+        gate.record_success();
+        // Some time always passes after the record, so a zero window is stale.
+        assert!(!gate.authenticated_within(Duration::ZERO));
+        gate.lock();
+        assert!(!gate.authenticated_within(Duration::from_secs(60)));
+    }
+
+    #[test]
     fn update_config_disable_opens_gate() {
         let gate = CaptureReauthGate::new(true, Duration::from_secs(300));
         assert!(!gate.is_satisfied());
@@ -379,6 +502,24 @@ mod tests {
         assert!(!ReauthOutcome::Cancelled.is_authenticated());
         assert!(!ReauthOutcome::Failed("x".into()).is_authenticated());
         assert!(!ReauthOutcome::Unsupported.is_authenticated());
+        assert!(!ReauthOutcome::LockedOut(30).is_authenticated());
+    }
+
+    #[test]
+    fn locked_out_carries_the_wait_in_whole_seconds_rounded_up() {
+        assert_eq!(
+            ReauthOutcome::locked_out(Duration::from_millis(29_001)),
+            ReauthOutcome::LockedOut(30)
+        );
+        assert_eq!(
+            ReauthOutcome::locked_out(Duration::from_secs(30)),
+            ReauthOutcome::LockedOut(30)
+        );
+        let json = serde_json::to_value(ReauthOutcome::LockedOut(30)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({ "outcome": "locked_out", "detail": 30 })
+        );
     }
 
     #[test]

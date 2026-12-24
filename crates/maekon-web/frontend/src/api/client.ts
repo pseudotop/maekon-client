@@ -10,7 +10,6 @@ import type {
   AutomationContracts,
   AutomationStats,
   AutomationStatus,
-  BackupArchive,
   BackupParams,
   ChatHttpVerificationResult,
   ClaimListResponse,
@@ -765,6 +764,41 @@ export async function fetchReport(params: ReportParams): Promise<ReportResponse>
   return res.json()
 }
 
+// #14321: creating or restoring a large backup can take minutes. Like
+// executeIntentHint (#5705 Amendment A), backup transfers bypass fetchWithRetry:
+// - one long timeout instead of the shared 10 s one
+// - no retry: a re-sent restore applies the whole archive again, and a retried
+//   download re-runs the whole export
+// - no standalone fallback on failure; demo mode is routed explicitly
+// - a single re-send after a 401 with a refreshed local token, as fetchWithRetry does
+export const BACKUP_TRANSFER_TIMEOUT_MS = 60 * 60 * 1000
+
+async function fetchBackupTransfer(url: string, init: RequestInit = {}): Promise<Response> {
+  const resolvedUrl = await resolveApiUrl(url)
+  if (isStandaloneModeEnabled()) {
+    const standaloneResponse = await handleStandaloneRequest(resolvedUrl, init)
+    if (standaloneResponse) {
+      return standaloneResponse
+    }
+  }
+
+  const send = async (forceRefresh: boolean): Promise<Response> => {
+    const controller = new AbortController()
+    const timeoutId = setTimeout(() => controller.abort(), BACKUP_TRANSFER_TIMEOUT_MS)
+    try {
+      return await fetch(resolvedUrl, {
+        ...(await withResolvedLocalAuthHeaders(init, { forceRefresh })),
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timeoutId)
+    }
+  }
+
+  const response = await send(false)
+  return response.status === 401 ? send(true) : response
+}
+
 export async function downloadBackup(params: BackupParams = {}): Promise<Blob> {
   const searchParams = new URLSearchParams()
   if (params.include_settings !== undefined) {
@@ -780,23 +814,25 @@ export async function downloadBackup(params: BackupParams = {}): Promise<Blob> {
     searchParams.set('include_frames', String(params.include_frames))
   }
 
-  const res = await fetchWithRetry(`${BASE_URL}/backup?${searchParams}`)
+  const res = await fetchBackupTransfer(`${BASE_URL}/backup?${searchParams}`)
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: 'Failed to create backup' }))
-    throw new Error(err.error || 'Failed to create backup')
+    throw await apiErrorFromResponse(res)
   }
   return res.blob()
 }
 
-export async function restoreBackup(archive: BackupArchive): Promise<RestoreResult> {
-  const res = await fetchWithRetry(`${BASE_URL}/backup/restore`, {
+// #14321: the chosen file goes out as the request body as it is. Reading it
+// into a string, parsing it and serializing it again held a large archive in
+// renderer memory several times over; the browser now sends the file itself,
+// and the server checks the whole archive before writing anything.
+export async function restoreBackup(file: Blob): Promise<RestoreResult> {
+  const res = await fetchBackupTransfer(`${BASE_URL}/backup/restore`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(archive),
+    body: file,
   })
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: 'Restore failed' }))
-    throw new Error(err.error || 'Restore failed')
+    throw await apiErrorFromResponse(res)
   }
   return res.json()
 }
