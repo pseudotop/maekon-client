@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { Outlet } from 'react-router-dom'
 import { type AuditEntry, fetchAuditLogs, fetchAutomationStats } from '../../api/client'
 import type { AutomationStats } from '../../api/contracts'
+import { AUDIT_SIBLING_TABS, ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { ListSkeleton, Skeleton, StatCardsSkeleton } from '../../components/ui'
 import { colors, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
@@ -50,6 +51,7 @@ export default function AuditLayout() {
   return (
     <div className="min-h-full space-y-6 p-6">
       <h1 className={cn(typography.h1, colors.text.pageTitle)}>{t('auditLog.title')}</h1>
+      <ResponsiveSubTabs routePath="/audit" extraItems={AUDIT_SIBLING_TABS} />
       <Outlet context={ctx} />
     </div>
   )

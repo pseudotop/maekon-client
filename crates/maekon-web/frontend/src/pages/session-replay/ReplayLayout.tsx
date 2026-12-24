@@ -7,6 +7,7 @@ import { fetchAutomationScene, fetchSceneCalibration, fetchSettings, fetchTimeli
 import type { TimelineResponse, UiScene } from '../../api/contracts'
 import DateRangePicker from '../../components/DateRangePicker'
 import { SupportDetails } from '../../components/SupportDetails'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { Alert } from '../../components/ui'
 import { Card, CardContent } from '../../components/ui/Card'
 import { Spinner } from '../../components/ui/Spinner'
@@ -141,6 +142,8 @@ export default function ReplayLayout() {
           initialTo={toDate.split('T')[0]}
         />
       </div>
+
+      <ResponsiveSubTabs routePath="/replay" />
 
       {/* Error state */}
       {error && (

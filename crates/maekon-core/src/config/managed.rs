@@ -23,6 +23,7 @@
 
 use crate::config::{
     AppConfig, CloudSttPolicy, LlmProviderType, OcrProviderType, PiiFilterLevel, SandboxProfile,
+    StorageConfig,
 };
 use crate::error::CoreError;
 use crate::provider_surface::canonical_provider_surface_id;
@@ -31,7 +32,9 @@ use std::fs;
 use std::path::Path;
 
 fn default_managed_schema_version() -> u32 {
-    ManagedConfig::SUPPORTED_SCHEMA_VERSION
+    // Unversioned files predate host enforcement. Advertising v3 explicitly
+    // prevents an older client from silently ignoring a new allowlist.
+    2
 }
 
 fn normalize_policy_token(value: &str) -> String {
@@ -129,6 +132,8 @@ pub enum ManagedFeaturePin {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagedFeaturePins {
     #[serde(default)]
+    pub activity_events: Option<ManagedFeaturePin>,
+    #[serde(default)]
     pub automation: Option<ManagedFeaturePin>,
     #[serde(default)]
     pub browser_verification: Option<ManagedFeaturePin>,
@@ -161,6 +166,9 @@ impl ManagedFeaturePins {
 
     pub fn locked_fields(&self) -> Vec<&'static str> {
         let mut fields = Vec::new();
+        if self.activity_events.is_some() {
+            fields.push("features.activity_events");
+        }
         if self.automation.is_some() {
             fields.push("features.automation");
         }
@@ -241,6 +249,38 @@ pub struct ManagedProviderSurfacePolicy {
     pub enforce: bool,
     #[serde(default)]
     pub allowlist: Vec<String>,
+    /// Independent of surface selection. Omission preserves existing behavior,
+    /// an explicit empty array denies every HTTP provider, including loopback.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_ai_hosts",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub allowed_hosts: Option<Vec<String>>,
+}
+
+// A plain Option<Vec<_>> would interpret an explicit null as unrestricted.
+fn deserialize_ai_hosts<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<String>>, D::Error> {
+    Vec::deserialize(input)
+        .map(Some)
+        .map_err(|_| serde::de::Error::custom("expected an array of AI host names"))
+}
+
+fn valid_ai_host(host: &str) -> bool {
+    if let Some(inner) = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
+        return inner.parse::<std::net::Ipv6Addr>().is_ok();
+    }
+    host.len() <= 253
+        && host.split('.').all(|label| {
+            (1..=63).contains(&label.len())
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
 }
 
 impl ManagedProviderSurfacePolicy {
@@ -263,11 +303,14 @@ impl ManagedProviderSurfacePolicy {
     }
 
     fn locked_fields(&self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
         if self.is_enforced() {
-            vec!["provider_surfaces.allowlist"]
-        } else {
-            Vec::new()
+            fields.push("provider_surfaces.allowlist");
         }
+        if self.allowed_hosts.is_some() {
+            fields.push("provider_surfaces.allowed_hosts");
+        }
+        fields
     }
 }
 
@@ -325,6 +368,120 @@ impl ManagedAuditPolicy {
             fields.push("audit.export_required");
         }
         fields
+    }
+}
+
+/// Locked local activity-storage retention and disk-budget policy (#14101).
+///
+/// `retention_days` pins an exact retention horizon; `min_retention_days` and
+/// `max_retention_days` bound the user's choice when an exact pin is not set.
+/// `max_storage_mb` pins the on-disk frame budget (`100..=10_000`) so size
+/// eviction cannot silently undercut or balloon the retention window.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManagedStorage {
+    /// Lock `storage.retention_days` to this exact value (`>= 1`) when present.
+    #[serde(default)]
+    pub retention_days: Option<u32>,
+    /// Enforce a minimum `storage.retention_days` floor (`>= 1`) without
+    /// shortening a longer user value.
+    #[serde(default)]
+    pub min_retention_days: Option<u32>,
+    /// Enforce a maximum `storage.retention_days` ceiling (`>= 1`) without
+    /// extending a shorter user value.
+    #[serde(default)]
+    pub max_retention_days: Option<u32>,
+    /// Lock `storage.max_storage_mb` (`100..=10_000`) when present.
+    #[serde(default)]
+    pub max_storage_mb: Option<u64>,
+}
+
+impl ManagedStorage {
+    fn locked_fields(&self) -> Vec<&'static str> {
+        let mut fields = Vec::new();
+        if self.retention_days.is_some() {
+            fields.push("storage.retention_days");
+        }
+        if self.min_retention_days.is_some() {
+            fields.push("storage.min_retention_days");
+        }
+        if self.max_retention_days.is_some() {
+            fields.push("storage.max_retention_days");
+        }
+        if self.max_storage_mb.is_some() {
+            fields.push("storage.max_storage_mb");
+        }
+        fields
+    }
+
+    fn apply(&self, cfg: &mut AppConfig, clamped: &mut Vec<&'static str>) {
+        if let Some(days) = self.retention_days {
+            if cfg.storage.retention_days != days {
+                cfg.storage.retention_days = days;
+                clamped.push("storage.retention_days");
+            }
+        }
+        if let Some(min_days) = self.min_retention_days {
+            if cfg.storage.retention_days < min_days {
+                cfg.storage.retention_days = min_days;
+                clamped.push("storage.min_retention_days");
+            }
+        }
+        if let Some(max_days) = self.max_retention_days {
+            if cfg.storage.retention_days > max_days {
+                cfg.storage.retention_days = max_days;
+                clamped.push("storage.max_retention_days");
+            }
+        }
+        if let Some(max_mb) = self.max_storage_mb {
+            if cfg.storage.max_storage_mb != max_mb {
+                cfg.storage.max_storage_mb = max_mb;
+                clamped.push("storage.max_storage_mb");
+            }
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let default = AppConfig::default_config().storage;
+        for (name, value) in [
+            ("storage.retention_days", self.retention_days),
+            ("storage.min_retention_days", self.min_retention_days),
+            ("storage.max_retention_days", self.max_retention_days),
+        ] {
+            if let Some(days) = value {
+                StorageConfig {
+                    retention_days: days,
+                    ..default.clone()
+                }
+                .validate_bounds()
+                .map_err(|err| err.replace("storage.retention_days", name))?;
+            }
+        }
+        if let (Some(min_days), Some(max_days)) = (self.min_retention_days, self.max_retention_days)
+        {
+            if min_days > max_days {
+                return Err(format!(
+                    "storage.min_retention_days ({min_days}) must be <= storage.max_retention_days ({max_days})"
+                ));
+            }
+        }
+        if let Some(days) = self.retention_days {
+            if self.min_retention_days.is_some_and(|min| days < min)
+                || self.max_retention_days.is_some_and(|max| days > max)
+            {
+                return Err(
+                    "storage.retention_days must lie within storage.min_retention_days..=storage.max_retention_days"
+                        .into(),
+                );
+            }
+        }
+        if let Some(max_mb) = self.max_storage_mb {
+            StorageConfig {
+                max_storage_mb: max_mb,
+                ..default
+            }
+            .validate_bounds()?;
+        }
+        Ok(())
     }
 }
 
@@ -406,12 +563,14 @@ pub struct ManagedConfig {
     #[serde(default)]
     pub audit: ManagedAuditPolicy,
     #[serde(default)]
+    pub storage: ManagedStorage,
+    #[serde(default)]
     pub signature: ManagedSignaturePolicy,
 }
 
 impl ManagedConfig {
     /// Highest `managed.json` schema version this client understands.
-    pub const SUPPORTED_SCHEMA_VERSION: u32 = 2;
+    pub const SUPPORTED_SCHEMA_VERSION: u32 = 3;
 
     /// Clamp every locked field of `cfg` to its managed value.
     ///
@@ -480,11 +639,19 @@ impl ManagedConfig {
         self.apply_provider_surface_policy(cfg, &mut clamped);
         self.apply_sandbox_network_policy(cfg, &mut clamped);
         self.apply_audit_policy(cfg, &mut clamped);
+        self.storage.apply(cfg, &mut clamped);
 
         clamped
     }
 
     fn apply_feature_pins(&self, cfg: &mut AppConfig, clamped: &mut Vec<&'static str>) {
+        if self.features.activity_events == Some(ManagedFeaturePin::Disabled)
+            && cfg.monitor.activity_events_enabled
+        {
+            cfg.monitor.activity_events_enabled = false;
+            clamped.push("features.activity_events");
+        }
+
         if self.features.automation == Some(ManagedFeaturePin::Disabled) && cfg.automation.enabled {
             cfg.automation.enabled = false;
             clamped.push("features.automation");
@@ -682,11 +849,13 @@ impl ManagedConfig {
         fields.extend(self.provider_surfaces.locked_fields());
         fields.extend(self.sandbox_network.locked_fields());
         fields.extend(self.audit.locked_fields());
+        fields.extend(self.storage.locked_fields());
         fields
     }
 
     pub fn validate_bundle(&self) -> Result<(), String> {
         self.signature.validate()?;
+        self.storage.validate()?;
         let unsupported_feature_pins = self.features.unsupported_runtime_pins();
         if !unsupported_feature_pins.is_empty() {
             return Err(format!(
@@ -701,6 +870,13 @@ impl ManagedConfig {
                 "permission_profiles leave no supported built-in sandbox profile available"
                     .to_string(),
             );
+        }
+        if let Some(hosts) = &self.provider_surfaces.allowed_hosts {
+            if self.schema_version < 3 || !hosts.iter().all(|host| valid_ai_host(host)) {
+                return Err(
+                    "provider_surfaces.allowed_hosts requires schema 3 and exact host names".into(),
+                );
+            }
         }
         for surface_id in &self.provider_surfaces.allowlist {
             if canonical_provider_surface_id(surface_id).is_none() {
@@ -717,6 +893,13 @@ impl ManagedConfig {
         self.apply(&mut effective);
 
         let mut entries = Vec::new();
+        self.push_feature_effective_entry(
+            &mut entries,
+            "activity_events",
+            self.features.activity_events,
+            candidate.monitor.activity_events_enabled,
+            effective.monitor.activity_events_enabled,
+        );
         self.push_feature_effective_entry(
             &mut entries,
             "automation",
@@ -774,14 +957,17 @@ impl ManagedConfig {
 
 /// Load the managed policy from `path`.
 ///
-/// - Path ABSENT ⇒ `Ok(None)` (no policy = normal operation). The `exists()`
+/// - Path ABSENT ⇒ `Ok(None)` (no policy = normal operation). The `try_exists()`
 ///   check runs *before* any canonicalize/read so an absent file never errors
 ///   on dev/CI machines.
 /// - Path present but unreadable / malformed JSON / bad enum token / a
 ///   `schema_version` newer than [`ManagedConfig::SUPPORTED_SCHEMA_VERSION`]
 ///   ⇒ `Err` (**fail-closed**): the caller must refuse to start unmanaged.
 pub fn load_managed_config(path: &Path) -> Result<Option<ManagedConfig>, CoreError> {
-    if !path.exists() {
+    if !path.try_exists().map_err(|_| CoreError::Config {
+        code: crate::error_codes::ConfigCode::Invalid,
+        message: "Cannot determine whether managed policy exists (fail-closed)".into(),
+    })? {
         return Ok(None);
     }
 
@@ -826,510 +1012,5 @@ pub fn load_managed_config(path: &Path) -> Result<Option<ManagedConfig>, CoreErr
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::{
-        AiProviderType, ExternalApiEndpoint, LlmProviderType, OcrProviderType, SandboxProfile,
-    };
-
-    fn locked_pii_off() -> ManagedConfig {
-        ManagedConfig {
-            privacy: ManagedPrivacy {
-                pii_filter_level: Some(PiiFilterLevel::Off),
-                ..Default::default()
-            },
-            ..Default::default()
-        }
-    }
-
-    #[test]
-    fn apply_clamps_locked_field_and_reports_dotted_path() {
-        let managed = locked_pii_off();
-        let mut cfg = AppConfig::default_config();
-        cfg.privacy.pii_filter_level = PiiFilterLevel::Strict;
-
-        let clamped = managed.apply(&mut cfg);
-
-        assert_eq!(cfg.privacy.pii_filter_level, PiiFilterLevel::Off);
-        assert_eq!(clamped, vec!["privacy.pii_filter_level"]);
-    }
-
-    #[test]
-    fn apply_is_noop_when_already_compliant() {
-        let managed = locked_pii_off();
-        let mut cfg = AppConfig::default_config();
-        cfg.privacy.pii_filter_level = PiiFilterLevel::Off;
-
-        let clamped = managed.apply(&mut cfg);
-
-        assert!(clamped.is_empty());
-        assert_eq!(cfg.privacy.pii_filter_level, PiiFilterLevel::Off);
-    }
-
-    #[test]
-    fn policy_bundle_disables_features_without_granting_consent() {
-        let managed = ManagedConfig {
-            features: ManagedFeaturePins {
-                automation: Some(ManagedFeaturePin::Disabled),
-                telemetry: Some(ManagedFeaturePin::AllowedWithUserConsent),
-                sync: Some(ManagedFeaturePin::Disabled),
-                external_ocr_llm: Some(ManagedFeaturePin::Disabled),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut cfg = AppConfig::default_config();
-        cfg.automation.enabled = true;
-        cfg.telemetry.enabled = true;
-        cfg.sync.enabled = true;
-        cfg.ai_provider.ocr_provider = OcrProviderType::Remote;
-        cfg.ai_provider.llm_provider = LlmProviderType::Remote;
-
-        let mut clamped = managed.apply(&mut cfg);
-        clamped.sort_unstable();
-
-        assert!(!cfg.automation.enabled);
-        assert!(
-            cfg.telemetry.enabled,
-            "managed allow must not grant consent or disable user intent"
-        );
-        assert!(!cfg.sync.enabled);
-        assert_eq!(cfg.ai_provider.ocr_provider, OcrProviderType::Local);
-        assert_eq!(cfg.ai_provider.llm_provider, LlmProviderType::Local);
-        assert_eq!(
-            clamped,
-            vec![
-                "features.automation",
-                "features.external_ocr_llm",
-                "features.sync",
-            ]
-        );
-    }
-
-    #[test]
-    fn minimum_pii_floor_never_lowers_a_stricter_user_choice() {
-        let managed = ManagedConfig {
-            privacy: ManagedPrivacy {
-                min_pii_filter_level: Some(PiiFilterLevel::Standard),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut basic = AppConfig::default_config();
-        basic.privacy.pii_filter_level = PiiFilterLevel::Basic;
-
-        let clamped = managed.apply(&mut basic);
-
-        assert_eq!(basic.privacy.pii_filter_level, PiiFilterLevel::Standard);
-        assert_eq!(clamped, vec!["privacy.min_pii_filter_level"]);
-
-        let mut strict = AppConfig::default_config();
-        strict.privacy.pii_filter_level = PiiFilterLevel::Strict;
-
-        let clamped = managed.apply(&mut strict);
-
-        assert_eq!(strict.privacy.pii_filter_level, PiiFilterLevel::Strict);
-        assert!(clamped.is_empty());
-    }
-
-    #[test]
-    fn provider_surface_allowlist_is_default_deny_for_remote_surfaces() {
-        let managed = ManagedConfig {
-            provider_surfaces: ManagedProviderSurfacePolicy {
-                allowlist: vec!["provider_surface.openai.managed_oauth".to_string()],
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut cfg = AppConfig::default_config();
-        cfg.ai_provider.llm_provider = LlmProviderType::Remote;
-        cfg.ai_provider.llm_api = Some(ExternalApiEndpoint {
-            endpoint: "https://api.anthropic.com".to_string(),
-            api_key: "not-used-in-test".to_string(),
-            model: None,
-            timeout_secs: 30,
-            provider_type: AiProviderType::Anthropic,
-            surface_id: Some("provider_surface.anthropic.direct_api".to_string()),
-            credential: None,
-        });
-
-        let clamped = managed.apply(&mut cfg);
-
-        assert_eq!(cfg.ai_provider.llm_provider, LlmProviderType::Local);
-        assert!(cfg.ai_provider.llm_api.is_none());
-        assert_eq!(clamped, vec!["provider_surfaces.allowlist"]);
-        assert!(!managed
-            .provider_surfaces
-            .allows_surface(Some("provider_surface.anthropic.direct_api")));
-        assert!(!managed.provider_surfaces.allows_surface(None));
-        assert!(managed
-            .provider_surfaces
-            .allows_surface(Some("PROVIDER_SURFACE.OPENAI.MANAGED_OAUTH")));
-    }
-
-    #[test]
-    fn sandbox_network_policy_can_only_narrow_runtime_authority() {
-        let managed = ManagedConfig {
-            sandbox_network: ManagedSandboxNetworkPolicy {
-                require_sandbox_enabled: true,
-                minimum_profile: Some(SandboxProfile::Strict),
-                deny_network: true,
-                deny_local_targets: true,
-                deny_local_binding: true,
-            },
-            ..Default::default()
-        };
-        let mut cfg = AppConfig::default_config();
-        cfg.automation.sandbox.enabled = false;
-        cfg.automation.sandbox.profile = SandboxProfile::Permissive;
-        cfg.automation.sandbox.allow_network = true;
-
-        let mut clamped = managed.apply(&mut cfg);
-        clamped.sort_unstable();
-
-        assert!(cfg.automation.sandbox.enabled);
-        assert_eq!(cfg.automation.sandbox.profile, SandboxProfile::Strict);
-        assert!(!cfg.automation.sandbox.allow_network);
-        assert_eq!(
-            clamped,
-            vec![
-                "sandbox_network.deny_local_binding",
-                "sandbox_network.deny_local_targets",
-                "sandbox_network.deny_network",
-                "sandbox_network.minimum_profile",
-                "sandbox_network.require_sandbox_enabled",
-            ]
-        );
-    }
-
-    #[test]
-    fn unsupported_feature_pins_fail_closed_instead_of_advertising_unenforced_locks() {
-        let managed = ManagedConfig {
-            features: ManagedFeaturePins {
-                browser_verification: Some(ManagedFeaturePin::Disabled),
-                record_to_template: Some(ManagedFeaturePin::Disabled),
-                remote_observe_approve: Some(ManagedFeaturePin::Disabled),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let err = managed
-            .validate_bundle()
-            .expect_err("unsupported feature pins must fail closed");
-
-        assert!(err.contains("browser_verification"));
-        assert!(err.contains("not enforceable"));
-    }
-
-    #[test]
-    fn permission_profile_policy_requires_at_least_one_supported_builtin_profile() {
-        let managed = ManagedConfig {
-            permission_profiles: ManagedPermissionProfilePolicy {
-                allowed_profiles: vec!["future_custom_profile".to_string()],
-                denied_profiles: Vec::new(),
-            },
-            ..Default::default()
-        };
-
-        let err = managed
-            .validate_bundle()
-            .expect_err("unsupported-only profile policy must fail closed");
-
-        assert!(err.contains("permission_profiles"));
-        assert!(err.contains("no supported built-in"));
-    }
-
-    #[test]
-    fn required_signature_without_signature_fails_closed() {
-        let dir = std::env::temp_dir().join("maekon-managed-unsigned-required-7438");
-        std::fs::create_dir_all(&dir).expect("test dir");
-        let path = dir.join("managed.json");
-        std::fs::write(
-            &path,
-            r#"{
-                "schema_version": 2,
-                "signature": { "require_signature": true }
-            }"#,
-        )
-        .expect("write managed.json");
-
-        let err =
-            load_managed_config(&path).expect_err("unsigned required bundle must fail closed");
-
-        assert!(err.to_string().contains("signature"));
-        let _ = std::fs::remove_file(path);
-    }
-
-    #[test]
-    fn effective_report_includes_user_value_effective_value_and_reason() {
-        let managed = ManagedConfig {
-            features: ManagedFeaturePins {
-                automation: Some(ManagedFeaturePin::Disabled),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut cfg = AppConfig::default_config();
-        cfg.automation.enabled = true;
-
-        let report = managed.effective_report(&cfg);
-        let automation = report
-            .entries
-            .iter()
-            .find(|entry| entry.path == "features.automation")
-            .expect("feature entry");
-
-        assert_eq!(automation.user_value, serde_json::json!(true));
-        assert_eq!(automation.effective_value, serde_json::json!(false));
-        assert_eq!(
-            automation.managed_reason.as_deref(),
-            Some("managed.feature.automation.disabled")
-        );
-    }
-
-    #[test]
-    fn schema_v1_policy_migrates_with_new_bundle_defaults() {
-        let json = r#"{
-            "schema_version": 1,
-            "telemetry": { "enabled": false }
-        }"#;
-
-        let managed: ManagedConfig = serde_json::from_str(json).expect("v1 policy must parse");
-
-        assert_eq!(managed.schema_version, 1);
-        assert_eq!(managed.telemetry.enabled, Some(false));
-        assert!(managed.features.locked_fields().is_empty());
-        assert!(managed.provider_surfaces.allowlist.is_empty());
-    }
-
-    #[test]
-    fn apply_leaves_unlocked_fields_untouched() {
-        // Only telemetry.enabled is locked; pii must pass through.
-        let managed = ManagedConfig {
-            telemetry: ManagedTelemetry {
-                enabled: Some(false),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut cfg = AppConfig::default_config();
-        cfg.privacy.pii_filter_level = PiiFilterLevel::Strict;
-        cfg.telemetry.enabled = true;
-
-        let clamped = managed.apply(&mut cfg);
-
-        assert_eq!(clamped, vec!["telemetry.enabled"]);
-        assert!(!cfg.telemetry.enabled);
-        // Unlocked field preserved (no over-clamp).
-        assert_eq!(cfg.privacy.pii_filter_level, PiiFilterLevel::Strict);
-    }
-
-    #[test]
-    fn violations_matches_apply_without_mutating_candidate() {
-        let managed = locked_pii_off();
-        let mut cfg = AppConfig::default_config();
-        cfg.privacy.pii_filter_level = PiiFilterLevel::Strict;
-
-        let v = managed.violations(&cfg);
-
-        assert_eq!(v, vec!["privacy.pii_filter_level"]);
-        // Candidate is untouched by a read-only check.
-        assert_eq!(cfg.privacy.pii_filter_level, PiiFilterLevel::Strict);
-    }
-
-    #[test]
-    fn locked_fields_enumerates_only_present_locks() {
-        let managed = ManagedConfig {
-            privacy: ManagedPrivacy {
-                pii_filter_level: Some(PiiFilterLevel::Off),
-                ..Default::default()
-            },
-            update: ManagedUpdate {
-                enabled: Some(false),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-
-        let mut fields = managed.locked_fields();
-        fields.sort_unstable();
-        assert_eq!(fields, vec!["privacy.pii_filter_level", "update.enabled"]);
-    }
-
-    #[test]
-    fn load_absent_path_is_normal_operation() {
-        let dir = std::env::temp_dir().join("maekon-managed-absent-4832");
-        let path = dir.join("does-not-exist-managed.json");
-        // The parent may or may not exist; load must still return Ok(None).
-        let result = load_managed_config(&path).expect("absent path must be Ok(None)");
-        assert!(result.is_none());
-    }
-
-    #[test]
-    fn deserialize_tolerates_unknown_keys() {
-        let json = r#"{ "telemetry": { "enabled": false }, "future_key": { "x": 1 } }"#;
-        let managed: ManagedConfig =
-            serde_json::from_str(json).expect("unknown keys must be tolerated");
-        assert_eq!(managed.telemetry.enabled, Some(false));
-    }
-
-    #[test]
-    fn serde_tokens_match_appconfig_wire_format() {
-        // Admin authors managed.json by hand; the tokens MUST match the
-        // AppConfig wire format the rest of the client uses.
-        let json = r#"{
-            "privacy": { "pii_filter_level": "Off" },
-            "audio": { "cloud_stt_policy": "disabled" }
-        }"#;
-        let managed: ManagedConfig = serde_json::from_str(json).expect("must parse admin tokens");
-        assert_eq!(managed.privacy.pii_filter_level, Some(PiiFilterLevel::Off));
-        assert_eq!(
-            managed.audio.cloud_stt_policy,
-            Some(CloudSttPolicy::Disabled)
-        );
-    }
-
-    #[test]
-    fn apply_clamps_locked_update_version_window() {
-        // #4836: an MDM-locked update version window overwrites the user's
-        // values at the write chokepoint and reports the dotted paths.
-        let managed = ManagedConfig {
-            update: ManagedUpdate {
-                min_allowed_version: Some("1.2.0".to_string()),
-                max_allowed_version: Some("2.0.0".to_string()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut cfg = AppConfig::default_config();
-        cfg.update.min_allowed_version = None;
-        cfg.update.max_allowed_version = Some("9.9.9".to_string());
-
-        let mut clamped = managed.apply(&mut cfg);
-        clamped.sort_unstable();
-
-        assert_eq!(cfg.update.min_allowed_version.as_deref(), Some("1.2.0"));
-        assert_eq!(cfg.update.max_allowed_version.as_deref(), Some("2.0.0"));
-        assert_eq!(
-            clamped,
-            vec!["update.max_allowed_version", "update.min_allowed_version"]
-        );
-    }
-
-    #[test]
-    fn apply_update_version_window_is_noop_when_already_compliant() {
-        let managed = ManagedConfig {
-            update: ManagedUpdate {
-                max_allowed_version: Some("2.0.0".to_string()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut cfg = AppConfig::default_config();
-        cfg.update.max_allowed_version = Some("2.0.0".to_string());
-
-        let clamped = managed.apply(&mut cfg);
-        assert!(clamped.is_empty());
-    }
-
-    #[test]
-    fn locked_fields_includes_update_version_window() {
-        let managed = ManagedConfig {
-            update: ManagedUpdate {
-                min_allowed_version: Some("1.0.0".to_string()),
-                max_allowed_version: Some("2.0.0".to_string()),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let mut fields = managed.locked_fields();
-        fields.sort_unstable();
-        assert_eq!(
-            fields,
-            vec!["update.max_allowed_version", "update.min_allowed_version"]
-        );
-    }
-
-    /// E20-45 #4837: the published JSON Schema (docs/contracts/managed.schema.json)
-    /// MUST document every field the code can lock. If a new lockable field is
-    /// added to `ManagedConfig` without updating the schema, this test fails —
-    /// keeping the hand-written schema in lockstep with the allowlist.
-    #[test]
-    fn published_json_schema_covers_every_lockable_field() {
-        let schema_src = include_str!("../../../../docs/contracts/managed.schema.json");
-        let schema: serde_json::Value =
-            serde_json::from_str(schema_src).expect("managed.schema.json must be valid JSON");
-        let props = &schema["properties"];
-
-        // Universe of lockable dotted paths = a ManagedConfig with every field set.
-        let all_locked = ManagedConfig {
-            schema_version: ManagedConfig::SUPPORTED_SCHEMA_VERSION,
-            privacy: ManagedPrivacy {
-                pii_filter_level: Some(PiiFilterLevel::Strict),
-                min_pii_filter_level: Some(PiiFilterLevel::Standard),
-            },
-            telemetry: ManagedTelemetry {
-                enabled: Some(true),
-                crash_reports: Some(true),
-            },
-            vision: ManagedVision {
-                capture_enabled: Some(true),
-            },
-            audio: ManagedAudio {
-                cloud_stt_policy: Some(CloudSttPolicy::Disabled),
-            },
-            update: ManagedUpdate {
-                enabled: Some(true),
-                min_allowed_version: Some("1.0.0".to_string()),
-                max_allowed_version: Some("2.0.0".to_string()),
-            },
-            features: ManagedFeaturePins {
-                automation: Some(ManagedFeaturePin::Disabled),
-                browser_verification: Some(ManagedFeaturePin::Disabled),
-                record_to_template: Some(ManagedFeaturePin::Disabled),
-                remote_observe_approve: Some(ManagedFeaturePin::Disabled),
-                external_ocr_llm: Some(ManagedFeaturePin::Disabled),
-                telemetry: Some(ManagedFeaturePin::AllowedWithUserConsent),
-                sync: Some(ManagedFeaturePin::Disabled),
-            },
-            permission_profiles: ManagedPermissionProfilePolicy {
-                allowed_profiles: vec!["standard".to_string()],
-                denied_profiles: vec!["permissive".to_string()],
-            },
-            provider_surfaces: ManagedProviderSurfacePolicy {
-                enforce: true,
-                allowlist: vec!["provider_surface.openai.managed_oauth".to_string()],
-            },
-            sandbox_network: ManagedSandboxNetworkPolicy {
-                require_sandbox_enabled: true,
-                minimum_profile: Some(SandboxProfile::Strict),
-                deny_network: true,
-                deny_local_targets: true,
-                deny_local_binding: true,
-            },
-            audit: ManagedAuditPolicy {
-                min_retention_days: Some(90),
-                export_required: true,
-            },
-            signature: ManagedSignaturePolicy::default(),
-        };
-
-        for path in all_locked.locked_fields() {
-            let (parent, child) = path.split_once('.').expect("locked paths are dotted");
-            assert!(
-                props[parent]["properties"][child].is_object(),
-                "docs/contracts/managed.schema.json is missing a definition for locked \
-                 field `{path}` — add it to the schema so the published contract matches \
-                 ManagedConfig"
-            );
-        }
-
-        // The published schema must pin the version the client actually supports.
-        assert_eq!(
-            schema["properties"]["schema_version"]["const"],
-            serde_json::json!(ManagedConfig::SUPPORTED_SCHEMA_VERSION),
-            "managed.schema.json schema_version const must equal SUPPORTED_SCHEMA_VERSION"
-        );
-    }
-}
+#[path = "managed/tests.rs"]
+mod tests;

@@ -38,6 +38,7 @@ pub(super) fn build_capture_wiring(
     runtime_handle: &tokio::runtime::Handle,
     data_dir_path: &Path,
     config: &maekon_core::config::AppConfig,
+    config_manager: maekon_core::config_manager::ConfigManager,
     encryption_key: Option<Arc<EncryptionKey>>,
     cua_safe_mode: bool,
 ) -> Result<CaptureLaunchWiring> {
@@ -54,6 +55,8 @@ pub(super) fn build_capture_wiring(
                 data_dir_path,
                 config,
                 encryption_key,
+                config_manager,
+                capture_pause_state.clone(),
             ))
             .map_err(|error| {
                 anyhow::anyhow!(
@@ -148,12 +151,26 @@ mod tests {
         for safe_mode in [false, true] {
             let dir = tempfile::tempdir().unwrap();
             let config = maekon_core::config::AppConfig::default_config();
-            let wiring =
-                build_capture_wiring(runtime.handle(), dir.path(), &config, None, safe_mode)
-                    .unwrap();
+            let wiring = build_capture_wiring(
+                runtime.handle(),
+                dir.path(),
+                &config,
+                maekon_core::config_manager::ConfigManager::with_path(
+                    dir.path().join("capture.toml"),
+                )
+                .unwrap(),
+                None,
+                safe_mode,
+            )
+            .unwrap();
             assert_eq!(wiring.capture_paused.load(Ordering::Acquire), safe_mode);
             assert_eq!(wiring.capture_pause_state.snapshot().is_err(), safe_mode);
-            assert_eq!(wiring.capture_pause_state.toggle().unwrap(), !safe_mode);
+            let authority = wiring
+                .shared_capture_services
+                .frame_storage
+                .capture_authority()
+                .unwrap();
+            assert_eq!(authority.toggle_pause().unwrap(), !safe_mode);
             assert_eq!(wiring.capture_paused.load(Ordering::Acquire), !safe_mode);
             assert_eq!(wiring.capture_pause_state.toggle().unwrap(), safe_mode);
             assert_eq!(wiring.capture_paused.load(Ordering::Acquire), safe_mode);
@@ -186,7 +203,15 @@ mod tests {
         std::fs::write(dir.path().join("frames"), b"not a directory").unwrap();
         let config = maekon_core::config::AppConfig::default_config();
 
-        let result = build_capture_wiring(rt.handle(), dir.path(), &config, None, false);
+        let result = build_capture_wiring(
+            rt.handle(),
+            dir.path(),
+            &config,
+            maekon_core::config_manager::ConfigManager::with_path(dir.path().join("capture.toml"))
+                .unwrap(),
+            None,
+            false,
+        );
 
         // #5631: a message assertion on the extracted error instead of a
         // value-blind `is_err()` hedge — pins the fail-closed wrapper's actual

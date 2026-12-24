@@ -8,7 +8,9 @@ use tracing::{debug, error, info, warn};
 use maekon_api_contracts::stream::{FrameUpdate, RealtimeEvent};
 use maekon_core::models::frame::{ImagePayload, OcrRegion};
 use maekon_core::ports::frame_storage::FrameStoragePort;
-use maekon_core::ports::vision::{CapturePauseState, CaptureRequest, FrameProcessor};
+use maekon_core::ports::vision::{
+    CaptureAccess, CapturePauseState, CapturePermit, CaptureRequest, FrameProcessor,
+};
 use sha2::digest::zeroize::Zeroize;
 use tokio::sync::broadcast;
 
@@ -26,6 +28,7 @@ pub(crate) type FrameCaptureResult = (Option<String>, Vec<OcrRegion>, Option<(Ve
 /// Existing own-field policy plus a veto from the shared runtime pause owner.
 /// The epoch is not a native capture permit or an entered-storage cancellation.
 pub(crate) struct FrameCapturePolicy<'a> {
+    pub(crate) permit: &'a CapturePermit,
     pub(crate) pause: &'a CapturePauseState,
     pub(crate) pii_filter_level: maekon_core::config::PiiFilterLevel,
     // OCR content requires its own consent even when screen capture is allowed.
@@ -45,16 +48,28 @@ pub(crate) async fn handle_frame_capture(
     let Ok(origin) = policy.pause.snapshot() else {
         return (None, Vec::new(), None);
     };
-    let ocr_permitted = policy.ocr_permitted;
+    let permit = policy.permit;
+    let ocr_permitted = policy.ocr_permitted && permit.check(CaptureAccess::Ocr).is_ok();
+    let authorized = || {
+        policy.pause.check(origin).is_ok()
+            && permit.check(CaptureAccess::Retain).is_ok()
+            && (!ocr_permitted || permit.check(CaptureAccess::Ocr).is_ok())
+    };
+    if !authorized() {
+        return (None, Vec::new(), None);
+    }
     let pii_filter_level = policy.pii_filter_level;
     let mut gated_capture_req = capture_req.clone();
     gated_capture_req.ocr_processing_permitted = ocr_permitted;
 
-    match processor.capture_and_process(&gated_capture_req).await {
+    match processor
+        .capture_authorized(&gated_capture_req, permit)
+        .await
+    {
         Ok(mut frame) => {
             // The processor may have yielded across pause/resume. Retire the
             // old result before any new file, metadata, event or OCR fan-out.
-            if let Err(_denied) = policy.pause.check(origin) {
+            if !authorized() {
                 if let Some(raw) = frame.raw_rgba.as_mut() {
                     raw.zeroize();
                 }
@@ -120,7 +135,14 @@ pub(crate) async fn handle_frame_capture(
                 let saved_path = if let Some(ref fs) = frame_storage {
                     match base64_decode(data_str) {
                         Ok(webp_bytes) => {
-                            match fs.save_frame(frame.metadata.timestamp, &webp_bytes).await {
+                            match fs
+                                .save_frame_authorized(
+                                    frame.metadata.timestamp,
+                                    &webp_bytes,
+                                    permit,
+                                )
+                                .await
+                            {
                                 Ok(path) => Some(path.to_string_lossy().to_string()),
                                 Err(e) => {
                                     warn!("frame file save failure: {e}");
@@ -160,7 +182,11 @@ pub(crate) async fn handle_frame_capture(
             // needed data into the closure, then `.await` the JoinHandle so a
             // closure panic surfaces as a JoinError (logged + treated as a save
             // failure, which skips the FrameUpdate emission below).
+            if !authorized() {
+                return (None, Vec::new(), None);
+            }
             let frame_id = {
+                let origin_permit = permit.clone();
                 let sqlite = sqlite.clone();
                 // The original `frame.metadata` must remain available for the
                 // FrameUpdate emission, so clone owned copies for the closure.
@@ -168,6 +194,10 @@ pub(crate) async fn handle_frame_capture(
                 // `WindowBounds` is `Copy`, so this is a cheap value copy (not a clone).
                 let window_bounds = capture_req.window_bounds;
                 let handle = tokio::task::spawn_blocking(move || {
+                    origin_permit.check(CaptureAccess::Retain)?;
+                    if ocr_permitted {
+                        origin_permit.check(CaptureAccess::Ocr)?;
+                    }
                     sqlite.save_frame_metadata_with_bounds(
                         &metadata,
                         file_path.as_deref(),
@@ -188,6 +218,9 @@ pub(crate) async fn handle_frame_capture(
                     }
                 }
             };
+            if !authorized() {
+                return (None, Vec::new(), None);
+            }
             match frame_id {
                 Ok(frame_id) => {
                     // Emit FrameUpdate after successful DB insert. Fields sourced from
@@ -213,6 +246,9 @@ pub(crate) async fn handle_frame_capture(
                 debug!("increment_session_counters failed: {e}");
             }
 
+            if !authorized() {
+                return (None, Vec::new(), None);
+            }
             (ocr_text, ocr_regions, raw_rgba)
         }
         Err(e) => {
@@ -286,6 +322,17 @@ pub(crate) async fn enforce_frame_retention(frame_storage: &dyn FrameStoragePort
 }
 
 #[cfg(test)]
+pub(super) fn allowed_test_capture() -> CapturePermit {
+    struct TestGuard;
+    impl maekon_core::ports::vision::CaptureGuard for TestGuard {
+        fn check(&self, _: CaptureAccess) -> Result<(), maekon_core::error::CoreError> {
+            Ok(())
+        }
+    }
+    CapturePermit::new(Arc::new(TestGuard))
+}
+
+#[cfg(test)]
 mod pause_result_tests {
     use super::*;
     use chrono::{Duration as ChronoDuration, Utc};
@@ -303,6 +350,20 @@ mod pause_result_tests {
 
     const MARKER: [u8; 4] = [193, 47, 82, 255];
     const OCR_MARKER: &str = "processor-pause-marker";
+
+    /// Screen capture stays allowed while the text consent can be withdrawn.
+    struct TextConsent(AtomicBool);
+
+    impl maekon_core::ports::vision::CaptureGuard for TextConsent {
+        fn check(&self, access: CaptureAccess) -> Result<(), CoreError> {
+            if matches!(access, CaptureAccess::Ocr) && !self.0.load(Ordering::SeqCst) {
+                return Err(maekon_core::ports::vision::capture_denied(
+                    "synthetic text consent withdrawn",
+                ));
+            }
+            Ok(())
+        }
+    }
 
     struct ControlledProcessor {
         calls: AtomicUsize,
@@ -324,6 +385,14 @@ mod pause_result_tests {
 
     #[async_trait::async_trait]
     impl FrameProcessor for ControlledProcessor {
+        async fn capture_authorized(
+            &self,
+            request: &CaptureRequest,
+            permit: &maekon_core::ports::vision::CapturePermit,
+        ) -> Result<ProcessedFrame, CoreError> {
+            permit.check(maekon_core::ports::vision::CaptureAccess::Retain)?;
+            self.capture_and_process(request).await
+        }
         async fn capture_and_process(
             &self,
             request: &CaptureRequest,
@@ -408,11 +477,27 @@ mod pause_result_tests {
         }
 
         async fn capture(&self, pause_during_await: bool) -> FrameCaptureResult {
+            self.capture_with(&allowed_test_capture(), || {
+                if pause_during_await {
+                    assert!(self.pause.toggle().unwrap());
+                    assert!(!self.pause.toggle().unwrap());
+                }
+            })
+            .await
+        }
+
+        /// Run `during` while the processor is holding the acquisition.
+        async fn capture_with(
+            &self,
+            permit: &CapturePermit,
+            during: impl FnOnce(),
+        ) -> FrameCaptureResult {
             let controlled = Arc::new(ControlledProcessor::new(true));
             let processor: Arc<dyn FrameProcessor> = controlled.clone();
             let sqlite: Arc<dyn SchedulerStorage> = self.sqlite.clone();
             let request = Self::request();
             let policy = FrameCapturePolicy {
+                permit,
                 pause: &self.pause,
                 pii_filter_level: PiiFilterLevel::Off,
                 ocr_permitted: true,
@@ -429,10 +514,7 @@ mod pause_result_tests {
             let transition = async {
                 controlled.started.notified().await;
                 assert_eq!(controlled.calls.load(Ordering::SeqCst), 1);
-                if pause_during_await {
-                    assert!(self.pause.toggle().unwrap());
-                    assert!(!self.pause.toggle().unwrap());
-                }
+                during();
                 controlled.resume.notify_one();
             };
             let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -500,6 +582,27 @@ mod pause_result_tests {
     }
 
     #[tokio::test]
+    async fn withheld_text_consent_stores_the_image_alone_and_a_withdrawal_stores_nothing() {
+        let fixture = CaptureFixture::new().await;
+        let withheld = CapturePermit::new(Arc::new(TextConsent(AtomicBool::new(false))));
+        let (text, regions, rgba) = fixture.capture_with(&withheld, || {}).await;
+        assert_eq!((text, regions.len(), rgba), (None, 0, None));
+        let rows = fixture.rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ocr_text, None);
+        assert_eq!(fixture.frame_files().len(), 1);
+
+        let mut fixture = CaptureFixture::new().await;
+        let consent = Arc::new(TextConsent(AtomicBool::new(true)));
+        let result = fixture
+            .capture_with(&CapturePermit::new(consent.clone()), || {
+                consent.0.store(false, Ordering::SeqCst);
+            })
+            .await;
+        fixture.assert_no_result(result);
+    }
+
+    #[tokio::test]
     async fn processor_open_and_fresh_pause_epoch_keep_real_output() {
         let mut fixture = CaptureFixture::new().await;
         for expected in 1..=2 {
@@ -545,6 +648,7 @@ mod pause_result_tests {
             &sqlite,
             "synthetic-session",
             &FrameCapturePolicy {
+                permit: &allowed_test_capture(),
                 pause: &fixture.pause,
                 pii_filter_level: PiiFilterLevel::Off,
                 ocr_permitted: true,

@@ -12,6 +12,9 @@ pub use regime::*;
 pub use segment::*;
 pub use trigger::*;
 
+#[cfg(test)]
+mod replay_tests;
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -316,5 +319,116 @@ mod tests {
     fn regime_status_variants() {
         assert_ne!(RegimeStatus::Active, RegimeStatus::Inactive);
         assert_ne!(RegimeStatus::Inactive, RegimeStatus::Archived);
+    }
+
+    /// ADR-018 regression guard (#14405): a legacy v31 `regime_manager_state` JSON
+    /// array blob (containing zero shadow-promotion fields) must deserialize with
+    /// zero quarantine into both `Vec<Regime>` and `RegimeManagerPolicySnapshot`.
+    #[test]
+    fn legacy_v31_regime_manager_state_json_hydrates_without_quarantine() {
+        let legacy_v31_blob = r#"[
+            {
+                "regime_id": "regime-0",
+                "name": "Deep Coding",
+                "auto_label": "Coding (VSCode)",
+                "centroid": {
+                    "category_coding": 1.0,
+                    "category_communication": 0.0,
+                    "category_browser": 0.0,
+                    "avg_event_rate": 0.42,
+                    "avg_importance": 0.81,
+                    "context_activity_signal": 0.12,
+                    "communication_ratio": 0.05
+                },
+                "optimal_params": {
+                    "w_density": 0.25,
+                    "w_importance": 0.35,
+                    "w_context": 0.25,
+                    "w_buffer": 0.15,
+                    "alpha_short": null,
+                    "alpha_long": 0.05,
+                    "alpha_importance": null,
+                    "t_high": 0.72,
+                    "t_low": 0.22,
+                    "min_segment_secs": 180,
+                    "max_segment_secs": 900,
+                    "buffer_capacity": null,
+                    "context_decay_rate": null,
+                    "importance_overrides": null
+                },
+                "sample_count": 420,
+                "first_seen": "2026-04-18T09:00:00Z",
+                "last_seen": "2026-12-10T18:30:00Z",
+                "status": "ACTIVE"
+            }
+        ]"#;
+
+        // Direct v31 store deserialization path (`SqliteRegimeManagerStateStore::load_all`).
+        let direct: Vec<Regime> = serde_json::from_str(legacy_v31_blob).unwrap();
+        assert_eq!(direct.len(), 1);
+        assert_eq!(direct[0].regime_id, "regime-0");
+        assert_eq!(direct[0].name.as_deref(), Some("Deep Coding"));
+        assert_eq!(direct[0].sample_count, 420);
+        assert_eq!(direct[0].status, RegimeStatus::Active);
+        assert_eq!(direct[0].optimal_params.t_high, Some(0.72));
+
+        // Shadow-aware hydration path preserves exact v31 regimes with empty shadow metadata.
+        let hydrated = hydrate_regime_manager_state_json(legacy_v31_blob).unwrap();
+        assert_eq!(hydrated.regimes, direct);
+        assert!(hydrated.shadow_metadata.is_empty());
+
+        // Extended snapshot object without shadow_metadata hydrates via field-level #[serde(default)].
+        let snapshot_without_shadow = format!(r#"{{"regimes": {legacy_v31_blob}}}"#);
+        let hydrated_obj = hydrate_regime_manager_state_json(&snapshot_without_shadow).unwrap();
+        assert_eq!(hydrated_obj.regimes, direct);
+        assert!(hydrated_obj.shadow_metadata.is_empty());
+    }
+
+    /// ADR-018 fail-closed falsification guard (#14405): removing a required v31
+    /// field (`status` or `centroid`) MUST still fail deserialization so corrupt
+    /// payloads trigger quarantine instead of silently zero-filling state.
+    #[test]
+    fn missing_required_v31_regime_field_fails_closed_for_quarantine() {
+        let missing_status_blob = r#"[
+            {
+                "regime_id": "regime-0",
+                "name": "Corrupt",
+                "auto_label": "Coding",
+                "centroid": {
+                    "category_coding": 1.0,
+                    "category_communication": 0.0,
+                    "category_browser": 0.0,
+                    "avg_event_rate": 0.4,
+                    "avg_importance": 0.8,
+                    "context_activity_signal": 0.1,
+                    "communication_ratio": 0.0
+                },
+                "optimal_params": {
+                    "w_density": null,
+                    "w_importance": null,
+                    "w_context": null,
+                    "w_buffer": null,
+                    "alpha_short": null,
+                    "alpha_long": null,
+                    "alpha_importance": null,
+                    "t_high": null,
+                    "t_low": null,
+                    "min_segment_secs": null,
+                    "max_segment_secs": null,
+                    "buffer_capacity": null,
+                    "context_decay_rate": null,
+                    "importance_overrides": null
+                },
+                "sample_count": 10,
+                "first_seen": "2026-04-18T09:00:00Z",
+                "last_seen": "2026-04-18T10:00:00Z"
+            }
+        ]"#;
+
+        let err = hydrate_regime_manager_state_json(missing_status_blob).unwrap_err();
+        assert!(
+            err.to_string().contains("status"),
+            "missing required field must report `status`, got: {err}"
+        );
     }
 }

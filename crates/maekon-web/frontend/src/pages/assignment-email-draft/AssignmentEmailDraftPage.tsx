@@ -14,9 +14,27 @@ import {
   isHandoffError,
   openExternalTarget,
 } from '../../api/osHandoff'
-import { Alert, Button, Card, CardContent, CardHeader, CardTitle, Checkbox, Input } from '../../components/ui'
+import { DRAFT_SIBLING_TABS, ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
+import {
+  Alert,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  Checkbox,
+  Input,
+  StatusIndicator,
+  TechnicalDetail,
+} from '../../components/ui'
 import { iconSize, interaction, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
+import {
+  emailStashId,
+  loadStashedEmailDraft,
+  removeStashedDraft,
+  stashEmailDraftEdit,
+} from '../../utils/draftAutoStash'
 import { clearLocalDraft, loadLocalDraft, saveLocalDraft } from './draftSession'
 
 const MAX_SUBJECT_CHARS = 180
@@ -50,6 +68,7 @@ export default function AssignmentEmailDraftPage() {
   const [busy, setBusy] = useState(false)
   const [handoffBusy, setHandoffBusy] = useState(false)
   const [handedOff, setHandedOff] = useState(false)
+  const [restoredFromStash, setRestoredFromStash] = useState(false)
   const [error, setError] = useState<PageError | null>(null)
   const errorRef = useRef<HTMLDivElement>(null)
   const handoffInFlightRef = useRef(false)
@@ -65,15 +84,24 @@ export default function AssignmentEmailDraftPage() {
   )
 
   const applyLoadedDraft = useCallback((loaded: AssignmentEmailDraft) => {
+    if (loaded.stale) {
+      clearLocalDraft(loaded.draft_id)
+      removeStashedDraft(emailStashId(loaded.draft_id))
+    }
     const local = loaded.stale ? null : loadLocalDraft(loaded)
-    if (loaded.stale) clearLocalDraft(loaded.draft_id)
-    const nextSubject = local?.subject ?? loaded.subject
-    const nextBody = local?.body ?? loaded.body
+    const savedSubject = local?.subject ?? loaded.subject
+    const savedBody = local?.body ?? loaded.body
+    const stashed = loaded.stale ? null : loadStashedEmailDraft(loaded)
+    const hasUnsavedStash = stashed !== null && (stashed.subject !== savedSubject || stashed.body !== savedBody)
+    const nextSubject = hasUnsavedStash ? stashed.subject : savedSubject
+    const nextBody = hasUnsavedStash ? stashed.body : savedBody
     setDraft(loaded)
     setReceiptId(loaded.assignment_receipt_id)
     setSubject(nextSubject)
     setBody(nextBody)
-    setSavedSignature(`${nextSubject}\u0000${nextBody}`)
+    // Preserve fail-closed OS handoff gate: restored auto-stash remains dirty until explicitly saved.
+    setSavedSignature(`${savedSubject}\u0000${savedBody}`)
+    setRestoredFromStash(hasUnsavedStash)
     setConfirmed(false)
     setHandedOff(false)
     handoffInFlightRef.current = false
@@ -125,6 +153,7 @@ export default function AssignmentEmailDraftPage() {
     try {
       const regenerated = await regenerateAssignmentEmailDraft(draft.draft_id, receiptId.trim())
       clearLocalDraft(draft.draft_id)
+      removeStashedDraft(emailStashId(draft.draft_id))
       applyLoadedDraft(regenerated)
       navigate(`/assignment-email-draft?draft=${encodeURIComponent(regenerated.draft_id)}`, { replace: true })
     } catch {
@@ -141,6 +170,8 @@ export default function AssignmentEmailDraftPage() {
     }
     try {
       saveLocalDraft(draft, subject, body)
+      removeStashedDraft(emailStashId(draft.draft_id))
+      setRestoredFromStash(false)
       setSavedSignature(currentSignature)
       setConfirmed(false)
       setHandedOff(false)
@@ -152,7 +183,10 @@ export default function AssignmentEmailDraftPage() {
   }
 
   function cancel() {
-    if (draft) clearLocalDraft(draft.draft_id)
+    if (draft) {
+      clearLocalDraft(draft.draft_id)
+      removeStashedDraft(emailStashId(draft.draft_id))
+    }
     navigate('/home')
   }
 
@@ -177,6 +211,8 @@ export default function AssignmentEmailDraftPage() {
     try {
       await openExternalTarget(composeTarget)
       handoffCompletedRef.current = true
+      removeStashedDraft(emailStashId(draft.draft_id))
+      setRestoredFromStash(false)
       setHandedOff(true)
       setConfirmed(false)
     } catch (caught) {
@@ -191,6 +227,9 @@ export default function AssignmentEmailDraftPage() {
 
   function editSubject(value: string) {
     setSubject(value)
+    if (draft && !draft.stale) {
+      stashEmailDraftEdit(draft, value, body)
+    }
     setConfirmed(false)
     setHandedOff(false)
     handoffCompletedRef.current = false
@@ -198,6 +237,9 @@ export default function AssignmentEmailDraftPage() {
 
   function editBody(value: string) {
     setBody(value)
+    if (draft && !draft.stale) {
+      stashEmailDraftEdit(draft, subject, value)
+    }
     setConfirmed(false)
     setHandedOff(false)
     handoffCompletedRef.current = false
@@ -209,6 +251,12 @@ export default function AssignmentEmailDraftPage() {
         <h1 className={cn(typography.h2, 'text-content')}>{t('assignmentEmailDraft.title')}</h1>
         <p className={cn(typography.body, 'mt-1 text-content-secondary')}>{t('assignmentEmailDraft.description')}</p>
       </header>
+
+      <ResponsiveSubTabs
+        items={DRAFT_SIBLING_TABS}
+        ariaLabelKey="luminaShell.hubs.automate.tabs.drafts"
+        idBase="drafts"
+      />
 
       <Alert variant="info" icon={<ShieldCheck aria-hidden="true" />} data-testid="assignment-email-provider-zero">
         {t('assignmentEmailDraft.providerZero')}
@@ -267,6 +315,15 @@ export default function AssignmentEmailDraftPage() {
                   {t('common.cancel')}
                 </Button>
               </div>
+            </Alert>
+          )}
+
+          {restoredFromStash && dirty && (
+            <Alert variant="info" data-testid="draft-auto-stash-restored">
+              {t(
+                'luminaHubs.autoStash.restoredNotice',
+                'Restored your unsaved draft edits. Review and click Save before opening in your mail app.',
+              )}
             </Alert>
           )}
 
@@ -357,7 +414,27 @@ export default function AssignmentEmailDraftPage() {
                 >
                   {dirty ? t('assignmentEmailDraft.editor.unsaved') : t('assignmentEmailDraft.editor.saved')}
                 </span>
+                {dirty && !validation && (
+                  <StatusIndicator
+                    tone="connected"
+                    label={t('luminaHubs.autoStash.savedPill', 'Auto-stashed locally')}
+                    data-testid="draft-auto-stash-status"
+                  />
+                )}
               </div>
+
+              <TechnicalDetail summary={t('luminaHubs.drafts.emailTechnicalSummary')}>
+                <div className="grid gap-1 sm:grid-cols-2">
+                  <div>{t('luminaHubs.drafts.metaDraftId', { value: draft.draft_id })}</div>
+                  <div>{t('luminaHubs.drafts.metaRevision', { value: draft.revision })}</div>
+                  <div className="break-all sm:col-span-2">
+                    {t('luminaHubs.drafts.metaDraftHash', { value: draft.draft_hash })}
+                  </div>
+                  <div className="break-all sm:col-span-2">
+                    {t('luminaHubs.drafts.metaAssignmentHash', { value: draft.assignment_hash })}
+                  </div>
+                </div>
+              </TechnicalDetail>
             </CardContent>
           </Card>
 

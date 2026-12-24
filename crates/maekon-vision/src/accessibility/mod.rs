@@ -14,13 +14,20 @@
 // cross-platform, instead of re-implemented inside each platform's test module.
 mod pii_filter;
 
+// Platform-independent as well: turns the elements of a table into rows, headings and
+// cells (#14442). The Windows reader uses it; other platforms can.
+pub mod table_shape;
+
+// The frame drawn around the cell that was found, likewise.
+pub mod outline_shape;
+
 #[cfg(target_os = "macos")]
 pub(crate) mod ffi_macos;
 
 #[cfg(target_os = "macos")]
 mod macos;
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 mod windows;
 
 #[cfg(target_os = "linux")]
@@ -37,7 +44,7 @@ pub use macos::MacOsNativeAccessibility;
 pub use macos::FocusObserverHandle;
 
 #[cfg(target_os = "windows")]
-pub use windows::WindowsUiaAccessibility;
+pub use windows::{WindowsCellOutline, WindowsTableReader, WindowsUiaAccessibility};
 
 #[cfg(target_os = "linux")]
 pub use linux::LinuxAccessibility;

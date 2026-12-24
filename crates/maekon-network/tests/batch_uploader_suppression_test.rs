@@ -74,6 +74,7 @@ fn make_event() -> maekon_core::ports::batch_sink::QueuedUpload {
             timestamp: chrono::Utc::now(),
             ..Default::default()
         }),
+        provenance: None,
     }
 }
 

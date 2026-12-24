@@ -65,6 +65,9 @@ import type { SettingsDataResult } from './useSettingsData'
 // Types
 // ---------------------------------------------------------------------------
 
+/** #14325: the ACP options Settings saves for new CLI chats. */
+export type AcpSessionOptionField = 'acp_mode' | 'acp_thought_level'
+
 export interface SettingsFormResult {
   formData: AppSettings | null
   setFormData: React.Dispatch<React.SetStateAction<AppSettings | null>>
@@ -126,6 +129,8 @@ export interface SettingsFormResult {
     value: string | number | boolean | null,
   ) => void
   handleProviderSurfaceChange: (which: 'ocr_api' | 'llm_api', nextSurfaceId: string) => void
+  /** #14325: the ACP mode and thinking level new CLI chats start with. */
+  handleAcpSessionOptionChange: (field: AcpSessionOptionField, value: string | null) => void
   handleSelectAiProviderProfile: (profileId: string | null) => void
   handleSaveAiProviderProfile: (requestedName: string) => void
   handleDeleteAiProviderProfile: (profileId: string) => void
@@ -727,6 +732,12 @@ export function useSettingsForm(data: SettingsDataResult): SettingsFormResult {
     })
   }
 
+  const handleAcpSessionOptionChange = (field: AcpSessionOptionField, value: string | null) => {
+    setFormData((current) =>
+      current ? { ...current, ai_session: { ...current.ai_session, [field]: value?.trim() || null } } : current,
+    )
+  }
+
   const handleSelectAiProviderProfile = (profileId: string | null) => {
     resetModelDiscoveryState(['ocr_api', 'llm_api'])
     setFormData((current) => {
@@ -1133,6 +1144,7 @@ export function useSettingsForm(data: SettingsDataResult): SettingsFormResult {
     handleSceneIntelligenceChange,
     handleExternalApiChange,
     handleProviderSurfaceChange,
+    handleAcpSessionOptionChange,
     handleSelectAiProviderProfile,
     handleSaveAiProviderProfile,
     handleDeleteAiProviderProfile,

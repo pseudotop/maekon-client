@@ -53,7 +53,7 @@ impl PlatformEgressPolicy {
         )
     }
 
-    pub(super) fn evaluate_with_provenance(
+    pub(in crate::scheduler) fn evaluate_with_provenance(
         &self,
         storage_id: &str,
         event: &mut Event,
@@ -184,6 +184,31 @@ impl UploadPolicy for PlatformEgressPolicy {
     ) -> UploadDecision {
         self.evaluate_with_provenance(storage_id, event, provenance)
             .0
+    }
+}
+
+impl crate::scheduler::Scheduler {
+    /// Build a live `UploadPolicy` bound to the shared `ConfigManager` and
+    /// `ConsentManagerPort` authorities for `BatchUploader` transport wiring.
+    #[cfg(any(feature = "server", test))]
+    pub(crate) fn build_upload_policy(
+        config: &maekon_core::config::AppConfig,
+        config_manager: Option<maekon_core::config_manager::ConfigManager>,
+        consent_manager: Option<
+            std::sync::Arc<dyn maekon_core::ports::consent_manager::ConsentManagerPort>,
+        >,
+    ) -> std::sync::Arc<dyn UploadPolicy> {
+        let scheduler_config = crate::scheduler::SchedulerConfig {
+            upload_enabled: config.monitor.upload_enabled,
+            external_data_policy: config.ai_provider.external_data_policy,
+            privacy_config: config.privacy.clone(),
+            ..Default::default()
+        };
+        std::sync::Arc::new(
+            PlatformEgressPolicy::new(&scheduler_config)
+                .with_config_manager(config_manager)
+                .with_consent_manager(consent_manager),
+        )
     }
 }
 

@@ -1,8 +1,11 @@
 use maekon_core::models::focused_element::FocusedElementInfo;
 use maekon_core::models::gui::{HighlightRequest, HighlightTarget};
 use maekon_core::models::intent::ElementBounds;
+use maekon_core::models::ui_scene::UiScene;
 use maekon_core::ports::element_finder::ElementFinder;
 use maekon_core::ports::overlay_driver::OverlayDriver;
+use maekon_core::ports::vision::{CaptureAccess, CapturePermit};
+use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tokio::sync::Semaphore;
@@ -15,8 +18,6 @@ use tracing::debug;
 // the most recent scene is meaningful, so cap=1 and skip the rest. Applies the
 // same const_new + RAII pattern as segment.rs LLM_SUMMARY_SEMAPHORE (cap=4).
 pub(super) static DETECTION_OCR_SEMAPHORE: Semaphore = Semaphore::const_new(1);
-
-use crate::magic_overlay::MagicOverlayHandle;
 
 // ── Focus highlight state carried across ticks ──────────────────────
 
@@ -150,35 +151,46 @@ pub(super) async fn clear_focus_highlight(
 
 /// Re-analyze the current scene when the detection overlay is active and
 /// the foreground app or window title changed. Spawns the analysis in a
-/// background task so the monitor loop is not blocked.
-pub(super) fn maybe_reanalyze_detection(
+/// background task so the monitor loop is not blocked. `show` receives the
+/// scene only while `origin` still covers the window it was read from.
+pub(super) fn maybe_reanalyze_detection<S, Shown>(
     detection_active: &AtomicBool,
     app_changed: bool,
     title_changed: bool,
     scene_finder: &Option<Arc<dyn ElementFinder>>,
-    magic_overlay: &Option<MagicOverlayHandle>,
-) {
+    show: Option<S>,
+    origin: &CapturePermit,
+) where
+    S: FnOnce(UiScene) -> Shown + Send + 'static,
+    Shown: Future<Output = ()> + Send,
+{
     if !detection_active.load(Ordering::Relaxed) {
         return;
     }
     if !app_changed && !title_changed {
         return;
     }
-    if let (Some(finder), Some(overlay)) = (scene_finder, magic_overlay) {
+    if let (Some(finder), Some(show)) = (scene_finder, show) {
         // DETECTION_OCR_SEMAPHORE: limit to 1 concurrent OCR.
         // If analysis is already in progress, skip the current tick — only the
         // latest scene is meaningful.
         match DETECTION_OCR_SEMAPHORE.try_acquire() {
             Ok(permit) => {
                 let finder = finder.clone();
-                let overlay = overlay.clone();
+                let origin = origin.clone();
                 tokio::spawn(async move {
                     // The permit is released automatically when this closure ends (RAII).
                     let _permit = permit;
+                    let current = || {
+                        origin.check(CaptureAccess::CurrentScene).is_ok()
+                            && origin.check(CaptureAccess::Ocr).is_ok()
+                    };
+                    if !current() {
+                        return;
+                    }
                     match finder.analyze_scene(None, None).await {
-                        Ok(scene) => {
-                            overlay.emit_detection_scene(&scene).await;
-                        }
+                        Ok(_) if !current() => {}
+                        Ok(scene) => show(scene).await,
                         Err(e) => {
                             debug!("detection re-analysis on window change failed: {e}");
                         }
@@ -198,7 +210,135 @@ pub(super) fn maybe_reanalyze_detection(
 
 #[cfg(test)]
 mod tests {
-    use super::DETECTION_OCR_SEMAPHORE;
+    use super::*;
+    use maekon_core::error::CoreError;
+    use maekon_core::models::intent::UiElement;
+    use maekon_core::ports::vision::{capture_denied, CaptureGuard};
+    use serial_test::serial;
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Mutex;
+
+    /// Loses one kind of access, before or during the scene analysis.
+    #[derive(Default)]
+    struct Window(Mutex<Option<CaptureAccess>>);
+
+    impl CaptureGuard for Window {
+        fn check(&self, access: CaptureAccess) -> Result<(), CoreError> {
+            let lost = *self.0.lock().unwrap();
+            match (lost, access) {
+                (Some(CaptureAccess::CurrentScene), CaptureAccess::CurrentScene)
+                | (Some(CaptureAccess::Ocr), CaptureAccess::Ocr) => {
+                    Err(capture_denied("synthetic window closed"))
+                }
+                _ => Ok(()),
+            }
+        }
+    }
+
+    struct Finder {
+        window: Arc<Window>,
+        lost_during: Option<CaptureAccess>,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl ElementFinder for Finder {
+        async fn find_element(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+            _: Option<&ElementBounds>,
+        ) -> Result<Vec<UiElement>, CoreError> {
+            panic!("re-analysis reads the whole scene")
+        }
+
+        async fn analyze_scene(
+            &self,
+            _: Option<&str>,
+            _: Option<&str>,
+        ) -> Result<UiScene, CoreError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            if self.lost_during.is_some() {
+                *self.window.0.lock().unwrap() = self.lost_during;
+            }
+            Ok(UiScene {
+                schema_version: "test".into(),
+                scene_id: "synthetic".into(),
+                app_name: None,
+                screen_id: None,
+                captured_at: chrono::Utc::now(),
+                screen_width: 1,
+                screen_height: 1,
+                elements: Vec::new(),
+            })
+        }
+
+        fn name(&self) -> &str {
+            "synthetic-scene"
+        }
+    }
+
+    /// Returns how many scenes were analyzed and how many were shown.
+    async fn reanalyze(
+        (active, app_changed, title_changed): (bool, bool, bool),
+        lost_before: Option<CaptureAccess>,
+        lost_during: Option<CaptureAccess>,
+    ) -> (usize, usize) {
+        let window = Arc::new(Window(Mutex::new(lost_before)));
+        let finder = Arc::new(Finder {
+            window: window.clone(),
+            lost_during,
+            calls: AtomicUsize::new(0),
+        });
+        let shown = Arc::new(AtomicUsize::new(0));
+        let count = shown.clone();
+        maybe_reanalyze_detection(
+            &AtomicBool::new(active),
+            app_changed,
+            title_changed,
+            &Some(finder.clone() as Arc<dyn ElementFinder>),
+            Some(move |scene: UiScene| async move {
+                assert_eq!(scene.scene_id, "synthetic");
+                count.fetch_add(1, Ordering::SeqCst);
+            }),
+            &CapturePermit::new(window),
+        );
+        // The background task holds the only slot until it has finished.
+        drop(DETECTION_OCR_SEMAPHORE.acquire().await.unwrap());
+        (
+            finder.calls.load(Ordering::SeqCst),
+            shown.load(Ordering::SeqCst),
+        )
+    }
+
+    #[tokio::test]
+    #[serial(detection_ocr)]
+    async fn a_changed_window_is_analyzed_only_while_the_overlay_is_active() {
+        for (trigger, expected) in [
+            ((true, true, false), (1, 1)),
+            ((true, false, true), (1, 1)),
+            ((true, false, false), (0, 0)),
+            ((false, true, true), (0, 0)),
+        ] {
+            assert_eq!(
+                reanalyze(trigger, None, None).await,
+                expected,
+                "{trigger:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[serial(detection_ocr)]
+    async fn a_lost_permit_stops_the_analysis_and_hides_its_late_result() {
+        let changed = (true, true, true);
+        for lost in [CaptureAccess::CurrentScene, CaptureAccess::Ocr] {
+            let before = reanalyze(changed, Some(lost), None).await;
+            assert_eq!(before, (0, 0), "{lost:?} lost before the analysis");
+            let during = reanalyze(changed, None, Some(lost)).await;
+            assert_eq!(during, (1, 0), "{lost:?} lost during the analysis");
+        }
+    }
 
     /// Verify DETECTION_OCR_SEMAPHORE cap=1.
     ///
@@ -208,6 +348,7 @@ mod tests {
     ///   RAII release).
     /// Same pattern as segment.rs llm_summary_semaphore_caps_at_four.
     #[tokio::test]
+    #[serial(detection_ocr)]
     async fn test_detection_ocr_semaphore_skips_concurrent() {
         // cap=1, so the first permit acquisition succeeds.
         let p1 = DETECTION_OCR_SEMAPHORE

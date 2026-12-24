@@ -394,16 +394,23 @@ fn probe_claude_auth_status_with_timeout(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
-        if let Some(classified) = classify_auth_status_text(&stderr) {
-            return classified;
-        }
-        return (
-            SubprocessCliAuthStatus::Unknown,
-            Some(nonzero_probe_detail(output.status.code(), &stderr)),
-        );
+    let printed = parse_claude_auth_status(&stdout);
+    // Without a sign-in the CLI prints that state and exits with 1.
+    if output.status.success()
+        || !matches!(
+            printed.0,
+            SubprocessCliAuthStatus::Authenticated | SubprocessCliAuthStatus::Unknown
+        )
+    {
+        return printed;
     }
-    parse_claude_auth_status(&stdout)
+    if let Some(classified) = classify_auth_status_text(&stderr) {
+        return classified;
+    }
+    (
+        SubprocessCliAuthStatus::Unknown,
+        Some(nonzero_probe_detail(output.status.code(), &stderr)),
+    )
 }
 
 pub(super) fn parse_claude_auth_status(raw: &str) -> (SubprocessCliAuthStatus, Option<String>) {
@@ -570,7 +577,14 @@ fn run_probe_command_with_timeout(
     args: &[String],
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    let mut child = StdCommand::new(executable_path)
+    let mut command = StdCommand::new(executable_path);
+    // The release app has no console, so Windows would open a terminal window for every probe.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -1011,7 +1025,10 @@ fn main() {
             }
             match mode {
                 "success" => println!("{}", r#"{"loggedIn":true,"authMethod":"oauth"}"#),
-                "failure" => println!("{}", r#"{"loggedIn":false,"authMethod":"none"}"#),
+                "failure" => {
+                    println!("{}", r#"{"loggedIn":false,"authMethod":"none"}"#);
+                    std::process::exit(1);
+                }
                 "invalid" => println!("not-json"),
                 "stdout-big" => {
                     for _ in 0..200_000 {

@@ -220,6 +220,21 @@ async fn create_subprocess_session_uses_detected_surface() {
     }
 }
 
+async fn assert_missing_transport(
+    manager: &SessionManagerImpl,
+    result: Result<Arc<dyn ConversationSession>, CoreError>,
+    transport: &str,
+) {
+    let Some(CoreError::ServiceUnavailable { message, .. }) = result.err() else {
+        panic!("{transport} should be unavailable without analysis");
+    };
+    assert!(
+        message.contains(transport) && message.contains("'analysis'"),
+        "{message}"
+    );
+    assert!(manager.list_sessions().await.is_empty());
+}
+
 #[tokio::test]
 async fn create_http_api_session_requires_surface_id() {
     let mgr = test_manager();
@@ -233,11 +248,16 @@ async fn create_http_api_session_requires_surface_id() {
         sandbox_policy: None,
         approval_policy: None,
     };
-    let err_msg = expect_err_msg(mgr.create_session(config).await);
-    assert!(
-        err_msg.contains("surface_id is required"),
-        "expected surface_id error, got: {err_msg}",
-    );
+    let result = mgr.create_session(config).await;
+    if cfg!(feature = "analysis") {
+        let err_msg = expect_err_msg(result);
+        assert!(
+            err_msg.contains("surface_id is required"),
+            "expected surface_id error, got: {err_msg}",
+        );
+    } else {
+        assert_missing_transport(&mgr, result, "HttpApi").await;
+    }
 }
 
 // ── C2 #5722: resolve_local_llm_target resolver tests ─────────────────────────
@@ -478,23 +498,49 @@ async fn kill_session_removes_from_map() {
     assert!(mgr.list_sessions().await.is_empty());
 }
 
+// Exercise the same lifecycle transitions with and without a network transport.
+#[cfg(feature = "analysis")]
+async fn lifecycle_session(manager: SessionManagerImpl) -> (SessionManagerImpl, String) {
+    let (mgr, _server, _version, _models) = ready_local_llm_manager!(manager);
+    let session = mgr
+        .create_session(SessionConfig {
+            transport: SessionTransport::LocalLlm,
+            surface_id: None,
+            model: Some("llama3".to_string()),
+            system_prompt: None,
+            tools_enabled: false,
+            cwd: None,
+            sandbox_policy: None,
+            approval_policy: None,
+        })
+        .await
+        .expect("create local session");
+    (mgr, session.session_id().to_string())
+}
+
+#[cfg(not(feature = "analysis"))]
+async fn lifecycle_session(mgr: SessionManagerImpl) -> (SessionManagerImpl, String) {
+    let session = Arc::new(FakeConvSession { external: false });
+    let id = session.session_id().to_string();
+    let now = Instant::now();
+    mgr.sessions.write().await.insert(
+        id.clone(),
+        ManagedSession {
+            session,
+            state: SessionState::Active,
+            created_at: now,
+            last_active: now,
+            retry_count: 0,
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+        },
+    );
+    (mgr, id)
+}
+
 #[tokio::test]
 async fn touch_session_resets_state_to_active() {
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(test_manager());
-
-    // Create a LocalLlm session (no CLI dependency).
-    let config = SessionConfig {
-        transport: SessionTransport::LocalLlm,
-        surface_id: None,
-        model: Some("llama3".to_string()),
-        system_prompt: None,
-        tools_enabled: false,
-        cwd: None,
-        sandbox_policy: None,
-        approval_policy: None,
-    };
-    let session = mgr.create_session(config).await.expect("create session");
-    let id = session.session_id().to_string();
+    let (mgr, id) = lifecycle_session(test_manager()).await;
 
     // Manually mark the session as Idle to simulate idle timeout.
     {
@@ -517,20 +563,7 @@ async fn touch_session_resets_state_to_active() {
 #[tokio::test]
 async fn reap_marks_idle_then_terminates() {
     // Use a very short idle timeout (1 second from test_config).
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(test_manager());
-
-    let config = SessionConfig {
-        transport: SessionTransport::LocalLlm,
-        surface_id: None,
-        model: Some("llama3".to_string()),
-        system_prompt: None,
-        tools_enabled: false,
-        cwd: None,
-        sandbox_policy: None,
-        approval_policy: None,
-    };
-    let session = mgr.create_session(config).await.expect("create session");
-    let id = session.session_id().to_string();
+    let (mgr, id) = lifecycle_session(test_manager()).await;
 
     // Force last_active to be in the past (beyond idle_timeout_secs=1).
     {
@@ -586,7 +619,7 @@ async fn create_session_uses_context_assembler() {
         regime_state,
     ));
 
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(SessionManagerImpl::new(
+    let (mgr, _server, version, models) = ready_local_llm_manager!(SessionManagerImpl::new(
         test_config(),
         Arc::new(crate::auditing_session::tests::MockAudit::default()),
         Some(assembler),
@@ -605,10 +638,14 @@ async fn create_session_uses_context_assembler() {
         approval_policy: None,
     };
 
-    let session = mgr
-        .create_session(config)
-        .await
-        .expect("should create session with assembled context");
+    let result = mgr.create_session(config).await;
+    if !cfg!(feature = "analysis") {
+        assert_missing_transport(&mgr, result, "LocalLlm").await;
+        version.expect(0).assert_async().await;
+        models.expect(0).assert_async().await;
+        return;
+    }
+    let session = result.expect("should create session with assembled context");
 
     // The session should have been created successfully.
     assert!(!session.session_id().is_empty());
@@ -640,7 +677,7 @@ async fn create_session_preserves_explicit_system_prompt() {
         regime_state,
     ));
 
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(SessionManagerImpl::new(
+    let (mgr, _server, version, models) = ready_local_llm_manager!(SessionManagerImpl::new(
         test_config(),
         Arc::new(crate::auditing_session::tests::MockAudit::default()),
         Some(assembler),
@@ -659,10 +696,14 @@ async fn create_session_preserves_explicit_system_prompt() {
         approval_policy: None,
     };
 
-    let session = mgr
-        .create_session(config)
-        .await
-        .expect("should create session with explicit prompt");
+    let result = mgr.create_session(config).await;
+    if !cfg!(feature = "analysis") {
+        assert_missing_transport(&mgr, result, "LocalLlm").await;
+        version.expect(0).assert_async().await;
+        models.expect(0).assert_async().await;
+        return;
+    }
+    let session = result.expect("should create session with explicit prompt");
 
     assert!(!session.session_id().is_empty());
 }
@@ -853,19 +894,7 @@ async fn recover_session_rejects_non_self_healing_backend() {
 
 #[tokio::test]
 async fn report_failure_transient_auto_recovers() {
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(test_manager());
-    let config = SessionConfig {
-        transport: SessionTransport::LocalLlm,
-        surface_id: None,
-        model: Some("llama3".to_string()),
-        system_prompt: None,
-        tools_enabled: false,
-        cwd: None,
-        sandbox_policy: None,
-        approval_policy: None,
-    };
-    let session = mgr.create_session(config).await.expect("create session");
-    let id = session.session_id().to_string();
+    let (mgr, id) = lifecycle_session(test_manager()).await;
 
     let err = CoreError::Network {
         code: maekon_core::error_codes::NetworkCode::Generic,
@@ -911,19 +940,7 @@ async fn record_success_resets_retry_count() {
 
 #[tokio::test]
 async fn report_failure_permanent_sets_failed() {
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(test_manager());
-    let config = SessionConfig {
-        transport: SessionTransport::LocalLlm,
-        surface_id: None,
-        model: Some("llama3".to_string()),
-        system_prompt: None,
-        tools_enabled: false,
-        cwd: None,
-        sandbox_policy: None,
-        approval_policy: None,
-    };
-    let session = mgr.create_session(config).await.expect("create session");
-    let id = session.session_id().to_string();
+    let (mgr, id) = lifecycle_session(test_manager()).await;
 
     let err = CoreError::Auth {
         code: maekon_core::error_codes::AuthCode::Failed,
@@ -945,24 +962,12 @@ async fn report_failure_exhausts_retries() {
         max_retries: 3,
         ..Default::default()
     });
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(SessionManagerImpl::new(
+    let (mgr, id) = lifecycle_session(SessionManagerImpl::new(
         config,
         Arc::new(crate::auditing_session::tests::MockAudit::default()),
         None,
-    ));
-
-    let session_config = SessionConfig {
-        transport: SessionTransport::LocalLlm,
-        surface_id: None,
-        model: Some("llama3".to_string()),
-        system_prompt: None,
-        tools_enabled: false,
-        cwd: None,
-        sandbox_policy: None,
-        approval_policy: None,
-    };
-    let session = mgr.create_session(session_config).await.expect("create");
-    let id = session.session_id().to_string();
+    ))
+    .await;
 
     let err = CoreError::Network {
         code: maekon_core::error_codes::NetworkCode::Generic,
@@ -999,24 +1004,12 @@ async fn reap_enforces_absolute_timeout() {
         session_timeout_secs: 2,
         ..Default::default()
     });
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(SessionManagerImpl::new(
+    let (mgr, id) = lifecycle_session(SessionManagerImpl::new(
         config,
         Arc::new(crate::auditing_session::tests::MockAudit::default()),
         None,
-    ));
-
-    let session_config = SessionConfig {
-        transport: SessionTransport::LocalLlm,
-        surface_id: None,
-        model: Some("llama3".to_string()),
-        system_prompt: None,
-        tools_enabled: false,
-        cwd: None,
-        sandbox_policy: None,
-        approval_policy: None,
-    };
-    let session = mgr.create_session(session_config).await.expect("create");
-    let id = session.session_id().to_string();
+    ))
+    .await;
 
     // Set created_at to past (beyond session_timeout_secs=2).
     {
@@ -1047,24 +1040,12 @@ async fn reap_absolute_timeout_with_recent_activity() {
         session_timeout_secs: 2,
         ..Default::default()
     });
-    let (mgr, _server, _version, _models) = ready_local_llm_manager!(SessionManagerImpl::new(
+    let (mgr, id) = lifecycle_session(SessionManagerImpl::new(
         config,
         Arc::new(crate::auditing_session::tests::MockAudit::default()),
         None,
-    ));
-
-    let session_config = SessionConfig {
-        transport: SessionTransport::LocalLlm,
-        surface_id: None,
-        model: Some("llama3".to_string()),
-        system_prompt: None,
-        tools_enabled: false,
-        cwd: None,
-        sandbox_policy: None,
-        approval_policy: None,
-    };
-    let session = mgr.create_session(session_config).await.expect("create");
-    let id = session.session_id().to_string();
+    ))
+    .await;
 
     // created_at far in the past, but last_active is NOW.
     {
@@ -1411,6 +1392,9 @@ done"#
     async fn t1_trusted_good_version_good_handshake_yields_app_server_session() {
         let dir = tempfile::tempdir().expect("tempdir");
         let exe = write_fake_codex(dir.path(), Some("codex-cli 1.2.3"), "codex-app-server/1.0");
+        let probed =
+            SessionManagerImpl::probe_codex_version(&exe, &["--version".to_string()]).await;
+        assert_eq!(probed.as_deref(), Some("1.2.3"));
         // Trust the tempdir via the additive operator override.
         std::env::set_var("MAEKON_CODEX_ALLOWED_DIRS", dir.path());
 

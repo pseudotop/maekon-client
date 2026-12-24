@@ -820,7 +820,7 @@ const COVERED_COMMAND_MODULES: &[&str] = &[
 /// Keep this allowlist explicit so the module enumeration still fails closed
 /// for a newly added production command module. Each listed file is also
 /// checked below to ensure it does not expose a Tauri command.
-const TEST_SUPPORT_MODULES: &[&str] = &["capture_tests"];
+const TEST_SUPPORT_MODULES: &[&str] = &["capture_tests", "reauth_attempt_tests"];
 
 fn assert_command_module(name: &str) {
     let file_path = commands_dir().join(format!("{name}.rs"));

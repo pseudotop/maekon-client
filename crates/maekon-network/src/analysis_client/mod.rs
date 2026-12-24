@@ -43,6 +43,9 @@ enum AnalysisFormat {
 /// `None` on an unparseable URL, a missing host/port, an empty resolution, or
 /// any non-loopback address.
 fn build_loopback_pinned_client(config: &ExternalApiEndpoint) -> Option<reqwest::Client> {
+    maekon_core::config_manager::AiEgress::Llm
+        .check(&config.endpoint)
+        .ok()?;
     let url = reqwest::Url::parse(&config.endpoint).ok()?;
     // Resolve host:port (handles IPv6 + scheme-default ports) — the BLOCKER-2 fix
     // (the prior `endpoint_authority` impl passed "scheme://host:port" to
@@ -396,6 +399,9 @@ impl AnalysisClient {
             }));
         }
 
+        maekon_core::config_manager::AiEgress::Llm
+            .check(&self.endpoint)
+            .map_err(NetworkError::Core)?;
         let format = self.analysis_format()?;
 
         // Resolve the bearer token at request time.  NoAuth yields an empty

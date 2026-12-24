@@ -1,8 +1,11 @@
+pub mod tree;
+
 use async_trait::async_trait;
 use maekon_core::error::CoreError;
 use maekon_core::error_codes::InternalCode;
 use maekon_core::models::context::{ProcessInfo, WindowInfo};
 use maekon_core::models::event::ProcessDetail;
+use maekon_core::models::system::ProcessTreeFootprint;
 use maekon_core::path_redaction::mask_user_paths;
 use maekon_core::ports::monitor::ProcessMonitor;
 use std::collections::HashSet;
@@ -10,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use sysinfo::System;
 use tracing::debug;
+use tree::{aggregate_process_trees, ProcessTreeNode, MAX_PROCESS_TREE_NODES};
 
 /// Minimum interval between full process-list refreshes.
 const REFRESH_COOLDOWN: Duration = Duration::from_secs(2);
@@ -200,6 +204,72 @@ impl ProcessTracker {
         Ok(result)
     }
 
+    /// Query platform-native per-process physical footprint when available,
+    /// returning `None` so callers fall back to `sysinfo` RSS.
+    fn native_phys_footprint(pid: u32) -> Option<u64> {
+        #[cfg(target_os = "macos")]
+        {
+            crate::macos::process_phys_footprint_macos(pid)
+        }
+        #[cfg(target_os = "windows")]
+        {
+            crate::windows_pressure::process_working_set_windows(pid)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        {
+            let _ = pid;
+            None
+        }
+    }
+
+    /// Synchronous process-tree footprint collection — runs inside
+    /// `spawn_blocking` and rolls descendants up to bounded root leaders.
+    fn collect_tree_footprints_sync(
+        sys: Arc<Mutex<System>>,
+        last_refresh: Arc<Mutex<Instant>>,
+        top_n: usize,
+    ) -> Result<Vec<ProcessTreeFootprint>, CoreError> {
+        if top_n == 0 {
+            return Ok(Vec::new());
+        }
+
+        let mut sys_guard = sys.lock().map_err(|e| CoreError::Internal {
+            code: InternalCode::Generic,
+            message: format!("Failed to acquire system lock: {e}"),
+        })?;
+        Self::refresh_if_stale(&last_refresh, &mut sys_guard);
+
+        let mut nodes: Vec<ProcessTreeNode> = sys_guard
+            .processes()
+            .values()
+            .take(MAX_PROCESS_TREE_NODES)
+            .map(|p| {
+                let pid = p.pid().as_u32();
+                ProcessTreeNode {
+                    pid,
+                    ppid: p.parent().map(sysinfo::Pid::as_u32),
+                    name: p.name().to_string_lossy().to_string(),
+                    command: p.exe().map(|path| path.to_string_lossy().to_string()),
+                    phys_footprint_bytes: None,
+                    rss_bytes: p.memory(),
+                    cpu_usage: p.cpu_usage(),
+                }
+            })
+            .collect();
+        drop(sys_guard);
+
+        for node in &mut nodes {
+            node.phys_footprint_bytes = Self::native_phys_footprint(node.pid);
+        }
+
+        let footprints = aggregate_process_trees(&nodes, top_n);
+        debug!(
+            "process tree footprints collected: count={}",
+            footprints.len()
+        );
+        Ok(footprints)
+    }
+
     /// Test-only accessor for the cached `last_refresh` timestamp.
     #[cfg(test)]
     pub(crate) fn _last_refresh_instant(&self) -> Instant {
@@ -291,6 +361,22 @@ impl ProcessMonitor for ProcessTracker {
         let last_refresh = Arc::clone(&self.last_refresh);
         tokio::task::spawn_blocking(move || {
             Self::collect_detailed_sync(sys, last_refresh, foreground_pid, top_n)
+        })
+        .await
+        .map_err(|e| CoreError::Internal {
+            code: InternalCode::Generic,
+            message: format!("spawn_blocking join error: {e}"),
+        })?
+    }
+
+    async fn get_process_tree_footprints(
+        &self,
+        top_n: usize,
+    ) -> Result<Vec<ProcessTreeFootprint>, CoreError> {
+        let sys = Arc::clone(&self.sys);
+        let last_refresh = Arc::clone(&self.last_refresh);
+        tokio::task::spawn_blocking(move || {
+            Self::collect_tree_footprints_sync(sys, last_refresh, top_n)
         })
         .await
         .map_err(|e| CoreError::Internal {
@@ -606,5 +692,35 @@ mod tests {
         let masked = mask_user_paths("/home/alice/bin/app");
         assert_eq!(masked, "/home/[USER]/bin/app");
         assert!(!masked.contains("alice"), "Linux username leaked: {masked}");
+    }
+
+    #[tokio::test]
+    async fn get_process_tree_footprints_live_returns_bounded_list() {
+        let tracker = ProcessTracker::new();
+        let trees = tracker
+            .get_process_tree_footprints(5)
+            .await
+            .expect("get_process_tree_footprints must not fail");
+        assert!(trees.len() <= 5);
+        assert!(!trees.is_empty());
+        assert!(
+            trees[0].root_pid > 0,
+            "top process tree must carry a real PID"
+        );
+        assert!(
+            trees[0].phys_footprint_bytes > 1024,
+            "top process tree footprint must reflect real memory, not a stub"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            trees[0].phys_footprint_bytes, trees[0].rss_bytes,
+            "Linux falls back to RSS when native_phys_footprint returns None"
+        );
+
+        let empty = tracker
+            .get_process_tree_footprints(0)
+            .await
+            .expect("top_n = 0 must succeed with empty vec");
+        assert!(empty.is_empty());
     }
 }

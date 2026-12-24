@@ -18,6 +18,8 @@
 ### 1) 업데이트 무결성
 
 - 업데이트가 활성화된 경우 `update.require_signature_verification`은 반드시 true여야 합니다.
+- 오프라인 모드(`--offline` 또는 `MAEKON_OFFLINE_MODE=1`)에서는 `update.enabled` 값과 관계없이 업데이트를
+  확인하거나 내려받거나 설치하지 않아야 합니다. 이 모드에서 시작할 때 서명 정책 검사를 건너뛰는 이유는 이것뿐입니다.
 - `update.signature_public_key`는 유효한 Ed25519 공개키(디코딩 후 32바이트)여야 합니다.
 - 아티팩트는 설치 전에 SHA-256 + Ed25519 검증을 모두 통과해야 합니다.
 - 모든 릴리즈 아티팩트에 `.sig`, `.sha256`를 함께 생성/배포해야 합니다.

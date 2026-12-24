@@ -111,6 +111,7 @@ function lookup(locale: JsonRecord, key: string): unknown {
 const OUT_OF_REGISTRY_CODES = [
   'auth.feature_disabled',
   'auth.invalid_arguments',
+  'auth.reauth_required',
   'auth.token_manager_unavailable',
   'handoff.launch_failed',
   'handoff.no_handler',

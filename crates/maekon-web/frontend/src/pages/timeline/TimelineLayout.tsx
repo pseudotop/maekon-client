@@ -4,7 +4,7 @@
  */
 
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Outlet, useSearchParams } from 'react-router-dom'
 import {
@@ -23,15 +23,17 @@ import { isStandaloneModeEnabled } from '../../api/standalone'
 import DateRangePicker from '../../components/DateRangePicker'
 import Lightbox from '../../components/Lightbox'
 import SegmentNavigator from '../../components/SegmentNavigator'
+import { ResponsiveSubTabs } from '../../components/shell/ResponsiveSubTabs'
 import { Skeleton } from '../../components/ui'
 import { useCaptureMutationRecovery } from '../../hooks/useCaptureMutationRecovery'
 import { useKeyboardShortcuts } from '../../hooks/useKeyboardShortcuts'
 import { addToast } from '../../hooks/useToast'
 import { colors, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
+import { collectTimelineAppList, fetchTimelineFramesPage, type ImportanceFilter } from './timelineFilters'
 
 export type ViewMode = 'grid' | 'list'
-export type ImportanceFilter = 'all' | 'high' | 'medium' | 'low'
+export type { ImportanceFilter }
 
 export interface TimelineContext {
   frames: Frame[]
@@ -127,6 +129,8 @@ export default function TimelineLayout() {
   // component state would make "send me what you were looking at" impossible.
   const segmentStart = searchParams.get('seg')
   const segmentEnd = searchParams.get('segEnd')
+  const targetFrameParam = searchParams.get('frame')
+  const appliedTargetFrameRef = useRef<string | null>(null)
 
   // Frames are fetched for the segment when one is selected, the whole picked
   // range otherwise. Narrowing the QUERY rather than filtering the page is what
@@ -147,6 +151,7 @@ export default function TimelineLayout() {
           const next = typeof updater === 'function' ? updater(current) : updater
           if (next === 'all') p.delete('app')
           else p.set('app', next)
+          if (next !== current) p.delete('page')
           return p
         },
         { replace: true },
@@ -165,6 +170,7 @@ export default function TimelineLayout() {
           const next = typeof updater === 'function' ? updater(current) : updater
           if (next === 'all') p.delete('importance')
           else p.set('importance', next)
+          if (next !== current) p.delete('page')
           return p
         },
         { replace: true },
@@ -183,6 +189,7 @@ export default function TimelineLayout() {
           const next = typeof updater === 'function' ? updater(current) : updater
           if (next === 'all') p.delete('tag')
           else p.set('tag', String(next))
+          if (next !== current) p.delete('page')
           return p
         },
         { replace: true },
@@ -338,37 +345,72 @@ export default function TimelineLayout() {
     [setPage, setSearchParams],
   )
 
-  const { data: response, isLoading } = useQuery({
-    queryKey: ['frames', page, effectiveRange.from, effectiveRange.to],
-    queryFn: () => fetchFrames(effectiveRange.from, effectiveRange.to, pageSize, page * pageSize),
+  const includeUnfilteredForTargetFrame = Boolean(targetFrameParam) && importanceFilter === 'all'
+
+  const { data: framesResult, isLoading } = useQuery({
+    queryKey: [
+      'frames',
+      page,
+      effectiveRange.from,
+      effectiveRange.to,
+      appFilter,
+      importanceFilter,
+      tagFilter,
+      includeUnfilteredForTargetFrame,
+    ],
+    queryFn: () =>
+      fetchTimelineFramesPage({
+        from: effectiveRange.from,
+        to: effectiveRange.to,
+        page,
+        pageSize,
+        filters: { appFilter, importanceFilter, tagFilter },
+        fetchPage: fetchFrames,
+        includeUnfilteredForTargetFrame,
+      }),
     staleTime: 120_000,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
     placeholderData: (prev) => prev,
   })
 
-  const frames = response?.data ?? []
-  const pagination = response?.pagination
+  const frames = framesResult?.frames ?? []
+  const filteredFrames = framesResult?.filteredFrames ?? []
+  const pagination = framesResult?.pagination
 
-  const filteredFrames = useMemo(() => {
-    return frames.filter((frame) => {
-      if (appFilter !== 'all' && frame.app_name !== appFilter) return false
-      if (importanceFilter === 'high' && frame.importance < 0.7) return false
-      if (importanceFilter === 'medium' && (frame.importance < 0.4 || frame.importance >= 0.7)) return false
-      if (importanceFilter === 'low' && frame.importance >= 0.4) return false
-      if (tagFilter !== 'all' && !(frame.tag_ids ?? []).includes(tagFilter as number)) return false
-      return true
-    })
-  }, [frames, appFilter, importanceFilter, tagFilter])
+  // Auto-select a frame deep-linked from `/search` (`?frame=<id>`) once loaded.
+  useEffect(() => {
+    if (!targetFrameParam || appliedTargetFrameRef.current === targetFrameParam) return
+    const matchIndex = filteredFrames.findIndex((frame) => String(frame.id) === targetFrameParam)
+    if (matchIndex >= 0) {
+      appliedTargetFrameRef.current = targetFrameParam
+      setSelectedFrame(filteredFrames[matchIndex])
+      setSelectedIndex(matchIndex)
+    }
+  }, [filteredFrames, targetFrameParam])
+
+  // Keep selectedFrame/selectedIndex aligned whenever filters or pagination
+  // narrow filteredFrames; clear selection and close Lightbox if excluded.
+  useEffect(() => {
+    if (!selectedFrame) return
+    const nextIndex = filteredFrames.findIndex((frame) => frame.id === selectedFrame.id)
+    if (nextIndex === -1) {
+      setSelectedFrame(null)
+      setSelectedIndex(-1)
+      setLightboxOpen(false)
+    } else if (nextIndex !== selectedIndex) {
+      setSelectedIndex(nextIndex)
+    }
+  }, [filteredFrames, selectedFrame, selectedIndex])
 
   const selectAllFiltered = useCallback(() => {
     setSelectedFrames(new Set(filteredFrames.map((f) => f.id)))
   }, [filteredFrames])
 
-  const appList = useMemo(() => {
-    const apps = new Set(frames.map((f) => f.app_name))
-    return Array.from(apps).sort()
-  }, [frames])
+  const appList = useMemo(
+    () => collectTimelineAppList(frames, timeline?.segments, appFilter),
+    [frames, timeline?.segments, appFilter],
+  )
 
   const selectFrame = useCallback((frame: Frame, index: number) => {
     setSelectedFrame(frame)
@@ -376,7 +418,7 @@ export default function TimelineLayout() {
   }, [])
 
   const goToPrev = useCallback(() => {
-    if (selectedIndex > 0) {
+    if (selectedIndex > 0 && selectedIndex - 1 < filteredFrames.length) {
       const newIndex = selectedIndex - 1
       setSelectedFrame(filteredFrames[newIndex])
       setSelectedIndex(newIndex)
@@ -384,7 +426,7 @@ export default function TimelineLayout() {
   }, [selectedIndex, filteredFrames])
 
   const goToNext = useCallback(() => {
-    if (selectedIndex < filteredFrames.length - 1) {
+    if (selectedIndex >= 0 && selectedIndex < filteredFrames.length - 1) {
       const newIndex = selectedIndex + 1
       setSelectedFrame(filteredFrames[newIndex])
       setSelectedIndex(newIndex)
@@ -513,6 +555,8 @@ export default function TimelineLayout() {
         </div>
         <DateRangePicker onRangeChange={handleRangeChange} initialFrom={dateRange.from} initialTo={dateRange.to} />
       </div>
+
+      <ResponsiveSubTabs routePath="/timeline" />
 
       <div className="mb-4">
         <SegmentNavigator segments={timeline?.segments ?? []} selectedStart={segmentStart} onSelect={selectSegment} />

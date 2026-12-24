@@ -7,7 +7,7 @@ use image::{DynamicImage, Rgba, RgbaImage};
 use maekon_core::ports::vision::FrameProcessor;
 
 fn pixels(marker: u8) -> DynamicImage {
-    DynamicImage::ImageRgba8(RgbaImage::from_pixel(16, 16, Rgba([marker, 23, 31, 255])))
+    DynamicImage::ImageRgba8(RgbaImage::from_pixel(192, 192, Rgba([marker, 23, 31, 255])))
 }
 
 fn ring_frame(marker: u8) -> RingFrame {

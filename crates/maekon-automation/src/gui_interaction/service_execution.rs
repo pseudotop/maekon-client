@@ -202,6 +202,16 @@ impl GuiInteractionService {
             });
         }
 
+        if req.ticket.schema_version != maekon_core::models::gui::GUI_TICKET_SCHEMA_VERSION {
+            return Err(GuiInteractionError::TicketInvalid {
+                code: maekon_core::error_codes::GuiCode::TicketInvalid,
+                message: format!(
+                    "Unsupported ticket schema_version '{}'",
+                    req.ticket.schema_version
+                ),
+            });
+        }
+
         verify_ticket(secret, &req.ticket)?;
 
         if req.ticket.session_id != session_id {

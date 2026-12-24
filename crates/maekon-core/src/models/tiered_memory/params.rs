@@ -161,6 +161,107 @@ impl ResolvedParams {
 
         self.validate_and_normalize();
     }
+
+    /// Return a cloned and normalized `ResolvedParams` with `overrides` applied.
+    pub fn with_overrides(&self, overrides: &TriggerParams) -> Self {
+        let mut cloned = self.clone();
+        cloned.apply_overrides(overrides);
+        cloned
+    }
+
+    /// Compute the 4-signal weighted trigger score using this parameter set.
+    pub fn compute_weighted_score(
+        &self,
+        density_signal: f32,
+        importance_signal: f32,
+        context_signal: f32,
+        buffer_signal: f32,
+    ) -> f32 {
+        self.w_density * density_signal
+            + self.w_importance * importance_signal
+            + self.w_context * context_signal
+            + self.w_buffer * buffer_signal
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shadow -> Verified -> Active policy promotion models (#14405)
+// ---------------------------------------------------------------------------
+
+/// Lifecycle stage of a parameter override slot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PolicyStage {
+    Shadow,
+    Verified,
+    Active,
+    RolledBack,
+}
+
+/// Reason a staged candidate remained in `Shadow` without promotion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ShadowHoldReason {
+    InsufficientSamples,
+    InsufficientObservationWindow,
+    AsymmetricLossRegression,
+    GuardrailViolation,
+}
+
+/// Outcome returned by the Shadow -> Active promotion and rollback gate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PromotionDecision {
+    HeldInShadow { reason: ShadowHoldReason },
+    PromotedToActive,
+    RolledBackToPrevious,
+    NoShadowCandidate,
+    ActiveHealthy,
+}
+
+/// Threshold configuration governing Shadow promotion and post-promotion rollback.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PolicyPromotionConfig {
+    /// Minimum observed samples required before Shadow -> Active promotion.
+    pub min_samples: u64,
+    /// Minimum elapsed observation window in seconds before promotion.
+    pub min_observation_window_secs: i64,
+    /// Maximum allowed asymmetric loss regression (`0.0` enforces zero regression).
+    pub max_asymmetric_loss_regression: f64,
+    /// Rolling post-promotion outcome window size used for rollback detection.
+    pub rollback_rejection_window: usize,
+    /// Minimum rejections within the rolling window before triggering rollback.
+    pub rollback_min_rejections: usize,
+    /// Rejection ratio threshold in `[0.0, 1.0]` that triggers automatic rollback.
+    pub rollback_rejection_rate_threshold: f64,
+    /// Excess mean asymmetric loss over the verified promotion loss triggering rollback.
+    pub rollback_loss_drift_margin: f64,
+}
+
+impl Default for PolicyPromotionConfig {
+    fn default() -> Self {
+        Self {
+            min_samples: 20,
+            min_observation_window_secs: 1800,
+            max_asymmetric_loss_regression: 0.0,
+            rollback_rejection_window: 6,
+            rollback_min_rejections: 3,
+            rollback_rejection_rate_threshold: 0.60,
+            rollback_loss_drift_margin: 0.25,
+        }
+    }
+}
+
+/// Read-only view of a staged Shadow candidate slot.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShadowCandidateSnapshot {
+    pub candidate: TriggerParams,
+    pub observed_samples: u64,
+    pub observation_window_secs: i64,
+    pub mean_baseline_loss: f64,
+    pub mean_shadow_loss: f64,
+    pub guardrail_breaches: u64,
+    pub stage: PolicyStage,
 }
 
 // ---------------------------------------------------------------------------

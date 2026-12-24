@@ -1,6 +1,7 @@
+use super::tests::assert_analysis_readiness;
 use super::*;
 use crate::feature_capabilities::FeatureMaturity;
-use maekon_core::ai_readiness::{AiReadinessReasonCode, AiReadinessStatus};
+use maekon_core::ai_readiness::{AiReadinessAction, AiReadinessReasonCode, AiReadinessStatus};
 
 fn provider_snapshot(
     feature_id: &str,
@@ -149,7 +150,11 @@ fn configured_http_analysis_tracks_full_text_grant_and_withdrawal() {
                     .expect("configured HTTP invocation requires full-text consent");
                 assert_eq!(gate.granted, granted);
                 if !granted {
-                    assert_eq!(item.reason_code, AiReadinessReasonCode::ConsentRequired);
+                    assert_analysis_readiness(
+                        item,
+                        AiReadinessReasonCode::ConsentRequired,
+                        AiReadinessAction::OpenPrivacyConsent,
+                    );
                 } else {
                     assert_ne!(item.reason_code, AiReadinessReasonCode::ConsentRequired);
                 }
@@ -208,9 +213,11 @@ fn analysis_release_profile_can_report_both_summary_capabilities_ready() {
         AiCapabilityId::DailyNarrative,
     ] {
         let summary = readiness.find(capability).expect("summary readiness");
-        assert_eq!(summary.status, AiReadinessStatus::Ready);
-        assert_eq!(summary.reason_code, AiReadinessReasonCode::Ready);
-        assert!(summary.dimensions.compiled_capability);
+        assert_analysis_readiness(
+            summary,
+            AiReadinessReasonCode::Ready,
+            AiReadinessAction::None,
+        );
         assert_eq!(
             summary.dimensions.apply_requirement,
             AiRuntimeApplyRequirement::Restart
@@ -279,12 +286,10 @@ fn summary_uses_its_own_activity_pattern_consent() {
         AiCapabilityId::SegmentSummary,
         AiCapabilityId::DailyNarrative,
     ] {
-        assert_eq!(
-            readiness
-                .find(capability)
-                .expect("summary readiness")
-                .reason_code,
-            AiReadinessReasonCode::ConsentRequired
+        assert_analysis_readiness(
+            readiness.find(capability).expect("summary readiness"),
+            AiReadinessReasonCode::ConsentRequired,
+            AiReadinessAction::OpenPrivacyConsent,
         );
     }
 }
@@ -304,7 +309,11 @@ fn summary_startup_change_requires_restart() {
         .find(AiCapabilityId::SegmentSummary)
         .expect("summary readiness");
 
-    assert_eq!(summary.reason_code, AiReadinessReasonCode::RestartRequired);
+    assert_analysis_readiness(
+        summary,
+        AiReadinessReasonCode::RestartRequired,
+        AiReadinessAction::RestartApp,
+    );
     assert!(summary.dimensions.apply_pending);
 }
 
@@ -321,12 +330,12 @@ fn local_summary_fallback_requires_the_bounded_ollama_probe() {
 
     let blocked =
         build_ai_readiness_snapshot(&unavailable, &config, &config, &summary_consent(true));
-    assert_eq!(
+    assert_analysis_readiness(
         blocked
             .find(AiCapabilityId::SegmentSummary)
-            .expect("summary readiness")
-            .reason_code,
-        AiReadinessReasonCode::ProviderNotDetected
+            .expect("summary readiness"),
+        AiReadinessReasonCode::ProviderNotDetected,
+        AiReadinessAction::InstallProvider,
     );
 
     let available = provider_snapshot(
@@ -336,12 +345,12 @@ fn local_summary_fallback_requires_the_bounded_ollama_probe() {
     );
     let unverified =
         build_ai_readiness_snapshot(&available, &config, &config, &summary_consent(true));
-    assert_eq!(
+    assert_analysis_readiness(
         unverified
             .find(AiCapabilityId::SegmentSummary)
-            .expect("summary readiness")
-            .reason_code,
-        AiReadinessReasonCode::ProviderInvocationUnverified
+            .expect("summary readiness"),
+        AiReadinessReasonCode::ProviderInvocationUnverified,
+        AiReadinessAction::VerifyProviderInvocation,
     );
 
     config.ai_provider.llm_api = Some(endpoint("provider_surface.ollama.local_http"));
@@ -359,9 +368,10 @@ fn local_summary_fallback_requires_the_bounded_ollama_probe() {
         .find(AiCapabilityId::SegmentSummary)
         .expect("summary readiness");
     assert!(explicit_summary.dimensions.access_mode_compatible);
-    assert_eq!(
-        explicit_summary.reason_code,
-        AiReadinessReasonCode::ProviderInvocationUnverified
+    assert_analysis_readiness(
+        explicit_summary,
+        AiReadinessReasonCode::ProviderInvocationUnverified,
+        AiReadinessAction::VerifyProviderInvocation,
     );
 
     config
@@ -377,7 +387,11 @@ fn local_summary_fallback_requires_the_bounded_ollama_probe() {
     ] {
         let summary = denied.find(capability).expect("local summary consent");
         assert!(summary.dimensions.access_mode_compatible);
-        assert_eq!(summary.reason_code, AiReadinessReasonCode::ConsentRequired);
+        assert_analysis_readiness(
+            summary,
+            AiReadinessReasonCode::ConsentRequired,
+            AiReadinessAction::OpenPrivacyConsent,
+        );
     }
     config
         .ai_provider
@@ -387,12 +401,12 @@ fn local_summary_fallback_requires_the_bounded_ollama_probe() {
         .endpoint = "https://remote.example.test/v1/chat/completions".to_string();
     let mismatch =
         build_ai_readiness_snapshot(&available, &config, &config, &summary_consent(true));
-    assert_eq!(
+    assert_analysis_readiness(
         mismatch
             .find(AiCapabilityId::SegmentSummary)
-            .expect("summary readiness")
-            .reason_code,
-        AiReadinessReasonCode::AccessModeMismatch
+            .expect("summary readiness"),
+        AiReadinessReasonCode::AccessModeMismatch,
+        AiReadinessAction::OpenAiSettings,
     );
 }
 #[test]
@@ -464,9 +478,10 @@ fn local_analysis_and_summaries_share_generic_loopback_axes() {
                 .find(capability)
                 .expect("remote endpoint readiness");
             assert!(!capability.dimensions.access_mode_compatible);
-            assert_eq!(
-                capability.reason_code,
-                AiReadinessReasonCode::AccessModeMismatch
+            assert_analysis_readiness(
+                capability,
+                AiReadinessReasonCode::AccessModeMismatch,
+                AiReadinessAction::OpenAiSettings,
             );
             assert_eq!(capability.dimensions.provider_detection, expected_detection);
             assert_eq!(
@@ -517,11 +532,11 @@ fn ready_cli_under_api_key_mode_is_a_summary_mode_mismatch() {
     let readiness =
         build_ai_readiness_snapshot(&provider, &config, &config, &summary_consent(true));
 
-    assert_eq!(
+    assert_analysis_readiness(
         readiness
             .find(AiCapabilityId::DailyNarrative)
-            .expect("summary readiness")
-            .reason_code,
-        AiReadinessReasonCode::AccessModeMismatch
+            .expect("summary readiness"),
+        AiReadinessReasonCode::AccessModeMismatch,
+        AiReadinessAction::OpenAiSettings,
     );
 }

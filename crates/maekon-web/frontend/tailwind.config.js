@@ -31,6 +31,11 @@ export default {
         },
 
         /* === Semantic design tokens === */
+        cta: {
+          DEFAULT: withAlpha('--cta-bg'),
+          hover: withAlpha('--cta-hover'),
+          ink: withAlpha('--cta-ink'),
+        },
         brand: {
           DEFAULT: withAlpha('--brand'),
           hover: withAlpha('--brand-hover'),

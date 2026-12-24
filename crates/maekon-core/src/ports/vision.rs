@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::error::CoreError;
 use crate::models::context::{WindowBounds, WindowInfo};
@@ -62,10 +62,78 @@ pub trait CaptureGuard: Send + Sync {
     }
 }
 
+struct PermitInner {
+    guard: Arc<dyn CaptureGuard>,
+}
+
+/// Single-tick transient reuse scope owned exclusively by the root
+/// [`CapturePermit`] returned by [`CapturePermit::new`].
+///
+/// Cloning a [`CapturePermit`] for historical retention (`CaptureRingBuffer`,
+/// `ContextOcr`, `AuthorizedFrameStorage`, `pixel_origin`, or background
+/// workers) duplicates only the revocable authority (`Arc<PermitInner>`) and
+/// strips the tick scope (`None`). When the root permit drops at the end of
+/// its decision unit (tick), this scope's sole strong reference drops to zero
+/// and immediately runs any transient cleanup, even while clones remain alive.
+#[derive(Default)]
+struct PermitTickScope {
+    drop_cleanup: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+}
+
+impl Drop for PermitTickScope {
+    fn drop(&mut self) {
+        let cleanup = match self.drop_cleanup.lock() {
+            Ok(mut slot) => slot.take(),
+            Err(poisoned) => poisoned.into_inner().take(),
+        };
+        if let Some(run) = cleanup {
+            run();
+        }
+    }
+}
+
 /// Non-serializable authority bound to the original policy and consent epoch.
 /// A fresh grant must never authorize a frame from an earlier grant (#12018).
+///
+/// The root handle returned by [`CapturePermit::new`] also owns a move-only
+/// single-tick reuse scope; [`Clone`] retains the revocable grant authority
+/// while stripping the tick scope so historical holders never extend transient
+/// frame retention (#12021).
+pub struct CapturePermit {
+    inner: Arc<PermitInner>,
+    tick_scope: Option<Arc<PermitTickScope>>,
+}
+
+impl Clone for CapturePermit {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+            tick_scope: None,
+        }
+    }
+}
+
+/// Non-owning identity token bound to one exact [`CapturePermit`] grant.
+///
+/// Storing this token never extends the permit's lifetime. Matching requires
+/// at least one handle for the original grant to still be alive and share the
+/// exact same underlying allocation (`Arc::ptr_eq`), so a dropped permit cannot
+/// falsely match a later authorization even after pause/resume ABA.
 #[derive(Clone)]
-pub struct CapturePermit(Arc<dyn CaptureGuard>);
+pub struct CapturePermitGrant(Weak<PermitInner>);
+
+/// Non-owning identity token bound to the single-tick reuse scope of one exact
+/// root [`CapturePermit`].
+///
+/// Obtained only from a root permit created by [`CapturePermit::new`]; cloned
+/// historical permits carry no tick scope. Matching requires both the grant
+/// allocation and the root tick-scope allocation to remain alive and match by
+/// pointer identity (`Arc::ptr_eq`).
+#[derive(Clone)]
+pub struct CapturePermitTickScope {
+    inner: Weak<PermitInner>,
+    scope: Weak<PermitTickScope>,
+}
 
 impl std::fmt::Debug for CapturePermit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,21 +141,146 @@ impl std::fmt::Debug for CapturePermit {
     }
 }
 
+impl std::fmt::Debug for CapturePermitGrant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapturePermitGrant").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for CapturePermitTickScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CapturePermitTickScope")
+            .finish_non_exhaustive()
+    }
+}
+
+impl CapturePermitGrant {
+    /// Returns `true` only while the original permit is still alive and
+    /// `permit` refers to that exact same grant instance.
+    #[must_use]
+    pub fn matches(&self, permit: &CapturePermit) -> bool {
+        self.0
+            .upgrade()
+            .is_some_and(|origin| Arc::ptr_eq(&origin, &permit.inner))
+    }
+
+    /// Returns `true` when both weak tokens refer to the same grant allocation,
+    /// including while the last strong [`CapturePermit`] is being dropped.
+    #[must_use]
+    pub fn same_grant_token(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
+    }
+
+    /// Returns `true` while at least one strong [`CapturePermit`] clone for
+    /// this grant is still alive.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl CapturePermitTickScope {
+    /// Returns `true` only while the root permit's tick scope is still alive
+    /// and `permit` is that exact root permit (never a historical clone or a
+    /// distinct authorization grant).
+    #[must_use]
+    pub fn matches(&self, permit: &CapturePermit) -> bool {
+        let Some(live_scope) = permit.tick_scope.as_ref() else {
+            return false;
+        };
+        let same_inner = self
+            .inner
+            .upgrade()
+            .is_some_and(|origin| Arc::ptr_eq(&origin, &permit.inner));
+        let same_scope = self
+            .scope
+            .upgrade()
+            .is_some_and(|origin| Arc::ptr_eq(&origin, live_scope));
+        same_inner && same_scope
+    }
+
+    /// Returns `true` when both weak tokens refer to the exact same grant and
+    /// tick-scope allocation, including while the root tick scope is running
+    /// its drop hook.
+    #[must_use]
+    pub fn same_scope_token(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.inner, &other.inner) && Weak::ptr_eq(&self.scope, &other.scope)
+    }
+
+    /// Returns `true` while the root permit's single-tick scope is still alive.
+    #[must_use]
+    pub fn is_alive(&self) -> bool {
+        self.scope.strong_count() > 0 && self.inner.strong_count() > 0
+    }
+}
+
 impl CapturePermit {
     pub fn new(guard: Arc<dyn CaptureGuard>) -> Self {
-        Self(guard)
+        Self {
+            inner: Arc::new(PermitInner { guard }),
+            tick_scope: Some(Arc::new(PermitTickScope::default())),
+        }
     }
 
     pub fn check(&self, access: CaptureAccess) -> Result<(), CoreError> {
-        self.0.check(access)
+        self.inner.guard.check(access)
     }
 
     pub fn display_id(&self) -> Option<u32> {
-        self.0.display_id()
+        self.inner.guard.display_id()
     }
 
     pub fn config_snapshot(&self) -> Option<Arc<crate::config::AppConfig>> {
-        self.0.config_snapshot()
+        self.inner.guard.config_snapshot()
+    }
+
+    /// Returns `true` when both handles belong to the exact same authorization
+    /// grant (`Arc::ptr_eq`).
+    #[must_use]
+    pub fn same_grant(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Returns `true` when this handle is the root permit that owns the
+    /// single-tick transient reuse scope (as opposed to a retained clone).
+    #[must_use]
+    pub fn has_tick_scope(&self) -> bool {
+        self.tick_scope.is_some()
+    }
+
+    /// Creates a non-owning weak identity token bound to this exact grant.
+    #[must_use]
+    pub fn downgrade_grant(&self) -> CapturePermitGrant {
+        CapturePermitGrant(Arc::downgrade(&self.inner))
+    }
+
+    /// Creates a non-owning weak token bound to the root permit's single-tick
+    /// reuse scope. Returns `None` for cloned historical permits.
+    #[must_use]
+    pub fn downgrade_tick_scope(&self) -> Option<CapturePermitTickScope> {
+        self.tick_scope
+            .as_ref()
+            .map(|scope| CapturePermitTickScope {
+                inner: Arc::downgrade(&self.inner),
+                scope: Arc::downgrade(scope),
+            })
+    }
+
+    /// Registers a single cleanup callback invoked when this root permit's
+    /// single-tick scope is dropped, replacing any previous callback.
+    ///
+    /// Returns `false` (without storing the callback) when called on a cloned
+    /// permit that does not own a tick scope or if the scope lock is poisoned.
+    pub fn set_tick_drop_cleanup(&self, cleanup: impl FnOnce() + Send + 'static) -> bool {
+        let Some(scope) = self.tick_scope.as_ref() else {
+            return false;
+        };
+        if let Ok(mut slot) = scope.drop_cleanup.lock() {
+            *slot = Some(Box::new(cleanup));
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -95,6 +288,20 @@ pub trait CaptureAuthority: Send + Sync {
     /// Bind the observed native foreground identity before work is queued.
     /// An absent expectation still requires a successful live observation.
     fn authorize(&self, expected: Option<&WindowInfo>) -> Result<CapturePermit, CoreError>;
+
+    /// The windows the user may choose one from, the topmost first. A window that an
+    /// exclusion rule covers is left out, so that not even its title is shown (#14442).
+    fn choosable_windows(&self) -> Result<Vec<CaptureWindow>, CoreError> {
+        Err(capture_denied("window choice unavailable"))
+    }
+
+    /// Bind one window the user has chosen, whether or not it is in front. The permit
+    /// covers what that window offers to assistive technology and no pixels. Check it with
+    /// [`CaptureAccess::CurrentScene`] before and after each look at the window.
+    fn authorize_window(&self, native_id: u64) -> Result<CapturePermit, CoreError> {
+        let _ = native_id;
+        Err(capture_denied("window access unavailable"))
+    }
 
     /// Transition the shared pause flag and invalidate every earlier permit.
     /// A separate post-toggle notification cannot detect an unobserved ABA.
@@ -190,6 +397,14 @@ pub struct CaptureWindow {
     pub bounds: WindowBounds,
 }
 
+/// What a window can change while it stays open. Its process stays the same, so the name
+/// of the application is not asked again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowNow {
+    pub pid: u32,
+    pub title: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct CaptureScene {
     pub foreground: CaptureWindow,
@@ -207,6 +422,18 @@ pub trait CaptureObserver: Send + Sync {
     }
 
     fn observe(&self, display_id: Option<u32>) -> Result<CaptureScene, CaptureObservationError>;
+
+    /// The windows a person can switch to, the topmost first, without those of this app.
+    fn switchable_windows(&self) -> Result<Vec<CaptureWindow>, CaptureObservationError> {
+        Err(CaptureObservationError::Unsupported)
+    }
+
+    /// One window, wherever it lies. A closed or hidden window is an error, a minimized one
+    /// is not. Adapters must make this cheap: it is asked around every look at the window.
+    fn window_now(&self, native_id: u64) -> Result<WindowNow, CaptureObservationError> {
+        let _ = native_id;
+        Err(CaptureObservationError::Unsupported)
+    }
 }
 
 pub fn capture_denied(reason: &str) -> CoreError {
@@ -214,6 +441,21 @@ pub fn capture_denied(reason: &str) -> CoreError {
         code: crate::error_codes::PermissionCode::PrivacyDenied,
         message: format!("capture denied: {reason}"),
     }
+}
+
+/// Transient local OCR input. Dropping a static or throttled sample releases
+/// the source pixels without polling the recognizer or adding a storage write.
+pub struct ContextOcrSample {
+    pub signature: Vec<u64>,
+    pub sampled_at: std::time::Instant,
+    pub reader: std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Option<String>, CoreError>> + Send>,
+    >,
+}
+
+pub struct CapturePreview {
+    pub thumbnail: Vec<u8>,
+    pub sample: Option<ContextOcrSample>,
 }
 
 /// Captures and processes screen frames based on importance level.
@@ -234,6 +476,10 @@ pub trait FrameProcessor: Send + Sync {
         Err(capture_denied("capture authority unavailable"))
     }
 
+    /// Discard and zeroize any transient single-tick reusable frame held by
+    /// this processor. Adapters without a reuse slot inherit this no-op.
+    fn clear_transient_reuse(&self) {}
+
     /// App capture paths retain this same permit through ring/storage/results.
     /// Adapters must explicitly implement the guarded acquisition boundary.
     async fn capture_authorized(
@@ -252,6 +498,19 @@ pub trait FrameProcessor: Send + Sync {
     ) -> Result<Vec<u8>, CoreError> {
         let _ = (window_bounds, permit);
         Err(capture_denied("authorized thumbnail capture unavailable"))
+    }
+
+    async fn preview_authorized(
+        &self,
+        bounds: Option<&WindowBounds>,
+        permit: &CapturePermit,
+        _context_enabled: bool,
+    ) -> Result<CapturePreview, CoreError> {
+        let thumbnail = self.thumbnail_authorized(bounds, permit).await?;
+        Ok(CapturePreview {
+            thumbnail,
+            sample: None,
+        })
     }
 
     async fn capture_and_process(
@@ -299,6 +558,14 @@ mod capture_contract_tests {
             observer.check_permission(),
             Err(CaptureObservationError::Unsupported)
         ));
+        assert!(matches!(
+            observer.switchable_windows(),
+            Err(CaptureObservationError::Unsupported)
+        ));
+        assert_eq!(
+            observer.window_now(1),
+            Err(CaptureObservationError::Unsupported)
+        );
     }
 
     struct PauseGuard {
@@ -393,14 +660,16 @@ mod capture_contract_tests {
     }
 
     #[test]
-    fn authority_without_pause_support_refuses_to_report_a_transition() {
-        struct NoPauseAuthority;
-        impl CaptureAuthority for NoPauseAuthority {
+    fn an_authority_refuses_what_it_does_not_support() {
+        struct Basic;
+        impl CaptureAuthority for Basic {
             fn authorize(&self, _: Option<&WindowInfo>) -> Result<CapturePermit, CoreError> {
                 Err(capture_denied("synthetic authority has no grant"))
             }
         }
-        assert_denied(NoPauseAuthority.toggle_pause());
+        assert_denied(Basic.toggle_pause());
+        assert_denied(Basic.choosable_windows());
+        assert_denied(Basic.authorize_window(1));
     }
 
     struct OriginGuard {
@@ -472,6 +741,75 @@ mod capture_contract_tests {
         assert!(permit.config_snapshot().is_none());
     }
 
+    #[test]
+    fn same_grant_and_tick_scope_separate_authority_from_transient_reuse() {
+        let first = CapturePermit::new(Arc::new(MetadataUnavailable));
+        let first_clone = first.clone();
+        let second = CapturePermit::new(Arc::new(MetadataUnavailable));
+
+        assert!(first.same_grant(&first_clone));
+        assert!(!first.same_grant(&second));
+        assert!(first.has_tick_scope());
+        assert!(!first_clone.has_tick_scope());
+        assert!(second.has_tick_scope());
+
+        let grant_token = first.downgrade_grant();
+        assert!(format!("{grant_token:?}").contains("CapturePermitGrant"));
+        assert!(grant_token.is_alive());
+        assert!(grant_token.matches(&first));
+        assert!(grant_token.matches(&first_clone));
+        assert!(!grant_token.matches(&second));
+        assert!(grant_token.same_grant_token(&first_clone.downgrade_grant()));
+        assert!(!grant_token.same_grant_token(&second.downgrade_grant()));
+
+        assert!(first_clone.downgrade_tick_scope().is_none());
+        let tick_token = first
+            .downgrade_tick_scope()
+            .expect("root permit must expose a single-tick reuse scope");
+        let second_tick = second
+            .downgrade_tick_scope()
+            .expect("second root permit must expose its own tick scope");
+        assert!(format!("{tick_token:?}").contains("CapturePermitTickScope"));
+        assert!(tick_token.is_alive());
+        assert!(tick_token.matches(&first));
+        assert!(!tick_token.matches(&first_clone));
+        assert!(!tick_token.matches(&second));
+        assert!(tick_token.same_scope_token(&first.downgrade_tick_scope().unwrap()));
+        assert!(!tick_token.same_scope_token(&second_tick));
+
+        let clone_cleanup_ran = Arc::new(AtomicUsize::new(0));
+        let clone_cleanup_flag = Arc::clone(&clone_cleanup_ran);
+        assert!(
+            !first_clone.set_tick_drop_cleanup(move || {
+                clone_cleanup_flag.fetch_add(1, Ordering::SeqCst);
+            }),
+            "cloned historical permits must not accept tick drop cleanup"
+        );
+
+        let cleaned = Arc::new(AtomicUsize::new(0));
+        let cleaned_flag = Arc::clone(&cleaned);
+        assert!(first.set_tick_drop_cleanup(move || {
+            cleaned_flag.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        // Dropping the root permit immediately ends the tick scope even while
+        // retained clones (ring buffer, OCR history, storage) keep the grant alive.
+        drop(first);
+        assert!(grant_token.is_alive());
+        assert!(!tick_token.is_alive());
+        assert!(!tick_token.matches(&first_clone));
+        assert_eq!(cleaned.load(Ordering::SeqCst), 1);
+        first_clone
+            .check(CaptureAccess::Retain)
+            .expect("cloned historical permit must remain usable for retention checks");
+
+        drop(first_clone);
+        assert!(!grant_token.is_alive());
+        assert!(!grant_token.matches(&second));
+        assert_eq!(cleaned.load(Ordering::SeqCst), 1);
+        assert_eq!(clone_cleanup_ran.load(Ordering::SeqCst), 0);
+    }
+
     struct LegacyProcessor(AtomicUsize);
 
     #[async_trait]
@@ -503,6 +841,7 @@ mod capture_contract_tests {
         assert_eq!(processor.0.swap(0, Ordering::SeqCst), 1);
 
         let permit = CapturePermit::new(Arc::new(MetadataUnavailable));
+        processor.clear_transient_reuse();
         assert_denied(processor.begin_capture(None));
         assert_denied(processor.capture_authorized(&request, &permit).await);
         assert_denied(processor.thumbnail_authorized(None, &permit).await);

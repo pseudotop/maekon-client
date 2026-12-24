@@ -13,7 +13,7 @@ import { useTranslation } from 'react-i18next'
 import { fetchAuditVerify } from '../../api/client'
 import type { AuditChainReport } from '../../api/contracts'
 import { SupportDetails } from '../../components/SupportDetails'
-import { Alert, Button, Spinner } from '../../components/ui'
+import { Alert, Button, Spinner, TechnicalDetail } from '../../components/ui'
 import { type ErrorDisplay, useErrorDisplay } from '../../i18n/errorDisplay'
 import { colors, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
@@ -55,10 +55,10 @@ export default function ChainVerifySection() {
           <h2 className={cn(typography.label, colors.text.primary)}>
             {t('auditLog.chainIntegrity', 'Audit chain integrity')}
           </h2>
-          <p className={cn(typography.caption, colors.text.secondary)}>
+          <p className={cn(typography.caption, colors.text.secondary)} data-testid="audit-chain-plain-hint">
             {t(
-              'auditLog.chainIntegrityHint',
-              'Verifies the tamper-evident SHA-256 hash chain of the durable audit log.',
+              'luminaHubs.shield.chainPlainHint',
+              'Checks that your local protection history has never been altered or tampered with.',
             )}
           </p>
         </div>
@@ -66,6 +66,18 @@ export default function ChainVerifySection() {
           {loading ? <Spinner size="sm" /> : t('auditLog.verifyIntegrity', 'Verify integrity')}
         </Button>
       </div>
+
+      <TechnicalDetail summary={t('luminaHubs.shield.chainTechnicalSummary')}>
+        <div>
+          {t('auditLog.chainIntegrityHint', 'Verifies the tamper-evident SHA-256 hash chain of the durable audit log.')}
+        </div>
+        {report && (
+          <div className="mt-1 grid gap-1 sm:grid-cols-2">
+            <div>{t('luminaHubs.shield.metaVerifiedCount', { count: report.verified_count })}</div>
+            <div>{t('luminaHubs.shield.metaLegacyCount', { count: report.legacy_unchained_count })}</div>
+          </div>
+        )}
+      </TechnicalDetail>
 
       {error && (
         <Alert variant="error" title={t('auditLog.verifyFailed', 'Verification failed')}>

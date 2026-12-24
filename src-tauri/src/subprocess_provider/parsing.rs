@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
 mod bounded_output;
-pub(crate) use bounded_output::write_prompt_and_collect_output;
+pub(crate) use bounded_output::{
+    read_bounded_output_file, remaining_subprocess_budget, write_prompt_and_collect_output,
+    write_prompt_and_collect_output_contained,
+};
 
 use super::{
     catalog_subprocess_transport, SubprocessOcrEnvelope, ACTION_SCHEMA_JSON, OCR_SCHEMA_JSON,

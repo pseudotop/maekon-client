@@ -2,12 +2,14 @@
 
 use std::path::PathBuf;
 
+use maekon_core::config_manager::app_dir_name;
+
 use super::{UpdateError, Updater};
 
 impl Updater {
     pub fn last_check_path() -> PathBuf {
         directories::BaseDirs::new()
-            .map(|d| d.cache_dir().join("maekon").join("last_update_check"))
+            .map(|d| d.cache_dir().join(app_dir_name()).join("last_update_check"))
             .unwrap_or_else(|| PathBuf::from("/tmp/maekon_last_update_check"))
     }
 

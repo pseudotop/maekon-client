@@ -1,5 +1,6 @@
 use chrono::{DateTime, Utc};
 use maekon_api_contracts::settings::AppSettings;
+use maekon_core::acp_mode_policy::keeps_approvals;
 use maekon_core::config::{
     AiAccessMode, AiProviderType, AnalysisConfig, CredentialAuthMode, CredentialBackendKind,
     ExternalDataPolicy, LlmProviderType, MicInputMode, NotificationConfig, OcrProviderType,
@@ -138,10 +139,22 @@ pub(crate) fn validate_settings_input(settings: &AppSettings) -> Result<(), ApiE
         ));
     }
     validate_ai_provider_profiles_input(settings)?;
+    validate_acp_mode_input(settings)?;
     validate_coaching_settings_input(settings)?;
     validate_audio_settings_input(settings)?;
     validate_focus_auto_settings_input(settings)?;
     Ok(())
+}
+
+/// #14325: a saved ACP mode must keep the CLI asking before it acts. Sessions
+/// refuse any other mode as well; refusing it here tells the caller at once.
+fn validate_acp_mode_input(settings: &AppSettings) -> Result<(), ApiError> {
+    match settings.ai_session.acp_mode.as_deref().map(str::trim) {
+        Some(mode) if !mode.is_empty() && !keeps_approvals(mode) => Err(ApiError::BadRequest(
+            "ai_session.acp_mode must be a mode that keeps asking before the CLI acts.".to_string(),
+        )),
+        _ => Ok(()),
+    }
 }
 
 fn validate_coaching_settings_input(settings: &AppSettings) -> Result<(), ApiError> {
@@ -497,6 +510,24 @@ mod tests {
         // complete correct outcome for well-formed defaults.  The contract has no
         // payload beyond the Ok discriminant (#5594).
         validate_settings_input(&s).expect("AppSettings::default() must pass all validation rules");
+    }
+
+    #[test]
+    fn validate_accepts_blank_or_approval_keeping_acp_modes_only() {
+        for mode in [None, Some("  "), Some("plan"), Some(" Default ")] {
+            let mut s = valid_settings();
+            s.ai_session.acp_mode = mode.map(str::to_string);
+            validate_settings_input(&s).expect("blank or approval-keeping ACP mode");
+        }
+        for mode in ["bypassPermissions", "yolo"] {
+            let mut s = valid_settings();
+            s.ai_session.acp_mode = Some(mode.to_string());
+            let err = validate_settings_input(&s).unwrap_err();
+            assert!(
+                matches!(&err, ApiError::BadRequest(message) if message.contains("ai_session.acp_mode")),
+                "expected the ACP mode to be refused, got: {err:?}"
+            );
+        }
     }
 
     #[test]

@@ -253,6 +253,143 @@ fn form_errors_do_not_drop_or_guess_source_lines() {
     }
 }
 
+fn price_files() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let request = dir.path().join("purchase.xlsx");
+    let quote = dir.path().join("quote.xlsx");
+    for (path, format) in [(&request, &REQUEST), (&quote, &QUOTE)] {
+        let bytes = workbook(WorkbookInput {
+            format,
+            declared: 48_840,
+            prices: vec![14_800],
+            case_id: "case-1",
+            corrupt_formula: false,
+        });
+        let bytes = rewrite_sheet(&bytes, "<t>part-0</t>", "<t>B-208</t>");
+        let bytes = rewrite_sheet(&bytes, "<t>rev-9</t>", "<t>v3</t>");
+        let bytes = rewrite_sheet(&bytes, "<v>1</v>", "<v>3</v>");
+        std::fs::write(path, bytes).unwrap();
+    }
+    (dir, request, quote)
+}
+
+#[test]
+fn guidance_requires_opt_in_and_never_changes_either_file() {
+    let (_dir, request, quote) = price_files();
+    let snapshot = || {
+        [&request, &quote].map(|path| {
+            (
+                std::fs::read(path).unwrap(),
+                std::fs::metadata(path).unwrap().modified().unwrap(),
+            )
+        })
+    };
+    let before = snapshot();
+    for enabled in [false, true] {
+        let (review, files) =
+            CheckedWorkbooks::review(request.clone(), quote.clone(), enabled, || true).unwrap();
+        assert_eq!(review.total, 48_840);
+        assert_eq!(review.subtotal, 44_400);
+        assert_eq!(files.is_some(), enabled);
+        if let Some(files) = files {
+            let source = files.recheck(0, || true).unwrap();
+            assert_eq!(source.unit_price, 14_800);
+            assert_eq!(source.cell.cell, "F8");
+            assert_eq!(source.quote_revision, "v3");
+            assert!(matches!(
+                files.recheck(1, || panic!("invalid row opened a file")),
+                Err(ReviewFailure::InvalidRequest)
+            ));
+            assert!(matches!(
+                files.recheck(0, || false),
+                Err(ReviewFailure::InvalidRequest)
+            ));
+        }
+        assert_eq!(snapshot(), before);
+    }
+    let bytes = rewrite_sheet(&before[1].0, "<v>48840</v>", "<v>48839</v>");
+    std::fs::write(&quote, bytes).unwrap();
+    let (review, files) = CheckedWorkbooks::review(request, quote, true, || true).unwrap();
+    assert_eq!(review.status, ReviewStatus::Mismatch);
+    assert!(files.is_none());
+}
+
+#[test]
+fn saved_copy_change_in_either_document_invalidates_the_pair_even_with_identical_prices() {
+    for replace_quote in [true, false] {
+        let (_dir, request, quote) = price_files();
+        let check =
+            || CheckedWorkbooks::review(request.clone(), quote.clone(), true, || true).unwrap();
+        let (original, Some(pair)) = check() else {
+            panic!("missing source")
+        };
+        let path = if replace_quote { &quote } else { &request };
+        let replacement =
+            rewrite_sheet(&std::fs::read(path).unwrap(), "<t>item</t>", "<t>part</t>");
+        std::fs::write(path, replacement).unwrap();
+        // The metadata, unit price, and all totals still agree. Only the digest distinguishes it.
+        let (updated, _) = check();
+        assert_eq!(updated.quote_revision, original.quote_revision);
+        assert_eq!(updated.lines[0].unit_price, original.lines[0].unit_price);
+        assert_eq!(updated.status, ReviewStatus::Match);
+        assert!(matches!(
+            pair.recheck(0, || true),
+            Err(ReviewFailure::SavedCopyChanged)
+        ));
+        std::fs::remove_file(path).unwrap();
+        assert!(matches!(
+            pair.recheck(0, || true),
+            Err(ReviewFailure::Unreadable)
+        ));
+    }
+}
+
+#[test]
+fn fresh_review_tracks_a_relocated_price_column() {
+    let (_dir, request, quote) = price_files();
+    let mut bytes = std::fs::read(&quote).unwrap();
+    for (from, to) in [
+        (r#"r="F7""#, r#"r="H7""#),
+        (r#"r="F8""#, r#"r="H8""#),
+        ("D8*F8", "D8*H8"),
+    ] {
+        bytes = rewrite_sheet(&bytes, from, to);
+    }
+    std::fs::write(&quote, bytes).unwrap();
+    let (_, files) = CheckedWorkbooks::review(request, quote, true, || true).unwrap();
+    let source = files.unwrap().recheck(0, || true).unwrap();
+    assert_eq!(source.cell.cell, "H8");
+    assert_eq!(source.unit_price, 14_800);
+}
+
+#[cfg(unix)]
+#[test]
+fn recheck_never_follows_a_symlink_swapped_in_for_a_selected_file() {
+    let (dir, request, quote) = price_files();
+    let (_, files) = CheckedWorkbooks::review(request, quote.clone(), true, || true).unwrap();
+    let target = dir.path().join("other.xlsx");
+    std::fs::rename(&quote, &target).unwrap();
+    std::os::unix::fs::symlink(&target, &quote).unwrap();
+    assert!(matches!(
+        files.unwrap().recheck(0, || true),
+        Err(ReviewFailure::Unreadable)
+    ));
+}
+
+#[test]
+fn windows_guidance_refuses_a_link_in_place_of_a_file() {
+    let (link, archive) = (0x400, 0x20);
+    for (for_guidance, attributes, refused) in [
+        (true, link, true),
+        (true, link | archive, true),
+        (true, archive, false),
+        (true, 0, false),
+        (false, link, false),
+    ] {
+        assert_eq!(windows_link(for_guidance, attributes), refused);
+    }
+}
+
 #[test]
 fn windows_file_selection_accepts_only_absolute_local_disks() {
     use std::{ffi::OsStr, path::Prefix};

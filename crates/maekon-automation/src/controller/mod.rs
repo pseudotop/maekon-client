@@ -1,6 +1,7 @@
 mod gate;
 mod intent;
 mod intent_provenance;
+pub mod live_correction_guard;
 mod port_impl;
 mod preset;
 mod types;

@@ -279,6 +279,7 @@
     "readyToInstall": "インストール準備完了",
     "error": "エラー",
     "statusUnavailable": "アップデート状況を取得できません",
+    "turnedOff": "アップデートの確認はオフになっています。設定でオンにしてアプリを再起動すると確認します。オフラインモードでは確認しません。",
     "statusCheckFailed": "アップデート情報を取得できませんでした。ネットワークまたはサーバーの状態を確認して、もう一度お試しください。",
     "actionFailed": "アップデート操作を完了できませんでした。もう一度お試しください。",
     "technicalDetails": "技術的な詳細",
@@ -350,7 +351,8 @@
     "missing": "このフレームのスクリーンショットはキャプチャされていません。",
     "unavailable": "スクリーンショットを一時的に利用できません。",
     "retry": "再試行",
-    "short": "利用不可"
+    "short": "利用不可",
+    "unread": "個人情報を保護するため、文字が読めない大きさに縮小して保存した画面です。"
   },
   "timeline": {
     "annotations": "メモ",
@@ -413,7 +415,8 @@
       "title": "画面にあった作業",
       "axis": "アクティビティ区間",
       "empty": "この範囲にアクティビティ区間がありません。区間は定期チェックポイントで記録されるため、直近の範囲は空のことがあります。",
-      "filtered": "選択した区間のフレームのみ表示中です。もう一度クリックすると全範囲に戻ります。"
+      "filtered": "選択した区間のフレームのみ表示中です。もう一度クリックすると全範囲に戻ります。",
+      "privacyGapLegend": "斜線区間: 一時停止またはプライバシー除外"
     }
   },
   "settings": {
@@ -629,6 +632,22 @@
     "language": "言語",
     "appearanceTitle": "外観テーマ",
     "appearanceDarkModeDesc": "ダッシュボード全体にダークカラーテーマを使用します。初回起動時はOSの設定に従います。",
+    "appearancePaletteLabel": "作業環境に合ったスタジオ表面テーマを選択してください。すべてのウィンドウに即時反映されます。",
+    "themeSystemName": "システム設定に連動",
+    "themeSystemDesc": "昼はウォームペーパー、夜はマシンドオブシディアンへ自動で切り替えます。",
+    "themeWarmName": "ウォームペーパー（推奨）",
+    "themeWarmDesc": "長時間の表計算・文書作業でも目が疲れにくい温かみのある紙調ライトテーマです。",
+    "themeDaylightName": "デイライトシルバー",
+    "themeDaylightDesc": "シャープなチャコールコントラストを備えた明快なスタジオライトテーマです。",
+    "themeMistName": "ソフトミスト",
+    "themeMistDesc": "Windows 11のデスクトップ背景に調和する落ち着いたクールスレート調です。",
+    "themeObsidianName": "マシンドオブシディアン",
+    "themeObsidianDesc": "夜間の集中作業に適した深みのあるウォームグラファイトのダークテーマです。",
+    "shortcutHintsLabel": "キーボードショートカットのヒントを表示",
+    "shortcutHintsDesc": "操作ボタンの横にキー表記を表示します。画面をすっきり保つため既定ではオフです。",
+    "technicalDetailsLabel": "技術詳細",
+    "technicalDetailsToggleLabel": "技術詳細を既定で展開する",
+    "technicalDetailsToggleDesc": "診断コード、ファイルハッシュ、プロセス情報などの詳細項目を最初から展開して表示します。",
     "korean": "한국어",
     "english": "English",
     "storageStats": "ストレージ状況",
@@ -754,7 +773,7 @@
     "piiBasic": "基本 - メール、電話番号",
     "piiStandard": "標準 - + クレジットカード、マイナンバー",
     "piiStrict": "厳格 - + APIキー、IP、パス",
-    "piiDesc": "収集データ内の個人情報をマスキングします",
+    "piiDesc": "保存する前に個人情報をマスキングします。文字を確認していない画面は、読めない大きさに縮小して保存します。",
     "excludedApps": "除外アプリ (カンマ区切り)",
     "excludedAppsRetroactiveNote": "ここにアプリを追加すると、今後のキャプチャだけでなく、そのアプリについて既に記録された履歴（スクリーンショット・イベント・派生したAI要約や埋め込み）も削除されます。",
     "excludedAppsPlaceholder": "1Password, Discord, Slack",
@@ -857,7 +876,12 @@
       "acpDiscoveryFailed": "ACP CLI オプションを取得できませんでした。`agy` がインストールされ実行可能か確認してください。",
       "acpNoModels": "CLI から利用可能なモデルが返されませんでした。",
       "acpMode": "実行モード",
-      "acpThoughtLevel": "思考レベル"
+      "acpThoughtLevel": "思考レベル",
+      "acpModeKeepsAsking": "CLIがファイルを変更したりコマンドを実行したりする前に確認を求め続けるモードだけを表示します。",
+      "ollamaFindingModels": "Ollamaにインストールされたモデルを探しています…",
+      "ollamaNoModels": "Ollamaにはまだモデルがありません。`ollama pull {{model}}`を実行してから、もう一度探してください。",
+      "ollamaUnreachable": "localhost:11434のOllamaに接続できませんでした。Ollamaを起動してもう一度探すか、モデル名を入力してください。",
+      "ollamaFindAgain": "もう一度探す"
     },
     "viewSetupGuide": "セットアップガイドを表示",
     "viewSetupGuideDesc": "初回起動時のセットアップガイドを再度開きます。",
@@ -1266,7 +1290,7 @@
     "deleteAllDesc": "収集されたすべてのデータを完全に削除します。この操作は元に戻せません。",
     "deleteAllButton": "すべてのデータを削除",
     "dataInfoTitle": "データ収集について",
-    "dataInfo1": "すべてのデータはローカルコンピュータにのみ保存され、外部に送信されることはありません",
+    "dataInfo1": "記録はこのコンピュータに保存され、有効にした接続を通じてのみ外部に送信されます",
     "dataInfo2": "スクリーンショット内のセンシティブな情報 (メール、クレジットカード番号) は自動的にマスキングされます",
     "dataInfo3": "保持期間を設定すると、古いデータは自動的に削除されます",
     "dataInfo4": "このページからいつでも収集されたデータの確認と削除ができます",
@@ -1486,7 +1510,11 @@
     "enter": "選択を確定",
     "closeHint": "Escキーで閉じる",
     "toggleSidebar": "サイドバーの切り替え",
-    "commandPalette": "コマンドパレット"
+    "commandPalette": "コマンドパレット",
+    "closeToTray": "トレイに格納",
+    "quickSettings": "クイック設定を開く",
+    "taskDrawer": "バックグラウンド処理パネルの切り替え",
+    "jumpHubs": "ワークスペースハブの切り替え (1〜4)"
   },
   "heatmap": {
     "title": "アクティビティヒートマップ",
@@ -1614,6 +1642,7 @@
   "backup": {
     "title": "バックアップ / 復元",
     "description": "設定とデータをJSONファイルとしてバックアップ・復元します。",
+    "scope": "画面の画像は含まれません。フレームメタデータにはキャプチャ時刻、アプリ名、ウィンドウタイトル、認識した文字だけが入り、タイトルと文字の個人情報はマスクされます。",
     "includeData": "含めるデータ",
     "settings": "設定",
     "tags": "タグ",
@@ -2052,7 +2081,10 @@
         "providerError": "プロバイダーが応答を完了しませんでした。API キーとモデルを確認してから、もう一度お試しください。",
         "timeout": "プロバイダーが 30 秒以内に応答しませんでした。もう一度お試しください。",
         "failed": "Maekon は確認を実行できませんでした。もう一度お試しください。"
-      }
+      },
+      "restartAction": "Maekon を再起動",
+      "restartSaveFirst": "先に変更を保存してください。再起動すると保存していない変更は失われます。",
+      "restartFailed": "Maekon を再起動できませんでした。メニューバーまたはシステムトレイから終了し、もう一度開いてください。"
     }
   },
   "focus": {
@@ -2455,7 +2487,9 @@
     }
   },
   "summaryProvenance": {
-    "digest": { "heuristic": "ルールベースのダイジェスト" },
+    "digest": {
+      "heuristic": "ルールベースのダイジェスト"
+    },
     "aiSegmentSummary": "AIセグメント要約",
     "aiSegmentUnavailable": "AIセグメント要約は利用できません",
     "aiDailyNarrative": "AI日次ナラティブ",
@@ -2804,10 +2838,10 @@
       "saving": "プロバイダーを保存しています…",
       "saveFailed": "プロバイダーを保存できませんでした",
       "restartTitle": "接続を完了するには Maekon を再起動してください",
-      "restartDesc": "プロバイダーを保存しました。再起動すると反映されます。Maekon を終了してもう一度開くと、この手順から再開してキーを確認できます。",
+      "restartDesc": "プロバイダーを保存しました。再起動すると反映されます。Maekon は自動で閉じてもう一度開き、この手順から再開してキーを確認できます。",
       "savedProvider": "保存したプロバイダー: {{name}}",
-      "quitButton": "Maekon を終了",
-      "quitFailed": "Maekon を終了できませんでした。メニューバーまたはシステムトレイから終了し、もう一度開いてください。",
+      "restartButton": "Maekon を再起動",
+      "restartFailed": "Maekon を再起動できませんでした。メニューバーまたはシステムトレイから終了し、もう一度開いてください。",
       "restartLater": "後で再起動",
       "changeProvider": "別のプロバイダーを選ぶ",
       "blockedTitle": "まだ AI を使えません",
@@ -3542,7 +3576,11 @@
     "errors": {
       "cancelled": "認証がキャンセルされました。",
       "biometricUnavailable": "生体認証を利用できません。PINを入力してください。",
-      "failed": "認証に失敗しました。もう一度お試しください。"
+      "failed": "認証に失敗しました。もう一度お試しください。",
+      "required": "先に本人確認を行ってから、もう一度お試しください。",
+      "wrongPin": "PINが正しくありません。",
+      "pinLockedSeconds": "PINを何度も間違えました。{{seconds}}秒後にもう一度お試しください。",
+      "pinLockedMinutes": "PINを何度も間違えました。{{minutes}}分後にもう一度お試しください。"
     },
     "settings": {
       "sectionTitle": "キャプチャ履歴の再認証",
@@ -3563,11 +3601,18 @@
       "pinTooShort": "PINは4文字以上にしてください。",
       "pinSaved": "PINを保存しました。",
       "pinRemoved": "PINを削除しました。",
+      "confirmTitle": "本人確認",
+      "confirmDescription": "キャプチャ履歴の保護設定を変更する前に、本人確認を行います。",
+      "confirmReason": "キャプチャ履歴の保護設定の変更",
       "save": "保存",
       "cancel": "キャンセル",
       "biometricAvailable": "この端末では{{kind}}が利用できます。",
       "biometricUnavailable": "この端末では生体認証を利用できません。PINを使用してください。"
-    }
+    },
+    "vaultBadge": "個人履歴ロック中",
+    "vaultReassurance": "離席中に周囲の人が過去の画面を閲覧するのを防ぎます。すべての記録はこのPC内にのみ保存されます。",
+    "unlockedStatus": "履歴ロック解除中 · 離席しても{{minutes}}分以内に自動ロック",
+    "lockNow": "今すぐロック"
   },
   "durableTasks": {
     "loading": "タスクを読み込み中…",
@@ -3733,7 +3778,10 @@
     "description": "合成割り当て下書きをローカルで確認・編集し、最終判断のためメール作成画面を開きます。",
     "providerZero": "読み込み・編集・保存ではメールプロバイダーを呼び出しません。明示的な確認操作だけがOSの作成画面を開き、Maekonは送信しません。",
     "externalBadge": "外部の合成担当者",
-    "source": { "title": "確定割り当てから読み込む", "receipt": "割り当て領収ID" },
+    "source": {
+      "title": "確定割り当てから読み込む",
+      "receipt": "割り当て領収ID"
+    },
     "fields": {
       "organization": "外部組織",
       "contact": "外部担当者",
@@ -3757,7 +3805,11 @@
       "noAttachment": "XLSXなどのファイルは自動添付されません。",
       "opened": "OSが作成要求を受け付けました。Maekonは送信していません。"
     },
-    "actions": { "generate": "下書きを生成", "regenerate": "最新領収から再生成", "reviewInMail": "メールアプリで確認" },
+    "actions": {
+      "generate": "下書きを生成",
+      "regenerate": "最新領収から再生成",
+      "reviewInMail": "メールアプリで確認"
+    },
     "errors": {
       "load": "下書きを読み込みまたは再生成できませんでした。アカウント、同意、領収状態を確認してください。",
       "save": "ローカルセッションのコピーを保存できませんでした。",
@@ -3776,8 +3828,14 @@
       "title": "ネイティブファイル境界",
       "body": "組織・マッピング・割り当てはサーバーが解決します。入力テンプレートと出力ファイルはネイティブダイアログで選択し、WebView はパスや bearer token を渡しません。"
     },
-    "source": { "title": "確定済み割り当て", "receipt": "割り当てレシート ID" },
-    "actions": { "generate": "テンプレートを選んで下書きを作成", "running": "準備中…" },
+    "source": {
+      "title": "確定済み割り当て",
+      "receipt": "割り当てレシート ID"
+    },
+    "actions": {
+      "generate": "テンプレートを選んで下書きを作成",
+      "running": "準備中…"
+    },
     "states": {
       "running": {
         "title": "合成下書きを準備中",
@@ -3975,5 +4033,174 @@
   "agent": {
     "approvalTitle": "エージェント操作の承認",
     "approvalTitleWithProvider": "{{provider}} 承認"
+  },
+  "luminaShell": {
+    "hubNavLabel": "ワークスペースハブ",
+    "hubCommandPrefix": "ハブ",
+    "backToWorkspace": "作業画面に戻る",
+    "showShortcutHintsToggle": "ボタンにショートカット案内を表示",
+    "quickSettingsTitle": "クイック設定",
+    "quickSettingsSubtitle": "現在の作業画面を離れずに必要な設定をすぐ調整できます。",
+    "quickSettingsShortcut": "クイック設定 ({{key}},)",
+    "quickSettingsSearch": "設定項目を絞り込む...",
+    "quickSettingsSavedState": "すべての変更を保存済み",
+    "openFullSettings": "設定ページ全体を開く",
+    "statusBarTasks": "処理",
+    "taskDrawerTitle": "バックグラウンド処理",
+    "taskDrawerClearCompleted": "完了項目を消去",
+    "taskDrawerEmptyTitle": "実行中のバックグラウンド処理はありません",
+    "taskDrawerEmptyHint": "エクスポートや診断、同期が始まると画面を遮らずにここで進行状況をお知らせします。",
+    "taskStatusRunning": "実行中",
+    "taskStatusCompleted": "完了",
+    "taskStatusFailed": "確認が必要",
+    "hubs": {
+      "now": {
+        "label": "今日",
+        "subtitle": "今日のサマリー、集中度、タスク、コーチング",
+        "tabs": {
+          "overview": "サマリー",
+          "focus": "集中",
+          "tasks": "タスク",
+          "coaching": "コーチング",
+          "reports": "レポート"
+        }
+      },
+      "memory": {
+        "label": "記録",
+        "subtitle": "タイムライン、高速検索、リプレイ、AI質問",
+        "tabs": {
+          "timeline": "タイムライン",
+          "search": "検索",
+          "replay": "リプレイ",
+          "chat": "AI質問"
+        }
+      },
+      "automate": {
+        "label": "自動化",
+        "subtitle": "定型作業アシスタント、プレイブック、文書下書き",
+        "tabs": {
+          "automation": "自動化ルール",
+          "playbooks": "プレイブック",
+          "recalibration": "分類の補正",
+          "drafts": "文書下書き"
+        }
+      },
+      "shield": {
+        "label": "保護",
+        "subtitle": "ローカルデータ管理、外部送信台帳、監査、アプリ状態",
+        "tabs": {
+          "privacy": "データ保護",
+          "egress": "外部送信履歴",
+          "audit": "監査とポリシー",
+          "system": "更新とサポート"
+        }
+      }
+    },
+    "statusBarJobs": "ジョブ",
+    "statusBarJobsHint": "バックグラウンドジョブ (Ctrl+J)",
+    "jobOpenExport": "バックアップを開く",
+    "jobOpenDraft": "下書きを開く",
+    "jobOpenUpdates": "アップデートを開く",
+    "jobBackupRunning": "ローカルバックアップを作成中",
+    "jobBackupCompleted": "ローカルバックアップのダウンロード完了",
+    "jobBackupFailed": "ローカルバックアップに失敗しました",
+    "jobRestoreRunning": "バックアップアーカイブを復元中",
+    "jobRestoreCompleted": "バックアップアーカイブを復元しました",
+    "jobRestoreFailed": "バックアップの復元に失敗しました",
+    "jobExportRunning": "全データアーカイブをエクスポート中",
+    "jobExportCompleted": "全データアーカイブのエクスポート完了",
+    "jobExportFailed": "全データのエクスポートに失敗しました",
+    "jobWbsRunning": "WBSワークブック下書きを生成中",
+    "jobWbsCompleted": "WBSワークブック下書きの準備完了",
+    "jobWbsFailed": "WBSワークブック下書きの生成に失敗しました",
+    "jobUpdateRunning": "アップデートを確認・適用中",
+    "jobUpdateCompleted": "アップデートの確認完了",
+    "jobUpdateFailed": "アップデート操作に失敗しました"
+  },
+  "luminaOverlay": {
+    "handoffBannerLabel": "デスクトップ提案からの引き継ぎ",
+    "handoffBadge": "デスクトップ提案から続行中",
+    "handoffCopyDraft": "下書きをコピー",
+    "handoffCopied": "コピー済み",
+    "handoffDraftLabel": "編集可能な提案下書き",
+    "showInlinePreview": "プレビューと文面の調整",
+    "hideInlinePreview": "プレビューを閉じる",
+    "inlineEditorLabel": "提案メモを編集",
+    "inlineDiffModified": "ローカルで編集済み",
+    "inlineDiffOriginal": "元の提案",
+    "refineInStudio": "スタジオで開く",
+    "whisperPeekMode": "1行ピーク表示に折りたたむ",
+    "whisperExpand": "提案カードを展開",
+    "whisperExpandShort": "表示",
+    "whisperPeekReady": "確認できる提案 {{count}} 件",
+    "undoReceiptAccepted": "承認済み · 残り {{seconds}} 秒",
+    "undoReceiptSnoozed": "保留済み · 残り {{seconds}} 秒",
+    "undoAction": "元に戻す",
+    "toastUndone": "直前の操作を取り消しました",
+    "confirmPlainSummary": "この端末で「{{process}}」の実行を許可しますか？",
+    "confirmSafetyHint": "承認するまで何も実行されません。いつでも Esc キーで安全に拒否できます。",
+    "confirmTechnicalArgs": "コマンド引数の詳細 ({{count}} 件)",
+    "haloPrivacyTitle": "プライバシーと一時停止",
+    "haloPrivacyAssurance": "機密ウィンドウとパスワードは端末内で保護されます。",
+    "haloPause30m": "30分一時停止",
+    "haloResumeNow": "今すぐ再開",
+    "haloResumeSoon": "{{seconds}} 秒後に再開します",
+    "haloExtend30m": "30分延長",
+    "haloOpenPrivacy": "除外ルール設定",
+    "handoffContinueInChat": "AIチャットで続ける"
+  },
+  "luminaHubs": {
+    "autoStash": {
+      "bannerTitle": "作成中の下書きを続ける",
+      "bannerDescription": "保存前に閉じた編集内容をこのPCに自動一時保管しました。",
+      "countBadge": "{{count}}件保管中",
+      "kindEmail": "メール下書き",
+      "kindWbs": "Excel下書き",
+      "resumeAction": "再開する",
+      "dismissAria": "一時保管した下書きを破棄",
+      "restoredNotice": "未保存の下書きを復元しました。メールアプリで開く前に内容を確認して保存をクリックしてください。",
+      "savedPill": "自動一時保管済み"
+    },
+    "shield": {
+      "zeroUploadHeadline": "選択した期間中、このPCの外部に送信されたデータはありません。",
+      "activeHeadline": "機密アプリ除外 {{captureBlocked}}件 · ブロック {{blocked}}件 · 承認済み送信 {{uploaded}}件 ({{bytes}})",
+      "plainReassurance": "この送信履歴に実際の画面内容や個人テキストが記録されることはありません。",
+      "guardActiveBadge": "ローカル保護ゲート有効",
+      "technicalSummary": "台帳検証メタデータ",
+      "chainPlainHint": "ローカル保護履歴が改ざんされていないかを安全に確認します。",
+      "chainTechnicalSummary": "暗号ハッシュチェーン検証仕様",
+      "metaRange": "期間設定: {{value}}",
+      "metaRecords": "台帳レコード: {{count}}",
+      "metaDestinations": "固有の送信先: {{count}}",
+      "metaVerifiedCount": "検証済み項目: {{count}}",
+      "metaLegacyCount": "レガシー未連結項目: {{count}}"
+    },
+    "drafts": {
+      "emailTechnicalSummary": "下書き検証の詳細",
+      "wbsPlainSummary": "選択したフォルダにブックを保存しました（{{rows}}行を検証済み）。",
+      "wbsTechnicalSummary": "検証ハッシュとレシート詳細",
+      "quoteTechnicalSummary": "ファイルハッシュとセル座標",
+      "metaDraftId": "下書きID: {{value}}",
+      "metaRevision": "リビジョン: {{value}}",
+      "metaDraftHash": "下書きSHA-256: {{value}}",
+      "metaAssignmentHash": "割当SHA-256: {{value}}"
+    }
+  },
+  "luminaOnboarding": {
+    "stageAtmosphere": "ステップ 1/3 · 画面テーマの選択",
+    "stageTrustAndAi": "ステップ 2/3 · 安心保護とAI連携",
+    "stageHaloGuide": "ステップ 3/3 · 閉じた後の常駐場所",
+    "themePickerLabel": "目に優しいテーマを選んでください（いつでも変更できます）",
+    "haloGuideTitle": "ウィンドウを閉じてもバックグラウンドで静かに待機します",
+    "haloGuideBody": "閉じる(✕)を押すと、作業画面を邪魔しないよう画面下中央の小さなバーとシステムトレイに収まります。",
+    "haloPillPreview": "記録中 · 30分停止",
+    "haloStudioWindow": "Maekon ウィンドウ",
+    "haloTrayBadge": "トレイ",
+    "haloPreviewWindow": "ウィンドウ表示",
+    "haloPreviewShrink": "下部バーへの縮小表示",
+    "firstCloseToast": "画面下中央の小さなバーとシステムトレイで引き続きサポートしています。",
+    "snapBottomNavAria": "コンパクト下部ナビゲーション",
+    "firstCloseReopen": "メイン画面を開く",
+    "firstCloseDismiss": "了解"
   }
 }

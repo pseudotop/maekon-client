@@ -1,3 +1,5 @@
+mod context_ocr;
+mod reuse;
 use async_trait::async_trait;
 use chrono::Utc;
 use image::DynamicImage;
@@ -21,6 +23,7 @@ pub struct EdgeFrameProcessor {
     capture: ScreenCapture,
     authorized_capture: Arc<dyn CaptureSource>,
     capture_authority: Option<Arc<dyn CaptureAuthority>>,
+    reuse_slot: reuse::AuthorizedFrameSlot,
     prev_frame: Mutex<Option<Arc<DynamicImage>>>,
     thumbnail_width: u32,
     thumbnail_height: u32,
@@ -40,12 +43,10 @@ pub struct EdgeFrameProcessor {
     /// `--features grpc`, which does not enable `ocr`, so without this the
     /// capture pipeline emitted empty OCR forever — starving `last_ocr_regions`
     /// (GUI element click-to-element correlation) and the ML crop classifier.
-    /// Wired to `native_ocr::create_native_ocr()` (macOS Vision.framework /
-    /// Windows Media.Ocr); `None` where no native provider exists (e.g. Linux)
-    /// or when explicitly overridden. Wrapped in `Arc` for cheap per-frame
-    /// cloning into the async OCR call (#7477).
+    /// Keeps platform and injected readers distinct for local context OCR.
+    /// Absent on unsupported platforms or when explicitly disabled (#7477).
     #[cfg(all(feature = "native-vision", not(feature = "ocr")))]
-    ocr_provider: Option<Arc<dyn maekon_core::ports::ocr_provider::OcrProvider>>,
+    ocr_provider: Option<crate::native_ocr::FrameOcr>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -184,6 +185,7 @@ impl EdgeFrameProcessor {
             capture: ScreenCapture::new(),
             authorized_capture: Arc::new(ScreenCapture::new()),
             capture_authority: None,
+            reuse_slot: reuse::AuthorizedFrameSlot::new(),
             prev_frame: Mutex::new(None),
             thumbnail_width,
             thumbnail_height,
@@ -198,7 +200,9 @@ impl EdgeFrameProcessor {
             // shipped (non-leptess) builds actually produce OCR text + regions.
             // `None` on platforms without a native provider (e.g. Linux) (#7477).
             #[cfg(all(feature = "native-vision", not(feature = "ocr")))]
-            ocr_provider: crate::native_ocr::create_native_ocr(),
+            ocr_provider: crate::native_ocr::FrameOcr::platform(
+                &crate::native_ocr::default_ocr_languages(),
+            ),
         }
     }
 
@@ -214,6 +218,17 @@ impl EdgeFrameProcessor {
         self
     }
 
+    /// Number of transient permit-bound frames retained in the single reuse slot (`0` or `1`).
+    #[must_use]
+    pub fn retained_reuse_slot_count(&self) -> usize {
+        self.reuse_slot.occupied_count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn downgrade_reuse_frame(&self) -> Option<std::sync::Weak<DynamicImage>> {
+        self.reuse_slot.downgrade_frame()
+    }
+
     /// Override the fallback OCR provider used when leptess (`feature = "ocr"`)
     /// is not compiled in. Lets the composition root — or a unit test — inject a
     /// specific `OcrProvider` in place of the default
@@ -223,7 +238,7 @@ impl EdgeFrameProcessor {
         mut self,
         provider: Option<Arc<dyn maekon_core::ports::ocr_provider::OcrProvider>>,
     ) -> Self {
-        self.ocr_provider = provider;
+        self.ocr_provider = provider.map(crate::native_ocr::FrameOcr::Provider);
         self
     }
 
@@ -252,7 +267,7 @@ impl EdgeFrameProcessor {
         }
         #[cfg(all(feature = "native-vision", not(feature = "ocr")))]
         {
-            self.ocr_provider = crate::native_ocr::create_native_ocr_with_languages(&languages);
+            self.ocr_provider = crate::native_ocr::FrameOcr::platform(&languages);
         }
         self
     }
@@ -264,10 +279,15 @@ impl FrameProcessor for EdgeFrameProcessor {
         &self,
         expected: Option<&maekon_core::models::context::WindowInfo>,
     ) -> Result<CapturePermit, CoreError> {
+        self.reuse_slot.clear();
         self.capture_authority
             .as_ref()
             .ok_or_else(|| capture_denied("capture authority unavailable"))?
             .authorize(expected)
+    }
+
+    fn clear_transient_reuse(&self) {
+        self.reuse_slot.clear();
     }
 
     async fn capture_authorized(
@@ -275,16 +295,26 @@ impl FrameProcessor for EdgeFrameProcessor {
         request: &CaptureRequest,
         permit: &CapturePermit,
     ) -> Result<ProcessedFrame, CoreError> {
-        permit.check(CaptureAccess::Retain)?;
+        if let Err(error) = permit.check(CaptureAccess::Retain) {
+            self.reuse_slot.clear();
+            return Err(error);
+        }
         if permit.config_snapshot().is_none() {
+            self.reuse_slot.clear();
             return Err(capture_denied("capture policy snapshot unavailable"));
         }
-        let (frame, monitor) = crate::capture::acquire_frame(
-            self.authorized_capture.clone(),
-            request.window_bounds,
-            permit.clone(),
-        )
-        .await?;
+        let (frame, monitor) = match self.reuse_slot.take_frame(permit, request.window_bounds)? {
+            Some(reused) => reused,
+            None => {
+                let (frame, monitor) = crate::capture::acquire_frame(
+                    self.authorized_capture.clone(),
+                    request.window_bounds,
+                    permit.clone(),
+                )
+                .await?;
+                (Arc::new(frame), monitor)
+            }
+        };
         self.process_frame_inner(frame, request, monitor, Some(permit.clone()))
             .await
     }
@@ -294,6 +324,13 @@ impl FrameProcessor for EdgeFrameProcessor {
         window_bounds: Option<&maekon_core::models::context::WindowBounds>,
         permit: &CapturePermit,
     ) -> Result<Vec<u8>, CoreError> {
+        if let Some(thumbnail) = self.reuse_slot.take_thumbnail(
+            permit,
+            window_bounds.copied(),
+            (self.thumbnail_width, self.thumbnail_height),
+        )? {
+            return Ok(thumbnail);
+        }
         crate::capture::acquire_thumbnail(
             self.authorized_capture.clone(),
             window_bounds.copied(),
@@ -304,10 +341,41 @@ impl FrameProcessor for EdgeFrameProcessor {
         .await
     }
 
+    async fn preview_authorized(
+        &self,
+        bounds: Option<&maekon_core::models::context::WindowBounds>,
+        permit: &CapturePermit,
+        context_enabled: bool,
+    ) -> Result<maekon_core::ports::vision::CapturePreview, CoreError> {
+        self.reuse_slot.clear();
+        #[cfg(feature = "ocr")]
+        let supported = self.ocr_extractor.is_some();
+        #[cfg(all(feature = "native-vision", not(feature = "ocr")))]
+        let supported = self
+            .ocr_provider
+            .as_ref()
+            .is_some_and(context_ocr::stays_on_device);
+        #[cfg(not(any(feature = "native-vision", feature = "ocr")))]
+        let supported = false;
+        if context_enabled
+            && supported
+            && permit.check(CaptureAccess::Ocr).is_ok()
+            && permit
+                .config_snapshot()
+                .is_some_and(|cfg| cfg.vision.ocr_enabled)
+        {
+            return self.preview(bounds.copied(), permit).await;
+        }
+        self.preview_thumbnail_only(bounds.copied(), permit).await
+    }
+
     async fn capture_and_process(
         &self,
         capture_request: &CaptureRequest,
     ) -> Result<ProcessedFrame, CoreError> {
+        if self.capture_authority.is_some() {
+            return Err(capture_denied("original frame permit required"));
+        }
         // Screen capture is a blocking OS syscall (xcap). Offload to the
         // blocking thread pool so the Tokio scheduler is not stalled.
         let capture = self.capture.clone();
@@ -332,24 +400,21 @@ impl FrameProcessor for EdgeFrameProcessor {
         &self,
         window_bounds: Option<&maekon_core::models::context::WindowBounds>,
     ) -> Result<Vec<u8>, CoreError> {
+        if self.capture_authority.is_some() {
+            return Err(capture_denied("original preview permit required"));
+        }
         let capture = self.capture.clone();
         let tw = self.thumbnail_width;
         let th = self.thumbnail_height;
+        let pii_level = self.pii_level;
         // #8054 P2-3: target the monitor containing the active window (falls
         // back to primary when bounds are absent or resolve to no monitor) so
         // dashcam ring/post-event frames follow the user across displays.
         let window_bounds = window_bounds.copied();
         tokio::task::spawn_blocking(move || {
             let frame = capture.capture_for_window(window_bounds.as_ref())?;
-            let thumb = thumbnail::resize_to_fit(&frame, tw, th)?;
-            let encoded = encoder::encode_webp_base64(&thumb, WebPQuality::Low)?;
-            use base64::Engine;
-            base64::engine::general_purpose::STANDARD
-                .decode(&encoded)
-                .map_err(|e| CoreError::Internal {
-                    code: maekon_core::error_codes::InternalCode::Generic,
-                    message: format!("base64 decode failed: {e}"),
-                })
+            let (tw, th) = crate::unread_picture::size_limit(pii_level, &frame, (tw, th));
+            reuse::encode_legacy_thumbnail_webp(&frame, tw, th)
         })
         .await
         .map_err(|e| CoreError::Internal {
@@ -371,13 +436,18 @@ impl EdgeFrameProcessor {
         capture_request: &CaptureRequest,
         selected_monitor_id: Option<usize>,
     ) -> Result<ProcessedFrame, CoreError> {
-        self.process_frame_inner(captured_frame, capture_request, selected_monitor_id, None)
-            .await
+        self.process_frame_inner(
+            Arc::new(captured_frame),
+            capture_request,
+            selected_monitor_id,
+            None,
+        )
+        .await
     }
 
     async fn process_frame_inner(
         &self,
-        captured_frame: DynamicImage,
+        current_frame: Arc<DynamicImage>,
         capture_request: &CaptureRequest,
         selected_monitor_id: Option<usize>,
         permit: Option<CapturePermit>,
@@ -394,7 +464,6 @@ impl EdgeFrameProcessor {
             .as_ref()
             .map_or(self.pii_level, |c| c.privacy.pii_filter_level);
         let importance = capture_request.importance;
-        let current_frame = Arc::new(captured_frame);
         let (w, h) = (current_frame.width(), current_frame.height());
 
         let metadata = build_frame_metadata(CaptureMetadataInput {
@@ -416,7 +485,38 @@ impl EdgeFrameProcessor {
         let mut raw_rgba: Option<Vec<u8>> = None;
         let mut ocr_attempted = false;
 
-        let image_payload = if importance >= 0.8 {
+        let mut text_read = false;
+        let thumbnail_size = config
+            .as_ref()
+            .map_or((self.thumbnail_width, self.thumbnail_height), |c| {
+                (c.vision.thumbnail_width, c.vision.thumbnail_height)
+            });
+
+        // Whether an OCR source can run for this frame. Drives raw-RGBA population so ML crop
+        // data is available whenever OCR is attempted, even if the frame legitimately yields
+        // zero regions — #7477 decouples this from `sanitized.is_empty()`.
+        #[cfg(feature = "ocr")]
+        let has_reader = self.ocr_extractor.is_some();
+        #[cfg(all(feature = "native-vision", not(feature = "ocr")))]
+        let has_reader = self.ocr_provider.is_some();
+        #[cfg(all(not(feature = "ocr"), not(feature = "native-vision")))]
+        let has_reader = false;
+        let ocr_active = has_reader && capture_request.ocr_processing_permitted;
+
+        // #7602 (audit ①): surface a platform capability gap (no OCR source at all — e.g. Linux)
+        // as an explicit, one-time signal instead of a silent forever-empty `ocr_regions: []`.
+        // Does NOT fire when OCR is simply unrequested (consent withheld).
+        if should_warn_ocr_platform_unavailable(
+            capture_request.ocr_processing_permitted,
+            ocr_active,
+        ) {
+            warn_ocr_platform_unavailable_once();
+        }
+
+        // #14609: with a PII filter on, full size is only for screens whose text can be read,
+        // because only those can have their personal data covered.
+        let filtered = pii_level != PiiFilterLevel::Off;
+        let mut image_payload = if importance >= 0.8 && (ocr_active || !filtered) {
             debug!("frame (in progress {:.1})", importance);
             let frame_ref = Arc::clone(&current_frame);
 
@@ -451,28 +551,7 @@ impl EdgeFrameProcessor {
                 None
             };
 
-            // Whether any OCR source will run for this frame. Drives raw-RGBA
-            // population so ML crop data is available whenever OCR is attempted,
-            // even if the frame legitimately yields zero regions — #7477 decouples
-            // this from `sanitized.is_empty()`.
-            #[cfg(feature = "ocr")]
-            let ocr_active = ocr_extractor.is_some();
-            #[cfg(all(feature = "native-vision", not(feature = "ocr")))]
-            let ocr_active = ocr_provider.is_some();
-            #[cfg(all(not(feature = "ocr"), not(feature = "native-vision")))]
-            let ocr_active = false;
             ocr_attempted = ocr_active;
-
-            // #7602 (audit ①): surface a platform capability gap (no OCR
-            // source at all — e.g. Linux) as an explicit, one-time signal
-            // instead of a silent forever-empty `ocr_regions: []`. Does NOT
-            // fire when OCR is simply unrequested (consent withheld).
-            if should_warn_ocr_platform_unavailable(
-                capture_request.ocr_processing_permitted,
-                ocr_active,
-            ) {
-                warn_ocr_platform_unavailable_once();
-            }
 
             let scale_factor = capture_request.screen_scale_factor;
             // #6315: pii_level is needed for the per-region sanitize that runs
@@ -491,6 +570,7 @@ impl EdgeFrameProcessor {
                 blocking_regions,
                 raw_rgba_val,
                 blocking_raw_regions,
+                blocking_read,
             ) = tokio::task::spawn_blocking(move || {
                 check_processing_permit(&blocking_permit, CaptureAccess::Retain)?;
                 if ocr_active {
@@ -503,7 +583,7 @@ impl EdgeFrameProcessor {
                 };
 
                 #[cfg(feature = "ocr")]
-                let (text_val, raw_regions) = match ocr_extractor.as_ref() {
+                let (text_val, raw_regions, read) = match ocr_extractor.as_ref() {
                     Some(extractor) => {
                         check_processing_permit(&blocking_permit, CaptureAccess::Ocr)?;
                         let text = match extractor.extract(&frame_ref) {
@@ -513,23 +593,24 @@ impl EdgeFrameProcessor {
                             _ => None,
                         };
                         check_processing_permit(&blocking_permit, CaptureAccess::Ocr)?;
-                        let regions = match extractor.extract_regions(&frame_ref) {
-                            Ok(r) => r,
+                        let (regions, read) = match extractor.extract_regions(&frame_ref) {
+                            Ok(r) => (r, true),
                             Err(e) => {
                                 tracing::warn!("OCR region extraction failure: {e}");
-                                Vec::new()
+                                (Vec::new(), false)
                             }
                         };
                         check_processing_permit(&blocking_permit, CaptureAccess::Ocr)?;
-                        (text, regions)
+                        (text, regions, read)
                     }
-                    None => (None, Vec::new()),
+                    None => (None, Vec::new(), false),
                 };
                 #[cfg(not(feature = "ocr"))]
-                let (text_val, raw_regions): (
+                let (text_val, raw_regions, read): (
                     Option<String>,
                     Vec<maekon_core::models::frame::OcrRegion>,
-                ) = (None, Vec::new());
+                    bool,
+                ) = (None, Vec::new(), false);
 
                 // Leptess regions: scale + PII-sanitize here so this
                 // per-pixel/masking CPU stays off the async reactor (#6315,
@@ -568,6 +649,7 @@ impl EdgeFrameProcessor {
                     // physical-resolution frame. Empty under the native path
                     // (its OCR runs in the async stage below).
                     raw_regions,
+                    read,
                 ))
             })
             .await
@@ -583,13 +665,13 @@ impl EdgeFrameProcessor {
             // `sanitize_ocr_regions` as the leptess path — PII masking is applied
             // identically and never weakened (#7477).
             #[cfg(all(feature = "native-vision", not(feature = "ocr")))]
-            let (ocr_text, ocr_regions_final, physical_regions) = match (
+            let (ocr_text, ocr_regions_final, physical_regions, read) = match (
                 ocr_provider.as_ref(),
                 ocr_input.as_ref(),
             ) {
                 (Some(provider), Some(webp)) => {
                     check_processing_permit(&permit, CaptureAccess::Ocr)?;
-                    let result = provider.extract_elements(webp, "webp").await;
+                    let result = provider.as_provider().extract_elements(webp, "webp").await;
                     check_processing_permit(&permit, CaptureAccess::Ocr)?;
                     match result {
                         Ok(results) => {
@@ -616,19 +698,24 @@ impl EdgeFrameProcessor {
                             // `raw_regions` (physical, unsanitized) drives pixel
                             // redaction below; `sanitized` (logical, masked text)
                             // is what the frame exposes downstream.
-                            (text, sanitized, raw_regions)
+                            (text, sanitized, raw_regions, true)
                         }
                         Err(e) => {
                             tracing::warn!(err.code = %e.code(), "native OCR extraction failed: {e}");
-                            (None, Vec::new(), Vec::new())
+                            (None, Vec::new(), Vec::new(), false)
                         }
                     }
                 }
-                _ => (None, Vec::new(), Vec::new()),
+                _ => (None, Vec::new(), Vec::new(), false),
             };
             #[cfg(any(feature = "ocr", not(feature = "native-vision")))]
-            let (ocr_text, ocr_regions_final, physical_regions) =
-                (blocking_text, blocking_regions, blocking_raw_regions);
+            let (ocr_text, ocr_regions_final, physical_regions, read) = (
+                blocking_text,
+                blocking_regions,
+                blocking_raw_regions,
+                blocking_read,
+            );
+            text_read = read;
 
             ocr_regions = ocr_regions_final;
             raw_rgba = raw_rgba_val;
@@ -682,6 +769,8 @@ impl EdgeFrameProcessor {
                 format: "webp".to_string(),
                 ocr_text,
             })
+        } else if filtered {
+            None
         } else if importance >= 0.5 {
             debug!("(in progress {:.1})", importance);
             // Snapshot the previous frame under a SHORT lock (cheap Arc clone), then
@@ -752,12 +841,7 @@ impl EdgeFrameProcessor {
             }
         } else if importance >= 0.3 {
             debug!("(in progress {:.1})", importance);
-            let tw = config
-                .as_ref()
-                .map_or(self.thumbnail_width, |c| c.vision.thumbnail_width);
-            let th = config
-                .as_ref()
-                .map_or(self.thumbnail_height, |c| c.vision.thumbnail_height);
+            let (tw, th) = thumbnail_size;
             let frame_ref = Arc::clone(&current_frame);
             let encoding_permit = permit.clone();
             let encoded = tokio::task::spawn_blocking(move || {
@@ -786,6 +870,21 @@ impl EdgeFrameProcessor {
             debug!("(in progress {:.1})", importance);
             None
         };
+        if filtered && !text_read && importance >= 0.3 {
+            let (frame, unread_permit) = (Arc::clone(&current_frame), permit.clone());
+            let payload = tokio::task::spawn_blocking(move || {
+                check_processing_permit(&unread_permit, CaptureAccess::Retain)?;
+                let payload = crate::unread_picture::payload(pii_level, &frame, thumbnail_size)?;
+                check_processing_permit(&unread_permit, CaptureAccess::Retain)?;
+                Ok::<_, CoreError>(payload)
+            })
+            .await
+            .map_err(|e| CoreError::Internal {
+                code: maekon_core::error_codes::InternalCode::Generic,
+                message: format!("encode task panicked: {e}"),
+            })??;
+            image_payload = Some(payload);
+        }
 
         check_processing_permit(&permit, CaptureAccess::Retain)?;
         if ocr_attempted {
@@ -813,79 +912,4 @@ mod tests;
 
 #[cfg(test)]
 #[cfg(feature = "ocr")]
-mod ocr_lifetime_tests {
-    use super::*;
-    use maekon_core::config::AppConfig;
-    use maekon_core::ports::vision::CaptureGuard;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    struct RevokeDuringOcr {
-        calls: AtomicUsize,
-        limit: usize,
-    }
-
-    impl CaptureGuard for RevokeDuringOcr {
-        fn check(&self, access: CaptureAccess) -> Result<(), CoreError> {
-            if matches!(access, CaptureAccess::Ocr)
-                && self.calls.fetch_add(1, Ordering::SeqCst) + 1 >= self.limit
-            {
-                return Err(capture_denied("synthetic OCR grant revoked"));
-            }
-            Ok(())
-        }
-
-        fn config_snapshot(&self) -> Option<Arc<AppConfig>> {
-            Some(Arc::new(AppConfig::default_config()))
-        }
-    }
-
-    #[tokio::test]
-    async fn guarded_tesseract_never_overwrites_legacy_input_after_delivery_or_revocation() {
-        for limit in [1, 3, 4, usize::MAX] {
-            let mut processor = EdgeFrameProcessor::new(8, 4, None);
-            let shared = Arc::new(crate::ocr::OcrExtractor::new_with_lang(None, "eng"));
-            let image = |w, h| {
-                DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-                    w,
-                    h,
-                    image::Rgba([255, 255, 255, 255]),
-                ))
-            };
-            assert_eq!(shared.extract(&image(64, 32)).unwrap(), "");
-            assert_eq!(shared.cached_image_dimensions(), Some((64, 32)));
-            processor.ocr_extractor = Some(shared.clone());
-            let permit = CapturePermit::new(Arc::new(RevokeDuringOcr {
-                calls: AtomicUsize::new(0),
-                limit,
-            }));
-            let request = CaptureRequest {
-                importance: 0.9,
-                ocr_processing_permitted: true,
-                trigger_type: "synthetic".into(),
-                app_name: "synthetic".into(),
-                window_title: "synthetic".into(),
-                monitor_id: None,
-                app_bundle_id: None,
-                window_bounds: None,
-                screen_scale_factor: None,
-            };
-            let result = processor
-                .process_frame_inner(image(16, 8), &request, None, Some(permit))
-                .await;
-            if limit == usize::MAX {
-                assert_eq!(result.unwrap().raw_rgba.unwrap().len(), 16 * 8 * 4);
-            } else {
-                assert!(matches!(result.unwrap_err(), CoreError::PermissionDenied {
-                    code: maekon_core::error_codes::PermissionCode::PrivacyDenied,
-                    message,
-                } if message == "capture denied: synthetic OCR grant revoked"));
-            }
-            assert_eq!(
-                shared.cached_image_dimensions(),
-                Some((64, 32)),
-                "OCR check {limit}"
-            );
-            assert!(processor.prev_frame.lock().unwrap().is_none());
-        }
-    }
-}
+mod ocr_lifetime_tests;

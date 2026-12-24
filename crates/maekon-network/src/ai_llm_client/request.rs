@@ -158,6 +158,7 @@ impl RemoteLlmProvider {
         &self,
         request_body: &serde_json::Value,
     ) -> Result<InterpretedAction, CoreError> {
+        maekon_core::config_manager::AiEgress::Llm.check(&self.endpoint)?;
         // D7: pre-flight breaker check.
         if matches!(self.breaker.check(), CircuitState::Open { .. }) {
             return Err(CoreError::ServiceUnavailable {

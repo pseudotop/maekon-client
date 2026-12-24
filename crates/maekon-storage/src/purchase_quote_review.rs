@@ -3,10 +3,15 @@ mod workbook;
 use crate::tmd_xlsx_writer::MAX_TEMPLATE_BYTES;
 use maekon_core::models::purchase_quote_review::{
     compare, totals, CellSource, DocumentLine, LineSource, QuantityUnit, QuoteReview,
-    ReviewFailure, ReviewedDocument,
+    ReviewFailure, ReviewStatus, ReviewedDocument, UnitPriceSource,
 };
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, fs::OpenOptions, io::Read, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs::OpenOptions,
+    io::Read,
+    path::{Path, PathBuf},
+};
 use workbook::{Position, Sheet, Value};
 
 #[cfg(any(windows, test))]
@@ -21,9 +26,24 @@ fn windows_disk_location(
     }
 }
 
+/// Guidance opens the same path again later. A link there could lead elsewhere.
+#[cfg(any(windows, test))]
+fn windows_link(for_guidance: bool, attributes: u32) -> bool {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    for_guidance && attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
 /// Only regular local files are eligible. Opening nonblocking avoids a FIFO swap hanging the picker.
 pub fn read_selected_workbook(
     path: &Path,
+    current: impl FnMut() -> bool,
+) -> Result<Vec<u8>, ReviewFailure> {
+    read_workbook(path, false, current)
+}
+
+fn read_workbook(
+    path: &Path,
+    for_guidance: bool,
     mut current: impl FnMut() -> bool,
 ) -> Result<Vec<u8>, ReviewFailure> {
     if !current() {
@@ -50,11 +70,30 @@ pub fn read_selected_workbook(
     options.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+        use std::{ops::BitOr, os::unix::fs::OpenOptionsExt};
+        // Not written as `|`: with two separate bits its mutant `^` is the same value.
+        options.custom_flags(if for_guidance {
+            libc::O_NONBLOCK.bitor(libc::O_NOFOLLOW)
+        } else {
+            libc::O_NONBLOCK
+        });
+    }
+    #[cfg(windows)]
+    if for_guidance {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Open the reparse point itself, never its replacement target.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let mut file = options.open(path).map_err(|_| ReviewFailure::Unreadable)?;
     let meta = file.metadata().map_err(|_| ReviewFailure::Unreadable)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if windows_link(for_guidance, meta.file_attributes()) {
+            return Err(ReviewFailure::UnsupportedFormat);
+        }
+    }
     if !meta.is_file() {
         return Err(ReviewFailure::UnsupportedFormat);
     }
@@ -82,6 +121,67 @@ pub fn read_selected_workbook(
         return Err(ReviewFailure::InvalidRequest);
     }
     Ok(data)
+}
+
+/// Picker-only paths and digests. Nothing in this handle is serialized or logged.
+pub struct CheckedWorkbooks {
+    request: PathBuf,
+    quote: PathBuf,
+    request_sha256: String,
+    quote_sha256: String,
+    rows: usize,
+}
+
+impl CheckedWorkbooks {
+    /// Return the original review even on a supplier total discrepancy. Only a matching
+    /// pair can yield a temporary source, and only when the caller requested it.
+    pub fn review(
+        request: PathBuf,
+        quote: PathBuf,
+        allow_guidance: bool,
+        mut current: impl FnMut() -> bool,
+    ) -> Result<(QuoteReview, Option<Self>), ReviewFailure> {
+        let request_bytes = read_workbook(&request, allow_guidance, &mut current)?;
+        let quote_bytes = read_workbook(&quote, allow_guidance, &mut current)?;
+        let review = review_workbooks(&request_bytes, &quote_bytes)?;
+        if !current() {
+            return Err(ReviewFailure::InvalidRequest);
+        }
+        let files = (allow_guidance && review.status == ReviewStatus::Match).then(|| Self {
+            request,
+            quote,
+            request_sha256: review.request_sha256.clone(),
+            quote_sha256: review.quote_sha256.clone(),
+            rows: review.lines.len(),
+        });
+        Ok((review, files))
+    }
+
+    /// Reopen both selected files on each use, including when the filenames and
+    /// revision labels did not change. Never parse a replacement as a new selection.
+    pub fn recheck(
+        &self,
+        row: usize,
+        mut current: impl FnMut() -> bool,
+    ) -> Result<UnitPriceSource, ReviewFailure> {
+        if row >= self.rows {
+            return Err(ReviewFailure::InvalidRequest);
+        }
+        let mut read = |path: &Path, digest: &str| {
+            let bytes = read_workbook(path, true, &mut current)?;
+            if hex::encode(Sha256::digest(&bytes)) != digest {
+                return Err(ReviewFailure::SavedCopyChanged);
+            }
+            Ok(bytes)
+        };
+        let request = read(&self.request, &self.request_sha256)?;
+        let quote = read(&self.quote, &self.quote_sha256)?;
+        let review = review_workbooks(&request, &quote)?;
+        if !current() {
+            return Err(ReviewFailure::InvalidRequest);
+        }
+        review.unit_price_source(row)
+    }
 }
 
 struct Format {

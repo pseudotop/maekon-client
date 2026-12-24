@@ -60,6 +60,10 @@ maekon-vision/src/
 | ≥ 0.3 | Thumbnail | 유휴 상태 |
 | < 0.3 | Metadata only | 백그라운드 |
 
+위 크기는 `privacy.pii_filter_level`이 `Off`일 때의 것이다. 필터가 켜져 있으면 글자를 읽어 개인정보를
+가린 화면만 원래 크기로 저장한다(중요도 ≥ 0.8이고 글자 인식 동의와 인식기가 있을 때). 글자를 읽지 않은
+나머지 화면과 이벤트 전후의 화면은 읽을 수 없는 크기(최대 80×45)로 줄여 저장한다(`unread_picture.rs`).
+
 ## 주요 컴포넌트
 
 ### ScreenCapture (capture.rs)

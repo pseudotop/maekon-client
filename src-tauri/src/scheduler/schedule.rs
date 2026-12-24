@@ -91,6 +91,119 @@ pub fn audio_capture_permitted_now(
     )
 }
 
+/// Foreground app/window switch metadata gate (`Event::Window`, `Event::Context`),
+/// decoupled from `vision.capture_enabled` (ADR-037, #14100).
+pub fn foreground_activity_permitted_now(
+    config: &AppConfig,
+    consent: &maekon_core::consent::ConsentPermissions,
+    capture_paused: bool,
+) -> bool {
+    maekon_core::capture_gate::foreground_activity_permitted_now_with_power(
+        config,
+        consent,
+        capture_paused,
+        BATTERY_SAVER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        chrono::Local::now(),
+    )
+}
+
+/// Composite activity-event schedule/pause/consent envelope for background
+/// event snapshot and aggregation loops (ADR-037, #14100).
+pub fn activity_events_permitted_now(
+    config: &AppConfig,
+    consent: &maekon_core::consent::ConsentPermissions,
+    capture_paused: bool,
+) -> bool {
+    maekon_core::capture_gate::activity_events_permitted_now_with_power(
+        config,
+        consent,
+        capture_paused,
+        BATTERY_SAVER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        chrono::Local::now(),
+    )
+}
+
+/// Power- and host-pressure-aware cadence decision for one monitor tick
+/// (`MK-SYSOPT-01.2`, #14406).
+pub(crate) fn decide_monitor_tick_now(
+    tick_counter: u64,
+    idle_secs: u64,
+) -> maekon_core::capture_gate::MonitorTickDecision {
+    decide_monitor_tick_with_state(
+        tick_counter,
+        idle_secs,
+        super::host_backpressure::global_host_backpressure(),
+    )
+}
+
+pub(crate) fn decide_monitor_tick_with_state(
+    tick_counter: u64,
+    idle_secs: u64,
+    backpressure: &super::host_backpressure::HostBackpressureState,
+) -> maekon_core::capture_gate::MonitorTickDecision {
+    maekon_core::capture_gate::decide_monitor_tick_with_backpressure(
+        tick_counter,
+        idle_secs,
+        BATTERY_SAVER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        backpressure.current_cadence(),
+    )
+}
+
+/// Fail-closed heavy capture / Vision OCR / embedding gate combining the
+/// privacy composite gate, app exclusion, battery saver, and host-pressure
+/// backpressure (`MK-SYSOPT-01.2`, #14406).
+pub fn heavy_capture_permitted_now(
+    config: &AppConfig,
+    consent: &maekon_core::consent::ConsentPermissions,
+    capture_paused: bool,
+    app_excluded: bool,
+) -> bool {
+    heavy_capture_permitted_with_state(
+        config,
+        consent,
+        capture_paused,
+        app_excluded,
+        super::host_backpressure::global_host_backpressure(),
+    )
+}
+
+pub(crate) fn heavy_capture_permitted_with_state(
+    config: &AppConfig,
+    consent: &maekon_core::consent::ConsentPermissions,
+    capture_paused: bool,
+    app_excluded: bool,
+    backpressure: &super::host_backpressure::HostBackpressureState,
+) -> bool {
+    maekon_core::capture_gate::heavy_capture_permitted_with_backpressure(
+        config,
+        consent,
+        capture_paused,
+        BATTERY_SAVER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        app_excluded,
+        chrono::Local::now(),
+        backpressure.current_cadence(),
+    )
+}
+
+/// Fail-closed lightweight metadata capture gate under host-pressure
+/// backpressure (`MK-SYSOPT-01.2`, #14406).
+#[cfg(test)]
+pub(crate) fn metadata_capture_permitted_with_state(
+    config: &AppConfig,
+    consent: &maekon_core::consent::ConsentPermissions,
+    capture_paused: bool,
+    backpressure: &super::host_backpressure::HostBackpressureState,
+) -> bool {
+    maekon_core::capture_gate::metadata_capture_permitted_with_backpressure(
+        config,
+        consent,
+        capture_paused,
+        BATTERY_SAVER_ACTIVE.load(std::sync::atomic::Ordering::Relaxed),
+        chrono::Local::now(),
+        backpressure.current_cadence(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +445,162 @@ mod tests {
             !audio_capture_permitted_now(&cfg, &granted, false),
             "screen consent must NOT open the mic gate (#4568: mic has its own consent)"
         );
+    }
+
+    #[test]
+    fn heavy_capture_and_monitor_tick_respect_backpressure_and_fail_closed_privacy() {
+        use crate::scheduler::host_backpressure::HostBackpressureState;
+        use maekon_core::capture_gate::{BackpressureConfig, MonitorTickDecision};
+        use maekon_core::models::system::{HostPressureRegime, HostPressureSnapshot};
+
+        let cfg = AppConfig::default_config();
+        let granted = capture_consent(true);
+        let denied = capture_consent(false);
+        let healthy_bp = HostBackpressureState::new(BackpressureConfig::default());
+
+        // Positive control under default FullCadence (read-only global + isolated state).
+        assert!(heavy_capture_permitted_now(&cfg, &granted, false, false));
+        assert!(metadata_capture_permitted_with_state(
+            &cfg,
+            &granted,
+            false,
+            &healthy_bp
+        ));
+        assert_eq!(
+            decide_monitor_tick_now(1, 0),
+            MonitorTickDecision {
+                process: true,
+                skip_expensive: false,
+            }
+        );
+
+        // Fail-closed under FullCadence: missing consent, privacy mode, or excluded app.
+        assert!(!heavy_capture_permitted_now(&cfg, &denied, false, false));
+        assert!(!metadata_capture_permitted_with_state(
+            &cfg,
+            &denied,
+            false,
+            &healthy_bp
+        ));
+        assert!(!heavy_capture_permitted_now(&cfg, &granted, false, true));
+        let mut privacy_cfg = cfg.clone();
+        privacy_cfg.vision.privacy_mode = true;
+        assert!(!heavy_capture_permitted_now(
+            &privacy_cfg,
+            &granted,
+            false,
+            false
+        ));
+
+        // Critical host pressure (isolated local state) defers heavy capture while
+        // preserving lightweight metadata.
+        let critical_bp = HostBackpressureState::new(BackpressureConfig::default());
+        critical_bp.observe(
+            &HostPressureSnapshot {
+                regime: HostPressureRegime::Critical,
+                swapout_delta: 3,
+                ..Default::default()
+            },
+            maekon_core::capture_gate::SelfBudgetSignal::default(),
+        );
+        assert!(!heavy_capture_permitted_with_state(
+            &cfg,
+            &granted,
+            false,
+            false,
+            &critical_bp
+        ));
+        assert!(metadata_capture_permitted_with_state(
+            &cfg,
+            &granted,
+            false,
+            &critical_bp
+        ));
+        assert_eq!(
+            decide_monitor_tick_with_state(1, 0, &critical_bp),
+            MonitorTickDecision {
+                process: true,
+                skip_expensive: true,
+            }
+        );
+    }
+
+    #[test]
+    fn activity_event_wrappers_separate_locked_screen_capture_from_consented_events() {
+        use maekon_core::config::{
+            ManagedConfig, ManagedFeaturePin, ManagedFeaturePins, ManagedVision,
+        };
+        use maekon_core::consent::ConsentPermissions;
+
+        let mut cfg = AppConfig::default_config();
+        ManagedConfig {
+            vision: ManagedVision {
+                capture_enabled: Some(false),
+            },
+            ..Default::default()
+        }
+        .apply(&mut cfg);
+
+        let no_consent = ConsentPermissions::default();
+        assert!(!capture_permitted_now(&cfg, &no_consent, false));
+        assert!(!foreground_activity_permitted_now(&cfg, &no_consent, false));
+        assert!(!activity_events_permitted_now(&cfg, &no_consent, false));
+
+        let foreground_consent = ConsentPermissions {
+            app_usage_analytics: true,
+            ..Default::default()
+        };
+        assert!(!capture_permitted_now(&cfg, &foreground_consent, false));
+        assert!(foreground_activity_permitted_now(
+            &cfg,
+            &foreground_consent,
+            false
+        ));
+        assert!(activity_events_permitted_now(
+            &cfg,
+            &foreground_consent,
+            false
+        ));
+        assert!(!foreground_activity_permitted_now(
+            &cfg,
+            &foreground_consent,
+            true
+        ));
+        assert!(!activity_events_permitted_now(
+            &cfg,
+            &foreground_consent,
+            true
+        ));
+
+        let snapshot_only = ConsentPermissions {
+            process_monitoring: true,
+            ..Default::default()
+        };
+        assert!(!foreground_activity_permitted_now(
+            &cfg,
+            &snapshot_only,
+            false
+        ));
+        assert!(activity_events_permitted_now(&cfg, &snapshot_only, false));
+
+        let mut disabled_events = cfg;
+        ManagedConfig {
+            features: ManagedFeaturePins {
+                activity_events: Some(ManagedFeaturePin::Disabled),
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+        .apply(&mut disabled_events);
+        assert!(!foreground_activity_permitted_now(
+            &disabled_events,
+            &foreground_consent,
+            false
+        ));
+        assert!(!activity_events_permitted_now(
+            &disabled_events,
+            &foreground_consent,
+            false
+        ));
     }
 }

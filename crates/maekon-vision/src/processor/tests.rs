@@ -334,7 +334,7 @@ impl CaptureGuard for EpochCaptureGuard {
 }
 
 struct RecordingCaptureAuthority {
-    permit: Mutex<CapturePermit>,
+    guard: Mutex<Arc<dyn CaptureGuard>>,
     requests: Mutex<Vec<Option<WindowInfo>>>,
     refuses: bool,
 }
@@ -348,7 +348,8 @@ impl CaptureAuthority for RecordingCaptureAuthority {
                 message: "synthetic platform permission unavailable".into(),
             });
         }
-        Ok(self.permit.lock().unwrap().clone())
+        let guard = Arc::clone(&self.guard.lock().unwrap());
+        Ok(CapturePermit::new(guard))
     }
 }
 
@@ -364,7 +365,7 @@ impl CaptureSource for AuthorityPixelSource {
     ) -> Result<(DynamicImage, Option<usize>), CoreError> {
         let pixels = crate::capture::capture_pixels_authorized(37, permit, &mut || {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            Ok(make_test_image(16, 8))
+            Ok(make_test_image(192, 96))
         })?;
         Ok((pixels, Some(0)))
     }
@@ -381,24 +382,29 @@ struct ProcessorAuthorityFixture {
 
 impl ProcessorAuthorityFixture {
     fn new(refuses: bool) -> Self {
-        let live_epoch = Arc::new(AtomicU64::new(1));
         let mut config = AppConfig::default_config();
         config.privacy.pii_filter_level = PiiFilterLevel::Strict;
+        config.vision.ocr_enabled = true;
         config.vision.thumbnail_width = 8;
         config.vision.thumbnail_height = 4;
+        Self::with_config(refuses, config)
+    }
+
+    fn with_config(refuses: bool, config: AppConfig) -> Self {
+        let live_epoch = Arc::new(AtomicU64::new(1));
         let snapshot = Arc::new(config);
         let live_config = Arc::new(Mutex::new(snapshot.clone()));
         let ocr_allowed = Arc::new(AtomicBool::new(false));
-        let permit = CapturePermit::new(Arc::new(EpochCaptureGuard {
+        let guard: Arc<dyn CaptureGuard> = Arc::new(EpochCaptureGuard {
             bound_epoch: 1,
             live_epoch: live_epoch.clone(),
             snapshot: snapshot.clone(),
             live_config: live_config.clone(),
             ocr_allowed: ocr_allowed.clone(),
-        }));
+        });
         Self {
             authority: Arc::new(RecordingCaptureAuthority {
-                permit: Mutex::new(permit),
+                guard: Mutex::new(guard),
                 requests: Mutex::new(Vec::new()),
                 refuses,
             }),
@@ -418,13 +424,13 @@ impl ProcessorAuthorityFixture {
 
     fn replace_grant(&self, epoch: u64) {
         self.live_epoch.store(epoch, Ordering::SeqCst);
-        *self.authority.permit.lock().unwrap() = CapturePermit::new(Arc::new(EpochCaptureGuard {
+        *self.authority.guard.lock().unwrap() = Arc::new(EpochCaptureGuard {
             bound_epoch: epoch,
             live_epoch: self.live_epoch.clone(),
             snapshot: self.snapshot.clone(),
             live_config: self.live_config.clone(),
             ocr_allowed: self.ocr_allowed.clone(),
-        }));
+        });
     }
 }
 
@@ -491,21 +497,21 @@ async fn full_frame_guarded_isolates_legacy_delta_and_thumbnail_caches() {
             .await
             .unwrap();
         assert_eq!(out.metadata.monitor_id, Some(0));
+        // Nobody read the text of these screens, so none of them may be kept at full size.
         let (data, size) = match out.image_payload.unwrap() {
-            ImagePayload::Full { data, .. } => (data, (16, 8)),
             ImagePayload::Thumbnail {
                 data,
                 width,
                 height,
             } => (data, (width, height)),
-            other => panic!("guarded capture reused a delta: {other:?}"),
+            other => panic!("guarded capture reused a delta or kept its size: {other:?}"),
         };
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(data)
             .unwrap();
         let decoded = image::load_from_memory(&bytes).unwrap().to_rgba8();
         assert_eq!(decoded.dimensions(), size);
-        assert_eq!(size, if importance < 0.5 { (8, 4) } else { (16, 8) });
+        assert_eq!(size, (8, 4));
         for pixel in decoded.pixels() {
             for (value, expected) in pixel.0[..3].iter().zip([100i16, 150, 200]) {
                 assert!((i16::from(*value) - expected).abs() <= 8);
@@ -612,7 +618,11 @@ impl maekon_core::ports::ocr_provider::OcrProvider for PendingOcr {
         format: &str,
     ) -> Result<Vec<maekon_core::ports::ocr_provider::OcrResult>, CoreError> {
         use maekon_core::ports::ocr_provider::{FakeOcrProvider, OcrResult};
-        assert_eq!(image::load_from_memory(image).unwrap().width(), 16);
+        let width = image::load_from_memory(image).unwrap().width();
+        assert!(
+            width > 8,
+            "OCR must read the original pixels, not the thumbnail"
+        );
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.entered.notify_one();
         if self.wait {
@@ -858,3 +868,11 @@ async fn begin_capture_original_permit_survives_thumbnail_and_never_revives() {
         "capture denied: synthetic original grant revoked",
     );
 }
+
+#[cfg(all(feature = "native-vision", not(feature = "ocr")))]
+mod context_ocr;
+
+mod reuse;
+
+#[cfg(all(feature = "native-vision", not(feature = "ocr")))]
+mod unread_picture;

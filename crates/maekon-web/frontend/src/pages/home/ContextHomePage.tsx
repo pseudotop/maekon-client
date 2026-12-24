@@ -41,6 +41,7 @@ import {
 } from '../../api/consoleHandoff'
 import type { ContextHomeProject, ContextHomeSnapshot, ContextHomeThread } from '../../api/contextHome'
 import { isIpcError } from '../../api/desktop'
+import DraftAutoStashBanner from '../../components/DraftAutoStashBanner'
 import { markSyntheticSession } from '../../components/shell/syntheticSessionSignal'
 import { Alert, Button, Card, CardContent, Spinner } from '../../components/ui'
 import { iconSize, typography } from '../../styles/tokens'
@@ -97,6 +98,8 @@ export default function ContextHomePage() {
       </output>
 
       <HomeHeader view={view} snapshot={snapshot} refreshing={refreshing} onRefresh={refresh} locale={i18n.language} />
+
+      <DraftAutoStashBanner className="mb-6" />
 
       {snapshot?.synthetic && snapshot.provenance.synthetic_only && snapshot.provenance.seed_namespaces.length > 0 && (
         <ConsoleHandoffAction onSessionExpired={() => navigate(LOGIN_ROUTE, { replace: true })} />

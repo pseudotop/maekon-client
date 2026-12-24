@@ -9,6 +9,12 @@
  *   (app_meta, not config).
  * Status is always read from `get_capture_reauth_status` (the live gate) to
  * keep a single source of truth.
+ *
+ * #14318: the backend refuses a change that weakens an enabled gate (PIN
+ * enroll/replace/remove, disabling, a longer idle timeout) with
+ * `auth.reauth_required` unless the user re-authenticated moments ago. This
+ * section then opens the re-auth dialog and retries the same change once
+ * after it succeeds; cancelling leaves the setting as it was.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -18,8 +24,10 @@ import {
   getCaptureReauthStatus,
   type ReauthStatus,
   registerCaptureReauthPin,
+  requiresStepUpReauth,
   setCaptureReauthConfig,
 } from '../../api/reauth'
+import { CaptureReauthDialog } from '../../components/CaptureReauthGate'
 import { Alert, Button, Card, CardTitle, Input } from '../../components/ui'
 import { addToast } from '../../hooks/useToast'
 import { typography } from '../../styles/tokens'
@@ -27,6 +35,12 @@ import { minutesFromSeconds } from '../../utils/formatters'
 import ToggleRow from './ToggleRow'
 
 const MIN_PIN_LEN = 4
+
+/** A settings change plus what to show when it fails. */
+interface SettingsChange {
+  run: () => Promise<void>
+  onError: () => void
+}
 
 export default function CaptureReauthSettings() {
   const { t } = useTranslation()
@@ -36,6 +50,9 @@ export default function CaptureReauthSettings() {
   const [newPin, setNewPin] = useState('')
   const [confirmPin, setConfirmPin] = useState('')
   const [pinError, setPinError] = useState<string | null>(null)
+  const [idleDraft, setIdleDraft] = useState<string | null>(null)
+  const [confirmStatus, setConfirmStatus] = useState<ReauthStatus | null>(null)
+  const pendingChange = useRef<SettingsChange | null>(null)
   const mounted = useRef(true)
 
   const refresh = useCallback(async () => {
@@ -56,19 +73,52 @@ export default function CaptureReauthSettings() {
     }
   }, [refresh])
 
-  const applyConfig = useCallback(
-    async (enabled: boolean, idleSecs: number) => {
-      setBusy(true)
-      try {
-        await setCaptureReauthConfig(enabled, idleSecs)
-        await refresh()
-      } catch {
-        addToast('error', t('reauth.settings.saveFailed'))
-      } finally {
-        if (mounted.current) setBusy(false)
+  /**
+   * Runs a change. When the backend asks for a fresh re-authentication, the
+   * dialog opens and the change waits for one retry (`allowStepUp=false`).
+   */
+  const runChange = useCallback(async (change: SettingsChange, allowStepUp = true) => {
+    setBusy(true)
+    try {
+      await change.run()
+    } catch (error) {
+      if (!allowStepUp || !requiresStepUpReauth(error)) {
+        change.onError()
+        return
       }
-    },
-    [refresh, t],
+      try {
+        const current = await getCaptureReauthStatus()
+        pendingChange.current = change
+        if (mounted.current) setConfirmStatus(current)
+      } catch {
+        change.onError()
+      }
+    } finally {
+      if (mounted.current) setBusy(false)
+    }
+  }, [])
+
+  const closeConfirm = useCallback(() => {
+    pendingChange.current = null
+    setConfirmStatus(null)
+  }, [])
+
+  const resumeChange = useCallback(async () => {
+    const change = pendingChange.current
+    closeConfirm()
+    if (change) await runChange(change, false)
+  }, [closeConfirm, runChange])
+
+  const applyConfig = useCallback(
+    (enabled: boolean, idleSecs: number) =>
+      runChange({
+        run: async () => {
+          await setCaptureReauthConfig(enabled, idleSecs)
+          await refresh()
+        },
+        onError: () => addToast('error', t('reauth.settings.saveFailed')),
+      }),
+    [refresh, runChange, t],
   )
 
   const savePin = useCallback(async () => {
@@ -81,38 +131,47 @@ export default function CaptureReauthSettings() {
       setPinError(t('reauth.settings.pinMismatch'))
       return
     }
-    setBusy(true)
-    try {
-      await registerCaptureReauthPin(newPin)
-      addToast('success', t('reauth.settings.pinSaved'))
-      setPinOpen(false)
-      setNewPin('')
-      setConfirmPin('')
-      await refresh()
-    } catch {
-      setPinError(t('reauth.errors.failed'))
-    } finally {
-      if (mounted.current) setBusy(false)
-    }
-  }, [confirmPin, newPin, refresh, t])
+    await runChange({
+      run: async () => {
+        await registerCaptureReauthPin(newPin)
+        addToast('success', t('reauth.settings.pinSaved'))
+        setPinOpen(false)
+        setNewPin('')
+        setConfirmPin('')
+        await refresh()
+      },
+      onError: () => setPinError(t('reauth.errors.failed')),
+    })
+  }, [confirmPin, newPin, refresh, runChange, t])
 
-  const removePin = useCallback(async () => {
-    setBusy(true)
-    try {
-      await clearCaptureReauthPin()
-      addToast('success', t('reauth.settings.pinRemoved'))
-      await refresh()
-    } catch {
-      addToast('error', t('reauth.errors.failed'))
-    } finally {
-      if (mounted.current) setBusy(false)
-    }
-  }, [refresh, t])
+  const removePin = useCallback(
+    () =>
+      runChange({
+        run: async () => {
+          await clearCaptureReauthPin()
+          addToast('success', t('reauth.settings.pinRemoved'))
+          await refresh()
+        },
+        onError: () => addToast('error', t('reauth.errors.failed')),
+      }),
+    [refresh, runChange, t],
+  )
 
   // The standard (non-Tauri) environment has no re-auth feature, so don't render this section.
   if (status === null) return null
 
   const idleMinutes = Math.max(1, minutesFromSeconds(status.idle_timeout_secs))
+
+  // Saved when editing ends (blur/Enter), not per keystroke: a longer timeout
+  // asks for re-authentication, which must not pop up for every digit typed.
+  const commitIdle = () => {
+    if (idleDraft === null) return
+    setIdleDraft(null)
+    const minutes = Number.parseInt(idleDraft, 10)
+    if (Number.isFinite(minutes) && minutes > 0 && minutes * 60 !== status.idle_timeout_secs) {
+      void applyConfig(status.enabled, minutes * 60)
+    }
+  }
 
   return (
     <Card variant="default" padding="lg" id="section-reauth">
@@ -136,13 +195,12 @@ export default function CaptureReauthSettings() {
               min={1}
               max={60}
               className="w-24"
-              value={idleMinutes}
+              value={idleDraft ?? idleMinutes}
               disabled={busy}
-              onChange={(e) => {
-                const minutes = Number.parseInt(e.target.value, 10)
-                if (Number.isFinite(minutes) && minutes > 0) {
-                  void applyConfig(status.enabled, minutes * 60)
-                }
+              onChange={(e) => setIdleDraft(e.target.value)}
+              onBlur={commitIdle}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitIdle()
               }}
             />
           </label>
@@ -219,6 +277,16 @@ export default function CaptureReauthSettings() {
           )}
         </div>
       </div>
+
+      <CaptureReauthDialog
+        status={confirmStatus}
+        onAuthenticated={resumeChange}
+        onClose={closeConfirm}
+        onGoToSettings={closeConfirm}
+        title={t('reauth.settings.confirmTitle')}
+        description={t('reauth.settings.confirmDescription')}
+        reason={t('reauth.settings.confirmReason')}
+      />
     </Card>
   )
 }

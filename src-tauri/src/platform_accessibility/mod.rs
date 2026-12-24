@@ -24,19 +24,42 @@ use maekon_core::models::ui_scene::{
     NormalizedBounds, UiScene, UiSceneElement, UI_SCENE_SCHEMA_VERSION,
 };
 use maekon_core::ports::element_finder::ElementFinder;
+use maekon_core::ports::vision::{CaptureAccess, CaptureAuthority, CapturePermit};
 use maekon_vision::privacy::sanitize_title_with_level;
 use std::sync::Arc;
 
 use types::AccessibilityNode;
 
+#[mutants::skip]
 pub fn create_platform_accessibility_finder(
     pii_filter_level: PiiFilterLevel,
 ) -> Arc<dyn ElementFinder> {
-    Arc::new(PlatformAccessibilityElementFinder { pii_filter_level })
+    create_authorized_platform_accessibility_finder(pii_filter_level, None)
+}
+
+#[mutants::skip]
+pub fn create_authorized_platform_accessibility_finder(
+    pii_filter_level: PiiFilterLevel,
+    capture_authority: Option<Arc<dyn CaptureAuthority>>,
+) -> Arc<dyn ElementFinder> {
+    Arc::new(PlatformAccessibilityElementFinder {
+        pii_filter_level,
+        capture_authority,
+    })
 }
 
 pub struct PlatformAccessibilityElementFinder {
     pii_filter_level: PiiFilterLevel,
+    capture_authority: Option<Arc<dyn CaptureAuthority>>,
+}
+
+impl PlatformAccessibilityElementFinder {
+    fn authorize_capture(&self) -> Result<Option<CapturePermit>, CoreError> {
+        self.capture_authority
+            .as_ref()
+            .map(|authority| authority.authorize(None))
+            .transpose()
+    }
 }
 
 #[async_trait]
@@ -47,6 +70,7 @@ impl ElementFinder for PlatformAccessibilityElementFinder {
         role: Option<&str>,
         region: Option<&ElementBounds>,
     ) -> Result<Vec<UiElement>, CoreError> {
+        let permit = self.authorize_capture()?;
         // F-RR-C22-04: query_accessibility_nodes is a synchronous blocking function
         // that invokes std::process::Command (osascript / powershell / xdotool).
         // Isolate it with spawn_blocking so it does not block a tokio worker thread.
@@ -56,6 +80,9 @@ impl ElementFinder for PlatformAccessibilityElementFinder {
                 code: maekon_core::error_codes::InternalCode::Generic,
                 message: format!("spawn_blocking join error (find_element): {join_err}"),
             })??;
+        if let Some(permit) = permit {
+            permit.check(CaptureAccess::CurrentScene)?;
+        }
 
         // The values the filter closure needs are not 'static, so handle them
         // outside spawn_blocking.
@@ -114,6 +141,7 @@ impl ElementFinder for PlatformAccessibilityElementFinder {
         app_name: Option<&str>,
         screen_id: Option<&str>,
     ) -> Result<UiScene, CoreError> {
+        let permit = self.authorize_capture()?;
         // F-RR-C22-04: isolate the synchronous Command via spawn_blocking (same
         // pattern as find_element).
         let nodes = tokio::task::spawn_blocking(query_accessibility_nodes)
@@ -122,6 +150,9 @@ impl ElementFinder for PlatformAccessibilityElementFinder {
                 code: maekon_core::error_codes::InternalCode::Generic,
                 message: format!("spawn_blocking join error (analyze_scene): {join_err}"),
             })??;
+        if let Some(permit) = permit {
+            permit.check(CaptureAccess::CurrentScene)?;
+        }
 
         if nodes.is_empty() {
             return Err(CoreError::ElementNotFound {

@@ -3,7 +3,7 @@ import { fireEvent, screen, waitFor } from '@testing-library/react'
 import { Route, Routes, useOutletContext } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { renderWithProviders } from '../../../__tests__/helpers/render-helpers'
-import type { BackupArchive, RestoreResult, StorageStats } from '../../../api/contracts'
+import type { RestoreResult, StorageStats } from '../../../api/contracts'
 import { aiCapabilityReadiness, aiReadinessActionRoute } from '../../../features/aiReadiness'
 import DataSection from '../DataSection'
 import PrivacyLayout, { type PrivacyContext } from '../PrivacyLayout'
@@ -47,10 +47,15 @@ vi.mock('../../../api/client', async (importOriginal) => {
 function RestoreHarness() {
   const { restoreMutation } = useOutletContext<PrivacyContext>()
   return (
-    <button type="button" onClick={() => restoreMutation.mutate({} as BackupArchive)}>
+    <button type="button" onClick={() => restoreMutation.mutate(new Blob(['{}']))}>
       restore settings
     </button>
   )
+}
+
+function RestoreFileHarness() {
+  const { handleRestoreFile } = useOutletContext<PrivacyContext>()
+  return <input type="file" data-testid="restore-file" onChange={handleRestoreFile} />
 }
 
 /**
@@ -80,6 +85,7 @@ async function renderPrivacyRoute(initialEntry: string) {
         <Route path="data" element={<DataSection />} />
         <Route path="egress" element={<div data-testid="egress-route-content" />} />
         <Route path="restore" element={<RestoreHarness />} />
+        <Route path="restore-file" element={<RestoreFileHarness />} />
       </Route>
     </Routes>,
     { routerProps: { initialEntries: [initialEntry] } },
@@ -140,5 +146,26 @@ describe('PrivacyLayout routed content placement', () => {
 
     await waitFor(() => expect(mocks.restoreBackup).toHaveBeenCalledOnce())
     expect(mocks.invalidateReadiness).toHaveBeenCalledOnce()
+  })
+
+  // #14321: the chosen file goes to the restore as it is. Reading it with
+  // `file.text()` and `JSON.parse` held a large archive in memory several times.
+  it('hands the chosen backup file to the restore unread', async () => {
+    mocks.restoreBackup.mockResolvedValue({
+      success: true,
+      restored: { settings: false, tags: 0, frame_tags: 0, events: 0, frames: 0 },
+      errors: [],
+    } satisfies RestoreResult)
+    await renderPrivacyRoute('/privacy/restore-file')
+    const file = new File(['{"metadata":{"version":"1.0"}}'], 'backup.json', { type: 'application/json' })
+    // jsdom's File has no `text()`; give this one a spy so a read would show.
+    const read = vi.fn(async () => '')
+    Object.defineProperty(file, 'text', { value: read })
+
+    fireEvent.change(await screen.findByTestId('restore-file'), { target: { files: [file] } })
+
+    await waitFor(() => expect(mocks.restoreBackup).toHaveBeenCalledOnce())
+    expect(mocks.restoreBackup.mock.calls[0][0]).toBe(file)
+    expect(read).not.toHaveBeenCalled()
   })
 })

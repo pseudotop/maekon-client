@@ -1,3 +1,6 @@
+use std::path::Path;
+
+use axum::body::Body;
 use maekon_api_contracts::backup::{
     BackupArchive, BackupIncludes, BackupQuery, RestoreResult, SettingsBackup,
 };
@@ -7,6 +10,7 @@ use crate::services::backup_assembler::{
     assemble_restore_result, backup_filename, backup_settings_from_context, empty_restore_counts,
     new_backup_archive, to_event_backup, to_frame_backup, to_frame_tag_backup, to_tag_backup,
 };
+use crate::services::backup_restore_stream::{spool_upload, ValidatedArchive, MAX_RESTORE_BYTES};
 use crate::services::web_contexts::BackupWebContext;
 
 const BACKUP_RANGE_START: &str = "0000-01-01T00:00:00Z";
@@ -118,7 +122,39 @@ impl BackupCommandService {
         Self { ctx }
     }
 
+    /// Restore an archive that is already in memory. It takes the same
+    /// spooled, checked path as an upload, so the two cannot drift apart.
     pub async fn restore_backup(&self, archive: &BackupArchive) -> Result<RestoreResult, ApiError> {
+        let body = serde_json::to_vec(archive)
+            .map_err(|error| ApiError::Internal(format!("JSON serialization failed: {error}")))?;
+        self.restore_upload(Body::from(body), &std::env::temp_dir(), MAX_RESTORE_BYTES)
+            .await
+    }
+
+    /// Restore an uploaded archive without holding it in memory (#14321): spool
+    /// it to a private file in `spool_dir`, check all of it while writing
+    /// nothing, then restore it section by section. The file is removed on
+    /// every outcome.
+    pub async fn restore_upload(
+        &self,
+        body: Body,
+        spool_dir: &Path,
+        max_bytes: u64,
+    ) -> Result<RestoreResult, ApiError> {
+        let spool = spool_upload(body, spool_dir, max_bytes).await?;
+        let archive = ValidatedArchive::check(spool).await?;
+        // Detached from the request: a client that disconnects from here on
+        // cannot stop a restore halfway through its writes.
+        let service = self.clone();
+        tokio::spawn(async move { service.restore_validated(archive).await })
+            .await
+            .map_err(|error| ApiError::Internal(format!("Backup restore task failed: {error}")))?
+    }
+
+    async fn restore_validated(
+        &self,
+        archive: ValidatedArchive,
+    ) -> Result<RestoreResult, ApiError> {
         let mut errors = Vec::new();
         // Non-failing observations. Kept out of `errors` because `success` is
         // `errors.is_empty()` and a relation pointing at a frame this device no
@@ -158,7 +194,8 @@ impl BackupCommandService {
             std::collections::BTreeMap::new();
 
         if let Some(tags) = &archive.tags {
-            for tag in tags {
+            let mut tags = tags.records();
+            while let Some(tag) = tags.next().await? {
                 match self
                     .ctx
                     .storage
@@ -196,7 +233,8 @@ impl BackupCommandService {
         // AUTOINCREMENT, so on a device that has been capturing, nearly every
         // archived id is already taken.
         if let Some(frames) = &archive.frames {
-            for frame in frames {
+            let mut frames = frames.records();
+            while let Some(frame) = frames.next().await? {
                 match self
                     .ctx
                     .storage
@@ -232,7 +270,8 @@ impl BackupCommandService {
         }
 
         if let Some(frame_tags) = &archive.frame_tags {
-            for frame_tag in frame_tags {
+            let mut frame_tags = frame_tags.records();
+            while let Some(frame_tag) = frame_tags.next().await? {
                 // A relation whose tag is missing from the archive (or whose tag
                 // failed to restore) has nowhere valid to point. Writing it
                 // anyway used to create a dangling row that no error surfaced,
@@ -314,7 +353,8 @@ impl BackupCommandService {
         }
 
         if let Some(events) = &archive.events {
-            for event in events {
+            let mut events = events.records();
+            while let Some(event) = events.next().await? {
                 match self
                     .ctx
                     .storage
@@ -444,5 +484,30 @@ mod tests {
 
         assert!(locked.is_empty());
         assert!(cm.get().vision.capture_enabled);
+    }
+
+    #[test]
+    fn restore_keeps_managed_storage_retention_and_budget_locked() {
+        use maekon_core::config::ManagedStorage;
+
+        let dir = TempDir::new().unwrap();
+        let managed = ManagedConfig {
+            storage: ManagedStorage {
+                retention_days: Some(21),
+                max_storage_mb: Some(600),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let managed_path = dir.path().join("managed.json");
+        std::fs::write(&managed_path, serde_json::to_string(&managed).unwrap()).unwrap();
+        let cm = ConfigManager::with_paths(dir.path().join("config.json"), Some(managed_path))
+            .expect("config manager with storage lock");
+
+        let locked = restore_settings_to_context(Some(&cm), &backup_with_capture(true))
+            .expect("restore must succeed");
+        assert!(locked.is_empty());
+        assert_eq!(cm.get().storage.retention_days, 21);
+        assert_eq!(cm.get().storage.max_storage_mb, 600);
     }
 }

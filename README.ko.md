@@ -26,7 +26,7 @@ Maekon은 ONESHIM 없이도 독립 사용 가능한 Apache-2.0 local-first 데�
 
 ## Source Build 빠른 시작
 
-공개 저장소는 준비되었고, 이 source snapshot은 `v0.0.1-rc.13` release
+공개 저장소는 준비되었고, 이 source snapshot은 `v0.0.1-rc.14` release
 candidate를 대상으로 합니다. 같은 GitHub Release와 자산이 실제로 존재할 때만
 게시된 버전으로 취급합니다. GitHub의 `latest` release endpoint는 prerelease를
 포함하지 않으므로 릴리즈 바이너리 테스트는 설치 문서의 버전 고정 명령을
@@ -153,7 +153,7 @@ Connected 모드는 opt-in 프리뷰 경로로만 제공됩니다.
 ## 요구 사항
 
 - Rust 1.95.0 이상
-- macOS 10.15+ / Windows 10+ / Linux x64(X11 권장. Wayland에서는 트래킹 패널, 오버레이, "다음 할 일 찾기"를 쓸 수 없습니다)
+- macOS 10.15+ / Windows 10+ / Linux x64(X11 권장. Wayland에서는 화면 캡처, 트래킹 패널, 오버레이, "다음 할 일 찾기"를 쓸 수 없습니다)
 
 ### 플랫폼별 제한
 
@@ -162,6 +162,7 @@ Connected 모드는 opt-in 프리뷰 경로로만 제공됩니다.
 | 기능 | macOS | Windows | Linux (X11) | Linux (Wayland) |
 | --- | --- | --- | --- | --- |
 | 시스템 트레이 | 지원 | 지원 | 없음 | 없음 |
+| 화면 캡처 | 지원 | 지원 | 지원(미확인) | 없음 |
 | 트래킹 패널과 "다음 할 일 찾기" | 지원 | 지원 | 지원(미확인) | 없음 |
 | 오버레이 | 지원 | 지원 | 지원(미확인) | 없음 |
 | 로컬 OCR | 지원(Vision) | 지원(Windows OCR) | 없음 | 없음 |
@@ -219,6 +220,8 @@ MAEKON_TARGET_HARD_LIMIT_MB=6144 \
 ./scripts/cargo-cache.sh run -p maekon-app -- --offline
 ```
 
+이 모드에서는 앱이 업데이트를 확인하지 않으므로, 새 버전은 직접 설치해야 합니다.
+
 Connected 모드는 프리뷰 전용이며, 명시적인 서버/인증 설정에서만 사용하도록 게이트되어 있습니다.
 운영 환경 기본값은 Standalone 모드이며, Connected 모드는 환경 검증 후에만 사용하세요.
 
@@ -258,31 +261,31 @@ cd crates/maekon-web/frontend && pnpm test:e2e
 
 ### 빠른 설치 (터미널)
 
-> 이 source snapshot의 prerelease 대상은 `v0.0.1-rc.13`입니다. 같은 GitHub
+> 이 source snapshot의 prerelease 대상은 `v0.0.1-rc.14`입니다. 같은 GitHub
 > Release에 자산이 게시된 뒤에만 아래 명령을 실행하세요. `latest` stable URL은
 > 첫 stable 릴리즈 전까지 사용할 수 없습니다.
 
 macOS / Linux:
 ```bash
 curl -fsSL -o /tmp/maekon-install.sh \
-  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.sh
-MAEKON_VERSION=v0.0.1-rc.13 bash /tmp/maekon-install.sh --require-signature
+  https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.14/scripts/install.sh
+MAEKON_VERSION=v0.0.1-rc.14 bash /tmp/maekon-install.sh --require-signature
 ```
 
 Windows (PowerShell):
 ```powershell
 $tmp = Join-Path $env:TEMP "maekon-install.ps1"
 Invoke-WebRequest -UseBasicParsing `
-  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.13/scripts/install.ps1" `
+  -Uri "https://raw.githubusercontent.com/pseudotop/maekon-client/v0.0.1-rc.14/scripts/install.ps1" `
   -OutFile $tmp
-powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.13 -RequireSignature
+powershell -ExecutionPolicy Bypass -File $tmp -Version v0.0.1-rc.14 -RequireSignature
 ```
 
 ### 릴리즈 아티팩트
 
 [Releases](https://github.com/pseudotop/maekon-client/releases)에서 플랫폼별 파일을 받을 수 있습니다.
 
-release-candidate source 버전은 `v0.0.1-rc.13`입니다. 아래 표는 설치 프로그램,
+release-candidate source 버전은 `v0.0.1-rc.14`입니다. 아래 표는 설치 프로그램,
 업데이터, checksum, signature 흐름에서 기대하는 자산 이름을 문서화하며, 실제
 게시 여부는 같은 GitHub Release를 정본으로 판단합니다.
 

@@ -1,10 +1,10 @@
 import type { TFunction } from 'i18next'
-import { Moon, PanelLeft, Search, Sun } from 'lucide-react'
+import { Layers, Monitor, Moon, Palette, PanelLeft, Search, SlidersHorizontal, Sun } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router-dom'
 import { useTheme } from '../../contexts/ThemeContext'
-import { type RouteNode, routeTree } from '../../routes'
+import { LUMINA_HUBS, type RouteNode, routeTree } from '../../routes'
 import { iconSize, layout, motion } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
 
@@ -21,6 +21,8 @@ interface CommandPaletteProps {
   isOpen: boolean
   onClose: () => void
   onToggleSidebar: () => void
+  onOpenQuickSettings?: () => void
+  onToggleTaskDrawer?: () => void
 }
 
 const LISTBOX_ID = 'command-palette-listbox'
@@ -75,12 +77,18 @@ function buildNavigationItems(
   return items
 }
 
-export default function CommandPalette({ isOpen, onClose, onToggleSidebar }: CommandPaletteProps) {
+export default function CommandPalette({
+  isOpen,
+  onClose,
+  onToggleSidebar,
+  onOpenQuickSettings,
+  onToggleTaskDrawer,
+}: CommandPaletteProps) {
   const navigate = useNavigate()
   const navigateRef = useRef(navigate)
   navigateRef.current = navigate
   const { t } = useTranslation()
-  const { theme, toggleTheme } = useTheme()
+  const { theme, toggleTheme, setThemePreference } = useTheme()
   const [query, setQuery] = useState('')
   const [selectedIndex, setSelectedIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -88,8 +96,40 @@ export default function CommandPalette({ isOpen, onClose, onToggleSidebar }: Com
 
   const items = useMemo<PaletteItem[]>(() => {
     const nav = (path: string) => navigateRef.current(path)
+    const hubItems: PaletteItem[] = LUMINA_HUBS.map((hub) => {
+      const HubIcon = hub.icon
+      return {
+        id: `hub-${hub.id}`,
+        label: `${t('luminaShell.hubCommandPrefix', 'Hub')}: ${t(hub.labelKey)}`,
+        icon: <HubIcon className={iconSize.base} aria-hidden="true" />,
+        type: 'page',
+        action: () => nav(hub.defaultPath),
+      }
+    })
     const pages = buildNavigationItems(routeTree, nav, t)
     const actions: PaletteItem[] = [
+      ...(onOpenQuickSettings
+        ? [
+            {
+              id: 'quick-settings',
+              label: t('luminaShell.quickSettingsTitle', 'Quick Settings'),
+              icon: <SlidersHorizontal className={iconSize.base} aria-hidden="true" />,
+              type: 'action' as const,
+              action: onOpenQuickSettings,
+            },
+          ]
+        : []),
+      ...(onToggleTaskDrawer
+        ? [
+            {
+              id: 'background-tasks',
+              label: t('luminaShell.taskDrawerTitle', 'Background tasks'),
+              icon: <Layers className={iconSize.base} aria-hidden="true" />,
+              type: 'action' as const,
+              action: onToggleTaskDrawer,
+            },
+          ]
+        : []),
       {
         id: 'theme',
         label:
@@ -106,6 +146,41 @@ export default function CommandPalette({ isOpen, onClose, onToggleSidebar }: Com
         action: toggleTheme,
       },
       {
+        id: 'theme-system',
+        label: `${t('settings.appearanceTitle', 'Appearance')}: ${t('settings.themeSystemName', 'Match System')}`,
+        icon: <Monitor className={iconSize.base} aria-hidden="true" />,
+        type: 'action',
+        action: () => setThemePreference('system'),
+      },
+      {
+        id: 'theme-warm',
+        label: `${t('settings.appearanceTitle', 'Appearance')}: ${t('settings.themeWarmName', 'Warm Paper')}`,
+        icon: <Palette className={iconSize.base} aria-hidden="true" />,
+        type: 'action',
+        action: () => setThemePreference('warm'),
+      },
+      {
+        id: 'theme-daylight',
+        label: `${t('settings.appearanceTitle', 'Appearance')}: ${t('settings.themeDaylightName', 'Daylight Silver')}`,
+        icon: <Palette className={iconSize.base} aria-hidden="true" />,
+        type: 'action',
+        action: () => setThemePreference('daylight'),
+      },
+      {
+        id: 'theme-mist',
+        label: `${t('settings.appearanceTitle', 'Appearance')}: ${t('settings.themeMistName', 'Soft Mist')}`,
+        icon: <Palette className={iconSize.base} aria-hidden="true" />,
+        type: 'action',
+        action: () => setThemePreference('mist'),
+      },
+      {
+        id: 'theme-obsidian',
+        label: `${t('settings.appearanceTitle', 'Appearance')}: ${t('settings.themeObsidianName', 'Machined Obsidian')}`,
+        icon: <Moon className={iconSize.base} aria-hidden="true" />,
+        type: 'action',
+        action: () => setThemePreference('obsidian'),
+      },
+      {
         id: 'sidebar',
         label: t('shell.toggleSidebar', 'Toggle Sidebar'),
         icon: <PanelLeft className={iconSize.base} aria-hidden="true" />,
@@ -113,8 +188,8 @@ export default function CommandPalette({ isOpen, onClose, onToggleSidebar }: Com
         action: onToggleSidebar,
       },
     ]
-    return [...pages, ...actions]
-  }, [theme, toggleTheme, onToggleSidebar, t])
+    return [...hubItems, ...pages, ...actions]
+  }, [theme, toggleTheme, setThemePreference, onToggleSidebar, onOpenQuickSettings, onToggleTaskDrawer, t])
 
   const filtered = useMemo(() => {
     if (!query) return items

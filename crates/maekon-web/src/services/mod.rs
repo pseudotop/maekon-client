@@ -1,3 +1,4 @@
+pub mod agent_fleet_service;
 pub(crate) mod ai_model_catalog_assembler;
 pub(crate) mod ai_model_catalog_auth;
 pub(crate) mod ai_model_catalog_endpoint;
@@ -10,6 +11,7 @@ pub(crate) mod automation_gui_assembler;
 pub mod automation_gui_service;
 pub mod automation_service;
 pub(crate) mod backup_assembler;
+pub(crate) mod backup_restore_stream;
 pub mod backup_service;
 pub mod bug_report_service;
 pub mod dashboard_service;

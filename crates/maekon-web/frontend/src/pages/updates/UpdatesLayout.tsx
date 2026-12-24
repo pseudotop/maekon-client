@@ -13,7 +13,9 @@ import {
   type UpdateStatus,
   updateSettings,
 } from '../../api/client'
+import { ResponsiveSubTabs, SYSTEM_SIBLING_TABS } from '../../components/shell/ResponsiveSubTabs'
 import { Badge, Button } from '../../components/ui'
+import { dispatchBackgroundTask } from '../../contexts/BackgroundTasksContext'
 import { addToast } from '../../hooks/useToast'
 import { colors, typography } from '../../styles/tokens'
 import { cn } from '../../utils/cn'
@@ -70,12 +72,39 @@ export default function UpdatesLayout() {
 
   const actionMutation = useMutation({
     mutationFn: (action: UpdateAction) => postUpdateAction(action),
-    onSuccess: (response) => {
+    onMutate: (action: UpdateAction) => {
+      dispatchBackgroundTask({
+        id: 'app-update-action',
+        title: t('luminaShell.jobUpdateRunning', 'Checking & applying update'),
+        detail: action,
+        status: 'running',
+        actionPath: '/updates',
+        actionLabel: t('luminaShell.jobOpenUpdates', 'Open Updates'),
+      })
+    },
+    onSuccess: (response, action) => {
       queryClient.setQueryData(['update-status'], response.status)
       queryClient.invalidateQueries({ queryKey: ['update-status'] })
+      dispatchBackgroundTask({
+        id: 'app-update-action',
+        title: t('luminaShell.jobUpdateCompleted', 'Update check completed'),
+        detail: action,
+        status: 'completed',
+        progress: 100,
+        actionPath: '/updates',
+        actionLabel: t('luminaShell.jobOpenUpdates', 'Open Updates'),
+      })
     },
-    onError: () => {
+    onError: (_err, action) => {
       addToast('error', t('updates.actionFailed'))
+      dispatchBackgroundTask({
+        id: 'app-update-action',
+        title: t('luminaShell.jobUpdateFailed', 'Update action failed'),
+        detail: action,
+        status: 'failed',
+        actionPath: '/updates',
+        actionLabel: t('luminaShell.jobOpenUpdates', 'Open Updates'),
+      })
     },
   })
 
@@ -129,7 +158,7 @@ export default function UpdatesLayout() {
             variant="secondary"
             size="sm"
             isLoading={actionMutation.isPending}
-            disabled={isDownloading}
+            disabled={isDownloading || status?.enabled === false}
             onClick={() => actionMutation.mutate('CheckNow')}
           >
             <RefreshCw size={14} className="mr-1.5" />
@@ -137,6 +166,8 @@ export default function UpdatesLayout() {
           </Button>
         </div>
       </div>
+
+      <ResponsiveSubTabs routePath="/updates" extraItems={SYSTEM_SIBLING_TABS} />
 
       <Outlet context={ctx} />
     </div>

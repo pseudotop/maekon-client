@@ -1,16 +1,21 @@
 // ADR-013: privacy module split (was 1243 lines)
 // Responsibilities:
 //   detection.rs — PiiMarker enum, sanitize_title_*, detect_pii_markers_*, should_exclude, sensitive app keywords
-//   redaction.rs — all mask_* and try_parse_* implementation functions
+//   redaction.rs — mask_* and try_parse_* implementation functions
+//   passport.rs  — passport number masking
 //   adapter.rs   — VisionPiiSanitizer (PiiSanitizer port impl)
 
 mod adapter;
 pub(crate) mod capture_scene;
 mod detection;
+mod passport;
 mod redaction;
 
 #[cfg(test)]
 mod capture_scene_tests;
+
+#[cfg(test)]
+mod korean_text_tests;
 
 #[cfg(test)]
 #[path = "exact_app_tests.rs"]
@@ -595,55 +600,19 @@ mod tests {
     }
 
     #[test]
+    fn mask_iban_mid_word_not_matched() {
+        for text in ["XDE89370400440532013000", "7DE89370400440532013000"] {
+            assert_eq!(redaction::mask_iban(text), text);
+        }
+    }
+
+    #[test]
     fn detect_pii_markers_iban() {
         let markers = detect_pii_markers_with_level(
             "IBAN: FR7630006000011234567890189",
             PiiFilterLevel::Standard,
         );
         assert!(markers.contains(&PiiMarker::Iban));
-    }
-
-    // ── Passport masking tests ────────────────────────────────────────
-
-    #[test]
-    fn mask_passport_strict_level() {
-        let result =
-            sanitize_title_with_level("passport: A12345678 issued 2024", PiiFilterLevel::Strict);
-        assert!(result.contains("[PASSPORT]"), "passport not masked");
-        assert!(!result.contains("A12345678"), "raw passport still present");
-    }
-
-    #[test]
-    fn mask_passport_seven_digits() {
-        let result = sanitize_title_with_level("doc M1234567 verified", PiiFilterLevel::Strict);
-        assert!(result.contains("[PASSPORT]"), "7-digit passport not masked");
-    }
-
-    #[test]
-    fn mask_passport_not_at_standard_level() {
-        let result =
-            sanitize_title_with_level("passport: A12345678 issued 2024", PiiFilterLevel::Standard);
-        assert!(
-            !result.contains("[PASSPORT]"),
-            "passport should not be masked at Standard level"
-        );
-    }
-
-    #[test]
-    fn mask_passport_mid_word_not_matched() {
-        // "ABC12345678" — preceded by letters, should not match
-        let result = sanitize_title_with_level("codeABC12345678 end", PiiFilterLevel::Strict);
-        assert!(
-            !result.contains("[PASSPORT]"),
-            "mid-word should not match passport"
-        );
-    }
-
-    #[test]
-    fn detect_pii_markers_passport() {
-        let markers =
-            detect_pii_markers_with_level("passport number: B87654321", PiiFilterLevel::Strict);
-        assert!(markers.contains(&PiiMarker::Passport));
     }
 
     #[test]

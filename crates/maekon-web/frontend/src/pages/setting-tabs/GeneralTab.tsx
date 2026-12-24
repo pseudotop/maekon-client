@@ -21,10 +21,10 @@ import {
   Switch,
 } from '../../components/ui'
 import { DEFAULT_WEB_PORT } from '../../constants'
-import { useTheme } from '../../contexts/ThemeContext'
+import { type LuminaThemePreference, useTheme } from '../../contexts/ThemeContext'
 import { addToast } from '../../hooks/useToast'
 import { type ErrorDisplay, useErrorDisplay } from '../../i18n/errorDisplay'
-import { form } from '../../styles/tokens'
+import { form, interaction, radius, typography } from '../../styles/tokens'
 import { IS_TAURI } from '../../utils/platform'
 import { isSelectableUpdateChannel } from '../../utils/updateChannels'
 import { useLoadedFormData, useSettingsFormContext } from '../settings/SettingsFormContext'
@@ -120,25 +120,171 @@ export function StartupSection() {
   )
 }
 
+interface ThemeSwatchOption {
+  id: LuminaThemePreference
+  nameKey: string
+  defaultName: string
+  descKey: string
+  defaultDesc: string
+  canvasHex: string
+  cardHex: string
+  accentHex: string
+  splitDarkHex?: string
+}
+
+const THEME_SWATCH_OPTIONS: readonly ThemeSwatchOption[] = [
+  {
+    id: 'system',
+    nameKey: 'settings.themeSystemName',
+    defaultName: 'Match System',
+    descKey: 'settings.themeSystemDesc',
+    defaultDesc: 'Warm Paper by day, Machined Obsidian at night.',
+    canvasHex: '#FAF8F4',
+    cardHex: '#FFFFFF',
+    accentHex: '#1C1917',
+    splitDarkHex: '#0E0E12',
+  },
+  {
+    id: 'warm',
+    nameKey: 'settings.themeWarmName',
+    defaultName: 'Warm Paper',
+    descKey: 'settings.themeWarmDesc',
+    defaultDesc: 'Low-glare cream paper for long spreadsheet and document sessions.',
+    canvasHex: '#FAF8F4',
+    cardHex: '#FFFFFF',
+    accentHex: '#1C1917',
+  },
+  {
+    id: 'daylight',
+    nameKey: 'settings.themeDaylightName',
+    defaultName: 'Daylight Silver',
+    descKey: 'settings.themeDaylightDesc',
+    defaultDesc: 'Crisp studio pearl gray with sharp charcoal contrast.',
+    canvasHex: '#F6F7F9',
+    cardHex: '#FFFFFF',
+    accentHex: '#09090B',
+  },
+  {
+    id: 'mist',
+    nameKey: 'settings.themeMistName',
+    defaultName: 'Soft Mist',
+    descKey: 'settings.themeMistDesc',
+    defaultDesc: 'Calm cool slate tuned for Windows 11 desktop backgrounds.',
+    canvasHex: '#EEF3F8',
+    cardHex: '#FFFFFF',
+    accentHex: '#1E293B',
+  },
+  {
+    id: 'obsidian',
+    nameKey: 'settings.themeObsidianName',
+    defaultName: 'Machined Obsidian',
+    descKey: 'settings.themeObsidianDesc',
+    defaultDesc: 'Deep LCH warm graphite studio dark mode.',
+    canvasHex: '#08080A',
+    cardHex: '#15151A',
+    accentHex: '#FAFAFA',
+  },
+] as const
+
 // Exported for unit testing (Vitest).
-// #8058 P2-4: theme control was reachable only from the command palette
-// (CommandPalette.tsx). Surface it in Settings > General so the light/dark
-// choice is discoverable. `useTheme().setTheme` already persists to localStorage
-// and toggles the root `dark`/`light` class; first launch follows the OS
-// `prefers-color-scheme` (ThemeContext.tsx).
 export function AppearanceSection() {
   const { t } = useTranslation()
-  const { theme, setTheme } = useTheme()
+  const {
+    theme,
+    themePreference,
+    setTheme,
+    setThemePreference,
+    showShortcutHints,
+    setShowShortcutHints,
+    showTechnicalDetails,
+    setShowTechnicalDetails,
+  } = useTheme()
 
   return (
     <Card variant="default" padding="lg">
       <CardTitle sticky>{t('settings.appearanceTitle', 'Appearance')}</CardTitle>
-      <ToggleRow
-        label={t('common.darkMode', 'Dark mode')}
-        description={t('settings.appearanceDarkModeDesc', 'Use a dark color theme across the dashboard.')}
-        checked={theme === 'dark'}
-        onChange={(checked) => setTheme(checked ? 'dark' : 'light')}
-      />
+      <div className="space-y-6">
+        <div>
+          <p className="mb-3 text-content-secondary text-sm">
+            {t(
+              'settings.appearancePaletteLabel',
+              'Choose a studio color theme. Changes apply immediately across all windows.',
+            )}
+          </p>
+          <fieldset className="grid grid-cols-1 gap-3 border-0 p-0 sm:grid-cols-2 lg:grid-cols-3">
+            <legend className="sr-only">{t('settings.appearanceTitle', 'Appearance')}</legend>
+            {THEME_SWATCH_OPTIONS.map((option) => {
+              const selected = themePreference === option.id
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  aria-pressed={selected}
+                  data-testid={`theme-option-${option.id}`}
+                  onClick={() => setThemePreference(option.id)}
+                  className={[
+                    'flex flex-col items-start gap-2 border p-3 text-left',
+                    radius.lg,
+                    interaction.interactive,
+                    interaction.focusRing,
+                    selected
+                      ? 'lumina-card border-strong bg-surface-elevated'
+                      : 'border-muted bg-surface-inset hover:bg-hover',
+                  ].join(' ')}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className={`${typography.label} text-content`}>{t(option.nameKey, option.defaultName)}</span>
+                    <span
+                      aria-hidden="true"
+                      className="inline-flex h-5 w-12 shrink-0 items-center justify-between overflow-hidden rounded border border-muted px-1"
+                      style={{
+                        background: option.splitDarkHex
+                          ? `linear-gradient(115deg, ${option.canvasHex} 50%, ${option.splitDarkHex} 50%)`
+                          : option.canvasHex,
+                      }}
+                    >
+                      <span className="h-2.5 w-4 rounded-sm" style={{ backgroundColor: option.cardHex }} />
+                      <span className="h-2 w-2 rounded-full" style={{ backgroundColor: option.accentHex }} />
+                    </span>
+                  </div>
+                  <span className={`${typography.caption} text-content-secondary`}>
+                    {t(option.descKey, option.defaultDesc)}
+                  </span>
+                </button>
+              )
+            })}
+          </fieldset>
+        </div>
+
+        <div className="space-y-4 border-muted border-t pt-4">
+          <ToggleRow
+            label={t('common.darkMode', 'Dark mode')}
+            description={t('settings.appearanceDarkModeDesc', 'Use a dark color theme across the dashboard.')}
+            checked={theme === 'dark'}
+            onChange={(checked) => setTheme(checked ? 'dark' : 'light')}
+          />
+
+          <ToggleRow
+            label={t('settings.shortcutHintsLabel', 'Show keyboard shortcut hints')}
+            description={t(
+              'settings.shortcutHintsDesc',
+              'Display keycap hints next to actions. Kept off by default for a cleaner view.',
+            )}
+            checked={showShortcutHints}
+            onChange={setShowShortcutHints}
+          />
+
+          <ToggleRow
+            label={t('settings.technicalDetailsToggleLabel', 'Expand technical details by default')}
+            description={t(
+              'settings.technicalDetailsToggleDesc',
+              'Automatically expand diagnostic codes, file hashes, and process details.',
+            )}
+            checked={showTechnicalDetails}
+            onChange={setShowTechnicalDetails}
+          />
+        </div>
+      </div>
     </Card>
   )
 }
@@ -147,6 +293,8 @@ export default function GeneralTab() {
   const { form: settingsForm, data } = useSettingsFormContext()
   const { t } = useTranslation()
   const formData = useLoadedFormData()
+  // Nothing checks for updates in this run, so every update action would fail.
+  const updatesTurnedOff = data.updateStatus?.enabled === false
 
   return (
     <div className="space-y-6">
@@ -283,7 +431,8 @@ export default function GeneralTab() {
 
           <Alert variant="info" title={t('settings.updateRuntimeStatus')} className="mt-2">
             <div className="mt-1 text-content-strong text-sm">
-              {data.updateStatus?.message ?? t('settings.updateStatusUnavailable')}
+              {data.updateStatus?.message ??
+                t(updatesTurnedOff ? 'updates.turnedOff' : 'settings.updateStatusUnavailable')}
             </div>
             {data.updateStatus?.pending && (
               <div className="mt-2 space-y-1 text-content-secondary text-xs">
@@ -309,6 +458,7 @@ export default function GeneralTab() {
                 variant="secondary"
                 size="sm"
                 isLoading={settingsForm.updateActionMutation.isPending}
+                disabled={updatesTurnedOff}
                 onClick={() => settingsForm.updateActionMutation.mutate('CheckNow')}
               >
                 {t('settings.updateCheckNow')}
@@ -318,6 +468,7 @@ export default function GeneralTab() {
                 variant="primary"
                 size="sm"
                 isLoading={settingsForm.updateActionMutation.isPending}
+                disabled={updatesTurnedOff}
                 onClick={() => settingsForm.updateActionMutation.mutate('Approve')}
               >
                 {t('settings.updateApproveNow')}
@@ -327,6 +478,7 @@ export default function GeneralTab() {
                 variant="ghost"
                 size="sm"
                 isLoading={settingsForm.updateActionMutation.isPending}
+                disabled={updatesTurnedOff}
                 onClick={() => settingsForm.updateActionMutation.mutate('Defer')}
               >
                 {t('settings.updateDefer')}

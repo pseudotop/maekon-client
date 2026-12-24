@@ -2,8 +2,10 @@ use maekon_core::config::PiiFilterLevel;
 use maekon_core::models::focused_element::ElementRect;
 use maekon_core::ports::accessibility::AccessibilityExtractor;
 
-use super::WindowsUiaAccessibility;
 use super::roles::control_type_to_role;
+use super::WindowsUiaAccessibility;
+
+static CIRCUIT_TEST: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 #[test]
 fn has_permission_true() {
@@ -32,6 +34,7 @@ fn control_type_mapping_unknown() {
 
 #[tokio::test]
 async fn extract_returns_ok() {
+    let _lock = CIRCUIT_TEST.lock().await;
     let extractor = WindowsUiaAccessibility::new();
     let result = extractor
         .extract_focused_element(PiiFilterLevel::Standard, false)
@@ -41,14 +44,19 @@ async fn extract_returns_ok() {
     // #5594: Ok-only is the full contract for this environment-agnostic probe; the actual
     // COM UIA path may return None on CI (debugger attached, no focused window, or
     // circuit open) — value assertions belong in manual integration tests.
-    let element = result.expect("extract_focused_element must return Ok (circuit breaker absorbs COM errors)");
+    let element = result
+        .expect("extract_focused_element must return Ok (circuit breaker absorbs COM errors)");
     if let Some(ref info) = element {
-        assert!(!info.role.is_empty(), "returned FocusedElementInfo must have a non-empty role");
+        assert!(
+            !info.role.is_empty(),
+            "returned FocusedElementInfo must have a non-empty role"
+        );
     }
 }
 
 #[tokio::test]
 async fn extract_window_elements_returns_ok() {
+    let _lock = CIRCUIT_TEST.lock().await;
     let extractor = WindowsUiaAccessibility::new();
     let result = extractor
         .extract_window_elements(3, 300, PiiFilterLevel::Standard, false)
@@ -57,14 +65,19 @@ async fn extract_window_elements_returns_ok() {
     // returns Ok(empty vec) on failure paths. If elements are returned, each must have
     // a non-empty role string.
     // #5594: Ok-only with structural check; actual element count is environment-dependent.
-    let elements = result.expect("extract_window_elements must return Ok (circuit breaker absorbs COM errors)");
+    let elements = result
+        .expect("extract_window_elements must return Ok (circuit breaker absorbs COM errors)");
     for elem in &elements {
-        assert!(!elem.role.is_empty(), "every returned AccessibilityElement must have a non-empty role");
+        assert!(
+            !elem.role.is_empty(),
+            "every returned AccessibilityElement must have a non-empty role"
+        );
     }
 }
 
 #[test]
 fn circuit_breaker_skips_after_failures_and_allows_scheduled_retry() {
+    let _lock = CIRCUIT_TEST.blocking_lock();
     WindowsUiaAccessibility::reset_circuit_for_test();
 
     WindowsUiaAccessibility::record_failure_for_test();
@@ -306,4 +319,67 @@ fn apply_test_filter(
 ) -> maekon_core::models::focused_element::FocusedElementInfo {
     let label = name.map(str::to_string);
     super::super::pii_filter::apply_pii_level(role.to_string(), label, value, position, level)
+}
+
+// The extractor and its real PII filter can also be exercised on a headless
+// runner. Only the debugger and native calls are simulated.
+#[cfg(not(target_os = "windows"))]
+pub(super) mod platform {
+    use super::super::types::RawFocusedElement;
+    use super::{ElementRect, PiiFilterLevel, WindowsUiaAccessibility};
+    use zeroize::Zeroizing;
+
+    impl WindowsUiaAccessibility {
+        pub(in crate::accessibility::windows) fn is_debugger_attached() -> bool {
+            false
+        }
+    }
+
+    pub(in crate::accessibility::windows) fn extract_via_uia(
+        level: PiiFilterLevel,
+    ) -> Option<RawFocusedElement> {
+        let allowed = level != PiiFilterLevel::Strict;
+        Some(RawFocusedElement {
+            role: "Edit".to_string(),
+            name: allowed.then(|| Zeroizing::new("Amount".to_string())),
+            value: allowed.then(|| Zeroizing::new("USD -10.70".to_string())),
+            position: None,
+        })
+    }
+
+    pub(in crate::accessibility::windows) fn extract_tree_via_uia(
+        _: u32,
+        _: usize,
+    ) -> Vec<(String, Option<String>, Option<ElementRect>)> {
+        vec![("Edit".to_string(), Some("Amount".to_string()), None)]
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+#[tokio::test]
+async fn extractor_forwards_the_effective_level_and_requires_full_text_consent() {
+    let _lock = CIRCUIT_TEST.lock().await;
+    WindowsUiaAccessibility::reset_circuit_for_test();
+    let extractor = WindowsUiaAccessibility::new();
+    for (level, consent, label, len, value) in [
+        (PiiFilterLevel::Strict, true, None, None, None),
+        (PiiFilterLevel::Off, false, Some("Amount"), Some(10), None),
+        (
+            PiiFilterLevel::Off,
+            true,
+            Some("Amount"),
+            Some(10),
+            Some("USD -10.70"),
+        ),
+    ] {
+        let info = extractor
+            .extract_focused_element(level, consent)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(info.role, "Edit");
+        assert_eq!(info.label.as_deref(), label);
+        assert_eq!(info.value_length, len);
+        assert_eq!(info.extracted_text.as_deref(), value);
+    }
 }

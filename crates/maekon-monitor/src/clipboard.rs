@@ -286,6 +286,12 @@ fn command_output_with_timeout(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
+    // The release app has no console, so Windows would open a terminal window.
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
     let mut child = command.spawn()?;
     let mut stdout = child.stdout.take();
     let mut stderr = child.stderr.take();

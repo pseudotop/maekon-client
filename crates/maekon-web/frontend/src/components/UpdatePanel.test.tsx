@@ -188,6 +188,34 @@ describe('UpdatePanel', () => {
     expect(screen.queryByRole('button', { name: checkNow })).not.toBeInTheDocument()
   })
 
+  const signalAge = () => i18n.t('updates.lastUpdateAge', { age: '|' }).split('|')[0]
+
+  // With updates turned off nothing runs that could answer: no message arrives and the signal only ages.
+  it('says that updates are off instead of reporting an unreadable status', async () => {
+    const off = { ...status('Idle', '2000-01-01T00:00:00.000Z'), enabled: false, message: null }
+    mockFetchUpdateStatus.mockResolvedValue(off)
+
+    renderWithProviders(<UpdatePanel />)
+
+    expect(await screen.findByText(i18n.t('updates.turnedOff'))).toBeInTheDocument()
+    expect(screen.queryByText(i18n.t('updates.statusUnavailable'))).not.toBeInTheDocument()
+    expect(screen.queryByTitle(i18n.t('updates.freshnessHint'))).not.toBeInTheDocument()
+    expect(screen.queryByText(signalAge(), { exact: false })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: i18n.t('updates.checkNow') })).toBeDisabled()
+  })
+
+  it('reports a status that could not be read as a failure', async () => {
+    mockFetchUpdateStatus.mockResolvedValue({ ...status('Idle', new Date().toISOString()), message: null })
+
+    renderWithProviders(<UpdatePanel />)
+
+    expect(await screen.findByText(i18n.t('updates.statusUnavailable'))).toBeInTheDocument()
+    expect(screen.queryByText(i18n.t('updates.turnedOff'))).not.toBeInTheDocument()
+    expect(screen.getByTitle(i18n.t('updates.freshnessHint'))).toBeInTheDocument()
+    expect(screen.getByText(signalAge(), { exact: false })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: i18n.t('updates.checkNow') })).toBeEnabled()
+  })
+
   it('shows Korean recovery copy and keeps raw updater failures collapsed as technical details', async () => {
     const failed = status('Error', new Date().toISOString())
     failed.message = 'Failed to check for updates: Failed to parse API response: 404 Not Found'

@@ -227,6 +227,7 @@
     "readyToInstall": "Ready to Install",
     "error": "Error",
     "statusUnavailable": "Unable to fetch update status",
+    "turnedOff": "Update checks are off. Turn them on in Settings, then restart the app. In offline mode the app never checks for updates.",
     "statusCheckFailed": "Update information could not be retrieved. Check your network or server status, then try again.",
     "actionFailed": "The update action could not be completed. Try again.",
     "technicalDetails": "Technical details",
@@ -298,7 +299,8 @@
     "missing": "No screenshot was captured for this frame.",
     "unavailable": "Screenshot is temporarily unavailable.",
     "retry": "Retry",
-    "short": "Unavailable"
+    "short": "Unavailable",
+    "unread": "Saved too small to read, to protect personal information."
   },
   "timeline": {
     "annotations": "Notes",
@@ -361,7 +363,8 @@
       "title": "What was on screen",
       "axis": "Activity segments",
       "empty": "No activity segments in this range. Segments are written on a periodic checkpoint, so a very recent range can still be empty.",
-      "filtered": "Showing frames from the selected segment. Click it again to see the whole range."
+      "filtered": "Showing frames from the selected segment. Click it again to see the whole range.",
+      "privacyGapLegend": "Hatched: paused or privacy-excluded"
     }
   },
   "settings": {
@@ -577,6 +580,22 @@
     "language": "Language",
     "appearanceTitle": "Appearance",
     "appearanceDarkModeDesc": "Use a dark color theme across the dashboard. First launch follows your OS preference.",
+    "appearancePaletteLabel": "Choose a studio color theme. Changes apply immediately across all windows.",
+    "themeSystemName": "Match System",
+    "themeSystemDesc": "Warm Paper by day, Machined Obsidian at night.",
+    "themeWarmName": "Warm Paper",
+    "themeWarmDesc": "Low-glare cream paper for long spreadsheet and document sessions.",
+    "themeDaylightName": "Daylight Silver",
+    "themeDaylightDesc": "Crisp studio pearl gray with sharp charcoal contrast.",
+    "themeMistName": "Soft Mist",
+    "themeMistDesc": "Calm cool slate tuned for Windows 11 desktop backgrounds.",
+    "themeObsidianName": "Machined Obsidian",
+    "themeObsidianDesc": "Deep LCH warm graphite studio dark mode.",
+    "shortcutHintsLabel": "Show keyboard shortcut hints",
+    "shortcutHintsDesc": "Display keycap hints next to actions. Kept off by default for a cleaner view.",
+    "technicalDetailsLabel": "Technical details",
+    "technicalDetailsToggleLabel": "Expand technical details by default",
+    "technicalDetailsToggleDesc": "Automatically expand diagnostic codes, file hashes, and process details.",
     "korean": "한국어",
     "english": "English",
     "viewSetupGuide": "View Setup Guide",
@@ -751,7 +770,7 @@
     "piiBasic": "Basic - Email, Phone numbers",
     "piiStandard": "Standard - + Credit cards, SSN",
     "piiStrict": "Strict - + API keys, IPs, Paths",
-    "piiDesc": "Mask personal information in collected data",
+    "piiDesc": "Masks personal information before saving. Screens whose text was not checked are saved too small to read.",
     "excludedApps": "Excluded Apps (comma separated)",
     "excludedAppsRetroactiveNote": "Adding an app here also deletes any history already recorded for it — screenshots, events, and derived AI summaries and embeddings — not just future captures.",
     "excludedAppsPlaceholder": "1Password, Discord, Slack",
@@ -956,7 +975,12 @@
       "acpDiscoveryFailed": "Could not discover ACP CLI options. Verify `agy` is installed and accessible.",
       "acpNoModels": "No models were advertised by the CLI.",
       "acpMode": "Execution Mode",
-      "acpThoughtLevel": "Thinking Level"
+      "acpThoughtLevel": "Thinking Level",
+      "acpModeKeepsAsking": "Only modes that still ask before the CLI edits files or runs commands are offered.",
+      "ollamaFindingModels": "Looking for models installed in Ollama…",
+      "ollamaNoModels": "Ollama has no models yet. Run `ollama pull {{model}}`, then look again.",
+      "ollamaUnreachable": "Could not reach Ollama on localhost:11434. Start Ollama and look again, or type a model name.",
+      "ollamaFindAgain": "Look again"
     },
     "audio": {
       "title": "Audio & Speech-to-Text",
@@ -1214,7 +1238,7 @@
     "deleteAllDesc": "Permanently delete all collected data. This cannot be undone.",
     "deleteAllButton": "Delete All Data",
     "dataInfoTitle": "Data Collection Info",
-    "dataInfo1": "All data is stored only on your local computer and never sent externally",
+    "dataInfo1": "Records are stored on this computer and leave it only through connections that are turned on",
     "dataInfo2": "Sensitive information in screenshots (emails, credit card numbers) is automatically masked",
     "dataInfo3": "Setting a retention period will automatically delete old data",
     "dataInfo4": "You can view and delete collected data from this page at any time",
@@ -1434,7 +1458,11 @@
     "enter": "Confirm Selection",
     "closeHint": "Press Esc to close",
     "toggleSidebar": "Toggle Sidebar",
-    "commandPalette": "Command Palette"
+    "commandPalette": "Command Palette",
+    "closeToTray": "Close to tray",
+    "quickSettings": "Open Quick Settings",
+    "taskDrawer": "Toggle Background Tasks",
+    "jumpHubs": "Switch Workspace Hub (1-4)"
   },
   "heatmap": {
     "title": "Activity Heatmap",
@@ -1562,6 +1590,7 @@
   "backup": {
     "title": "Backup / Restore",
     "description": "Backup and restore your settings and data as a JSON file.",
+    "scope": "Screen images are not included. Frame metadata keeps each capture's time, app name, window title and recognized text, and personal information in titles and text is masked.",
     "includeData": "Data to include",
     "settings": "Settings",
     "tags": "Tags",
@@ -2000,7 +2029,10 @@
         "providerError": "The provider did not complete a reply. Check the API key and model, then try again.",
         "timeout": "The provider did not reply within 30 seconds. Try again.",
         "failed": "Maekon could not run the check. Try again."
-      }
+      },
+      "restartAction": "Restart Maekon",
+      "restartSaveFirst": "Save your changes first. Restarting would discard them.",
+      "restartFailed": "Maekon couldn't restart. Quit it from the menu bar or system tray, then open it again."
     }
   },
   "settingsOAuth": {
@@ -2084,7 +2116,9 @@
     }
   },
   "summaryProvenance": {
-    "digest": { "heuristic": "Heuristic digest" },
+    "digest": {
+      "heuristic": "Heuristic digest"
+    },
     "aiSegmentSummary": "AI segment summary",
     "aiSegmentUnavailable": "AI segment summary unavailable",
     "aiDailyNarrative": "AI daily narrative",
@@ -2752,10 +2786,10 @@
       "saving": "Saving the provider…",
       "saveFailed": "Couldn't save the provider",
       "restartTitle": "Restart Maekon to finish connecting",
-      "restartDesc": "The provider is saved and takes effect after a restart. Quit Maekon and open it again; setup picks up at this step so you can check the key.",
+      "restartDesc": "The provider is saved and takes effect after a restart. Maekon closes and opens again on its own; setup picks up at this step so you can check the key.",
       "savedProvider": "Saved provider: {{name}}",
-      "quitButton": "Quit Maekon",
-      "quitFailed": "Maekon couldn't quit. Quit it from the menu bar or system tray, then open it again.",
+      "restartButton": "Restart Maekon",
+      "restartFailed": "Maekon couldn't restart. Quit it from the menu bar or system tray, then open it again.",
       "restartLater": "Restart later",
       "changeProvider": "Choose a different provider",
       "blockedTitle": "AI can't be used yet",
@@ -3474,7 +3508,7 @@
   },
   "reauth": {
     "title": "Verify it's you",
-    "description": "Re-authenticate to view your capture history.",
+    "description": "Your past screen history is safely locked while you're away.",
     "reason": "View your capture history",
     "useBiometric": "Unlock with {{kind}}",
     "biometricGeneric": "biometrics",
@@ -3490,7 +3524,11 @@
     "errors": {
       "cancelled": "Authentication was cancelled.",
       "biometricUnavailable": "Biometric authentication is unavailable. Enter your PIN instead.",
-      "failed": "Authentication failed. Please try again."
+      "failed": "Authentication failed. Please try again.",
+      "required": "Confirm it's you first, then try again.",
+      "wrongPin": "That PIN is not correct.",
+      "pinLockedSeconds": "Too many wrong PINs. Try again in {{seconds}} sec.",
+      "pinLockedMinutes": "Too many wrong PINs. Try again in {{minutes}} min."
     },
     "settings": {
       "sectionTitle": "Capture history re-authentication",
@@ -3511,11 +3549,18 @@
       "pinTooShort": "PIN must be at least 4 characters.",
       "pinSaved": "PIN saved.",
       "pinRemoved": "PIN removed.",
+      "confirmTitle": "Confirm it's you",
+      "confirmDescription": "Confirm it's you before changing how your capture history is protected.",
+      "confirmReason": "Change how your capture history is protected",
       "save": "Save",
       "cancel": "Cancel",
       "biometricAvailable": "{{kind}} is available on this device.",
       "biometricUnavailable": "Biometric authentication is not available on this device; use a PIN."
-    }
+    },
+    "vaultBadge": "Personal vault locked",
+    "vaultReassurance": "Prevents anyone nearby from viewing your past screens while you step away. Everything stays on this PC.",
+    "unlockedStatus": "History unlocked · Locks itself within {{minutes}} min if you step away",
+    "lockNow": "Lock now"
   },
   "durableTasks": {
     "loading": "Loading tasks…",
@@ -3681,7 +3726,10 @@
     "description": "Review and edit a synthetic assignment draft locally, then open it in your mail app for a final human decision.",
     "providerZero": "Loading, editing, and saving never call an email provider. Only the explicit review action asks the OS to open a compose window; Maekon never sends.",
     "externalBadge": "external synthetic contact",
-    "source": { "title": "Load from a confirmed assignment", "receipt": "Assignment receipt ID" },
+    "source": {
+      "title": "Load from a confirmed assignment",
+      "receipt": "Assignment receipt ID"
+    },
     "fields": {
       "organization": "External organization",
       "contact": "External contact",
@@ -3728,8 +3776,14 @@
       "title": "Native file boundary",
       "body": "Maekon resolves the organization, mapping, and assignment on the server. Native dialogs choose the input template and output file; the WebView never supplies paths or a bearer token."
     },
-    "source": { "title": "Confirmed assignment", "receipt": "Assignment receipt ID" },
-    "actions": { "generate": "Choose template and create draft", "running": "Preparing…" },
+    "source": {
+      "title": "Confirmed assignment",
+      "receipt": "Assignment receipt ID"
+    },
+    "actions": {
+      "generate": "Choose template and create draft",
+      "running": "Preparing…"
+    },
     "states": {
       "running": {
         "title": "Preparing the synthetic draft",
@@ -3759,7 +3813,10 @@
         "title": "No file created",
         "body": "The native picker was cancelled. No output artifact or receipt was created."
       },
-      "rejected": { "title": "Server gate rejected the draft", "body": "No workbook was written. Reason: {{reason}}" },
+      "rejected": {
+        "title": "Server gate rejected the draft",
+        "body": "No workbook was written. Reason: {{reason}}"
+      },
       "headerDrift": {
         "title": "Template header changed",
         "body": "No output workbook was written. First mismatching column: {{column}}"
@@ -3976,5 +4033,174 @@
   "agent": {
     "approvalTitle": "Agent Action Approval",
     "approvalTitleWithProvider": "{{provider}} Approval"
+  },
+  "luminaShell": {
+    "hubNavLabel": "Workspace hubs",
+    "hubCommandPrefix": "Hub",
+    "backToWorkspace": "Back to workspace",
+    "showShortcutHintsToggle": "Show shortcut hints on buttons",
+    "quickSettingsTitle": "Quick Settings",
+    "quickSettingsSubtitle": "Adjust preferences without leaving your current screen.",
+    "quickSettingsShortcut": "Quick Settings ({{key}},)",
+    "quickSettingsSearch": "Filter categories...",
+    "quickSettingsSavedState": "All changes saved",
+    "openFullSettings": "Open full settings",
+    "statusBarTasks": "Tasks",
+    "taskDrawerTitle": "Background tasks",
+    "taskDrawerClearCompleted": "Clear finished",
+    "taskDrawerEmptyTitle": "No background tasks running",
+    "taskDrawerEmptyHint": "Exports, diagnostics, and sync jobs appear here without blocking your screen.",
+    "taskStatusRunning": "Running",
+    "taskStatusCompleted": "Completed",
+    "taskStatusFailed": "Attention needed",
+    "hubs": {
+      "now": {
+        "label": "Today",
+        "subtitle": "Today's summary, focus, tasks, and coaching",
+        "tabs": {
+          "overview": "Summary",
+          "focus": "Focus",
+          "tasks": "Tasks",
+          "coaching": "Coaching",
+          "reports": "Reports"
+        }
+      },
+      "memory": {
+        "label": "Memory",
+        "subtitle": "Timeline, instant search, replay, and AI Q&A",
+        "tabs": {
+          "timeline": "Timeline",
+          "search": "Search",
+          "replay": "Replay",
+          "chat": "Ask AI"
+        }
+      },
+      "automate": {
+        "label": "Automate",
+        "subtitle": "Repeated work helpers, playbooks, and document drafts",
+        "tabs": {
+          "automation": "Rules",
+          "playbooks": "Playbooks",
+          "recalibration": "Activity Tuning",
+          "drafts": "Document Drafts"
+        }
+      },
+      "shield": {
+        "label": "Shield",
+        "subtitle": "Local data controls, outbound ledger, audit, and app health",
+        "tabs": {
+          "privacy": "Data Protection",
+          "egress": "Outbound Log",
+          "audit": "Audit & Policy",
+          "system": "Updates & Support"
+        }
+      }
+    },
+    "statusBarJobs": "Jobs",
+    "statusBarJobsHint": "Background jobs (Ctrl+J)",
+    "jobOpenExport": "Open Backup",
+    "jobOpenDraft": "Open Draft",
+    "jobOpenUpdates": "Open Updates",
+    "jobBackupRunning": "Creating local backup archive",
+    "jobBackupCompleted": "Local backup downloaded",
+    "jobBackupFailed": "Local backup failed",
+    "jobRestoreRunning": "Restoring backup archive",
+    "jobRestoreCompleted": "Backup archive restored",
+    "jobRestoreFailed": "Backup restore failed",
+    "jobExportRunning": "Exporting full portability archive",
+    "jobExportCompleted": "Full data archive exported",
+    "jobExportFailed": "Full data export failed",
+    "jobWbsRunning": "Generating WBS workbook draft",
+    "jobWbsCompleted": "WBS workbook draft ready",
+    "jobWbsFailed": "WBS workbook draft failed",
+    "jobUpdateRunning": "Checking & applying update",
+    "jobUpdateCompleted": "Update check completed",
+    "jobUpdateFailed": "Update action failed"
+  },
+  "luminaOverlay": {
+    "handoffBannerLabel": "Continued from desktop whisper",
+    "handoffBadge": "Continued from desktop suggestion",
+    "handoffCopyDraft": "Copy draft",
+    "handoffCopied": "Copied",
+    "handoffDraftLabel": "Editable suggestion draft",
+    "showInlinePreview": "Preview & refine note",
+    "hideInlinePreview": "Hide inline preview",
+    "inlineEditorLabel": "Edit suggestion note",
+    "inlineDiffModified": "Modified locally",
+    "inlineDiffOriginal": "Original suggestion",
+    "refineInStudio": "Open in Studio",
+    "whisperPeekMode": "Minimize to Whisper Peek",
+    "whisperExpand": "Expand suggestions",
+    "whisperExpandShort": "View",
+    "whisperPeekReady": "{{count}} suggestion ready when you are",
+    "undoReceiptAccepted": "Accepted · {{seconds}}s left",
+    "undoReceiptSnoozed": "Snoozed · {{seconds}}s left",
+    "undoAction": "Undo",
+    "toastUndone": "Action undone",
+    "confirmPlainSummary": "Allow Maekon to run \"{{process}}\" on this device?",
+    "confirmSafetyHint": "Nothing runs until you approve. Press Esc anytime to cancel safely.",
+    "confirmTechnicalArgs": "Command details ({{count}})",
+    "haloPrivacyTitle": "Privacy & pause controls",
+    "haloPrivacyAssurance": "Sensitive windows and passwords stay local and protected.",
+    "haloPause30m": "Pause 30m",
+    "haloResumeNow": "Resume now",
+    "haloResumeSoon": "Resuming in {{seconds}}s",
+    "haloExtend30m": "+30m",
+    "haloOpenPrivacy": "Exclusion rules",
+    "handoffContinueInChat": "Continue in AI Chat"
+  },
+  "luminaHubs": {
+    "autoStash": {
+      "bannerTitle": "Continue your saved draft",
+      "bannerDescription": "Your in-progress edits were automatically stashed on this PC so nothing gets lost.",
+      "countBadge": "{{count}} stashed",
+      "kindEmail": "Email draft",
+      "kindWbs": "Excel draft",
+      "resumeAction": "Resume draft",
+      "dismissAria": "Dismiss stashed draft",
+      "restoredNotice": "Restored your unsaved draft edits. Review and click Save before opening in your mail app.",
+      "savedPill": "Auto-stashed locally"
+    },
+    "shield": {
+      "zeroUploadHeadline": "Zero bytes sent outside this PC in the selected period.",
+      "activeHeadline": "Sensitive apps skipped {{captureBlocked}} times · Blocked {{blocked}} · Approved transfers {{uploaded}} ({{bytes}})",
+      "plainReassurance": "Actual screen contents and personal text are never recorded in this transfer log.",
+      "guardActiveBadge": "Local privacy gate active",
+      "technicalSummary": "Ledger verification metadata",
+      "chainPlainHint": "Checks that your local protection history has never been altered or tampered with.",
+      "chainTechnicalSummary": "Cryptographic verification spec",
+      "metaRange": "Range preset: {{value}}",
+      "metaRecords": "Ledger records: {{count}}",
+      "metaDestinations": "Unique destinations: {{count}}",
+      "metaVerifiedCount": "Verified entries: {{count}}",
+      "metaLegacyCount": "Legacy unchained entries: {{count}}"
+    },
+    "drafts": {
+      "emailTechnicalSummary": "Draft verification details",
+      "wbsPlainSummary": "Workbook saved to your chosen folder ({{rows}} rows verified).",
+      "wbsTechnicalSummary": "Verification hashes & receipt details",
+      "quoteTechnicalSummary": "File hashes & cell coordinates",
+      "metaDraftId": "Draft ID: {{value}}",
+      "metaRevision": "Revision: {{value}}",
+      "metaDraftHash": "Draft SHA-256: {{value}}",
+      "metaAssignmentHash": "Assignment SHA-256: {{value}}"
+    }
+  },
+  "luminaOnboarding": {
+    "stageAtmosphere": "Step 1 of 3 · Choose your screen feel",
+    "stageTrustAndAi": "Step 2 of 3 · Privacy & optional AI",
+    "stageHaloGuide": "Step 3 of 3 · Where to find Maekon",
+    "themePickerLabel": "Pick a comfortable studio theme (you can change this anytime)",
+    "haloGuideTitle": "Closing the window keeps Maekon quietly on standby",
+    "haloGuideBody": "When you press Close (✕), Maekon shrinks to the bottom-center Halo bar and system tray so your spreadsheet or document stays uncluttered.",
+    "haloPillPreview": "Active · Pause 30m",
+    "haloStudioWindow": "Maekon Studio",
+    "haloTrayBadge": "Tray",
+    "haloPreviewWindow": "Preview window",
+    "haloPreviewShrink": "Preview shrink to Halo bar",
+    "firstCloseToast": "Maekon is still helping quietly from this bottom Halo bar and the system tray.",
+    "snapBottomNavAria": "Compact workspace navigation",
+    "firstCloseReopen": "Reopen Studio",
+    "firstCloseDismiss": "Got it"
   }
 }

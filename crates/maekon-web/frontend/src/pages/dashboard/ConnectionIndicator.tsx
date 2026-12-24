@@ -1,6 +1,9 @@
 /**
  * Realtime stream status dot, shared by the Dashboard header and the System
  * Metrics page (#13735 moved the realtime card there).
+ *
+ * The dot stays still. An endless animation makes the web view repaint all day, about 9% of a
+ * CPU core on Windows, and it goes on while the window is hidden in the tray.
  */
 
 import { useTranslation } from 'react-i18next'
@@ -21,7 +24,7 @@ export default function ConnectionIndicator({ status }: { status: ConnectionStat
 
   return (
     <div className={cn('flex items-center space-x-2', typography.body)}>
-      <span className={cn('h-2 w-2 rounded-full', config.color, status === 'connected' && 'animate-pulse')} />
+      <span className={cn('h-2 w-2 rounded-full', config.color)} />
       <span className={colors.text.secondary}>{t(config.textKey)}</span>
     </div>
   )

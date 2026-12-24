@@ -21,11 +21,13 @@ mod egress_policy;
 /// Called after `run_analysis_tick()` each cycle when `gui_intelligence.enabled`.
 pub(crate) mod gui_pipeline;
 pub(crate) mod heatmap;
+pub(crate) mod host_backpressure;
 pub(crate) mod loops;
 pub(crate) mod required_deps;
 pub(crate) mod schedule;
 pub(crate) mod shared_regime_state;
 pub(crate) mod trigger_state;
+pub(crate) mod worker_qos;
 
 // ── Public re-exports (external API) ────────────────────────────────────────
 pub use config::SchedulerConfig;
@@ -34,8 +36,11 @@ pub use required_deps::SchedulerRequiredDeps;
 // port); re-exported here so existing `crate::scheduler::SchedulerStorage`
 // call sites are unaffected.
 pub use maekon_core::ports::scheduler_storage::SchedulerStorage;
+pub use schedule::activity_events_permitted_now;
 pub use schedule::audio_capture_permitted_now;
 pub use schedule::capture_permitted_now;
+pub use schedule::foreground_activity_permitted_now;
+pub use schedule::heavy_capture_permitted_now;
 pub use schedule::set_battery_saver_active_for_scheduler;
 #[cfg(feature = "server")]
 pub(crate) use schedule::tracking_schedule_allows_capture;
@@ -178,6 +183,11 @@ pub struct Scheduler {
     /// Instance Sharing guardrail — no second handle). `None` in builds that do
     /// not wire the calibration store.
     pub(super) calibration_reader: Option<Arc<dyn CalibrationReader>>,
+    /// #13680: optional runtime override for the OS screen-change region
+    /// source. Production leaves this `None` and resolves the shared
+    /// `LiveCaptureAuthority` from `frame_storage` with `shared_desktop_observer`.
+    pub(in crate::scheduler) screen_change_runtime:
+        Option<Arc<loops::monitor_phases::ScreenChangeRuntime>>,
 }
 
 // ── Builder methods ──────────────────────────────────────────────────────────
@@ -262,6 +272,7 @@ impl Scheduler {
             regime_storage: None,
             regime_manager_arc: None,
             calibration_reader: None,
+            screen_change_runtime: None,
         }
     }
 
@@ -552,6 +563,32 @@ impl Scheduler {
     ) -> Self {
         self.shared_regime = Some(regime);
         self
+    }
+
+    #[cfg(test)]
+    pub(in crate::scheduler) fn with_screen_change_runtime(
+        mut self,
+        runtime: Arc<loops::monitor_phases::ScreenChangeRuntime>,
+    ) -> Self {
+        self.screen_change_runtime = Some(runtime);
+        self
+    }
+
+    /// Resolve the screen-change runtime for the monitor loop: use an explicit
+    /// override when provided, otherwise share the composition root's
+    /// `LiveCaptureAuthority` (from `frame_storage`) and `DesktopObserver`.
+    pub(in crate::scheduler) fn resolve_screen_change_runtime(
+        &self,
+    ) -> Option<Arc<loops::monitor_phases::ScreenChangeRuntime>> {
+        self.screen_change_runtime.clone().or_else(|| {
+            let authority = self.frame_storage.as_ref()?.capture_authority()?;
+            Some(Arc::new(
+                loops::monitor_phases::ScreenChangeRuntime::default_platform(
+                    authority,
+                    crate::capture_services::shared_desktop_observer(),
+                ),
+            ))
+        })
     }
 
     // --- Session management ---

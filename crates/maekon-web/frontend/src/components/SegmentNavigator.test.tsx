@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { describe, expect, it, vi } from 'vitest'
@@ -98,5 +100,50 @@ describe('SegmentNavigator (#9812)', () => {
     // `Code` appears in the legend once; the band `sr-only` labels account for
     // the rest, so count only the legend occurrences.
     expect(screen.getAllByText('Code')).toHaveLength(3)
+  })
+
+  it('uses a semantic CSS token defined across all 4 themes for privacy-gap hatching (never undefined --ring)', () => {
+    const withGap: AppSegment[] = [
+      { app_name: 'Code', start: '2026-08-01T09:00:00Z', end: '2026-08-01T09:15:00Z', color: '#3b82f6' },
+      // 15-minute gap (>= 2 min threshold) renders both gap overlay and legend swatch
+      { app_name: 'Chrome', start: '2026-08-01T09:30:00Z', end: '2026-08-01T09:45:00Z', color: '#ef4444' },
+    ]
+    renderWithProviders(<SegmentNavigator segments={withGap} selectedStart={null} onSelect={vi.fn()} />)
+
+    const gap = screen.getByTestId('segment-privacy-gap')
+    const legend = screen.getByTestId('segment-privacy-legend')
+    const swatch = legend.querySelector('span[aria-hidden="true"]') as HTMLElement
+
+    expect(gap.style.backgroundImage).toContain('repeating-linear-gradient')
+    expect(gap.style.backgroundImage).toContain('rgb(var(--')
+    expect(gap.style.backgroundImage).not.toContain('--ring')
+    expect(swatch.style.backgroundImage).toContain('rgb(var(--')
+    expect(swatch.style.backgroundImage).not.toContain('--ring')
+
+    // Regression guard: every CSS var referenced in SegmentNavigator.tsx must exist
+    // in index.css (:root + .dark) and all 4 studio themes in lumina-tokens.css.
+    const componentSource = readFileSync(resolve(__dirname, 'SegmentNavigator.tsx'), 'utf8')
+    const referencedVars = Array.from(componentSource.matchAll(/var\((--[a-zA-Z0-9-]+)\)/g), (m) => m[1])
+    expect(referencedVars.length).toBeGreaterThan(0)
+    expect(referencedVars).not.toContain('--ring')
+
+    const luminaTokensCss = readFileSync(resolve(__dirname, '../styles/lumina-tokens.css'), 'utf8')
+    const themeBlocks = [
+      { name: 'warm', marker: ':root[data-theme="warm"]' },
+      { name: 'daylight', marker: ':root[data-theme="daylight"]' },
+      { name: 'mist', marker: ':root[data-theme="mist"]' },
+      { name: 'obsidian', marker: ':root[data-theme="obsidian"]' },
+    ]
+
+    for (const { name, marker } of themeBlocks) {
+      const start = luminaTokensCss.indexOf(marker)
+      expect(start, `theme block ${name} exists`).toBeGreaterThanOrEqual(0)
+      const braceStart = luminaTokensCss.indexOf('{', start)
+      const braceEnd = luminaTokensCss.indexOf('}', braceStart)
+      const block = luminaTokensCss.slice(braceStart, braceEnd)
+      for (const cssVar of new Set(referencedVars)) {
+        expect(block, `${cssVar} must be defined in ${name} theme`).toContain(`${cssVar}:`)
+      }
+    }
   })
 })

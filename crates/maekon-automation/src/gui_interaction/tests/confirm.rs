@@ -297,3 +297,39 @@ fn build_actions_type_text_rejects_empty_text() {
         "empty text must produce BadRequest, got: {err:?}"
     );
 }
+
+#[tokio::test]
+async fn prepare_execution_rejects_foreign_or_price_write_ticket_schema_version() {
+    let scene = make_scene(vec![make_element("el-1", "Save", 0.9)]);
+    let (service, _) = make_service(scene, make_focus());
+    let (sid, token) = create_and_highlight(&service).await;
+
+    let mut ticket = service
+        .confirm_candidate(
+            &sid,
+            &token,
+            GuiConfirmRequest {
+                candidate_id: "el-1".to_string(),
+                action: GuiActionRequest {
+                    action_type: GuiActionType::Click,
+                    text: None,
+                },
+                ticket_ttl_secs: None,
+            },
+        )
+        .await
+        .expect("confirm succeeds");
+
+    ticket.schema_version = maekon_core::models::gui::PRICE_WRITE_TICKET_SCHEMA_VERSION.to_string();
+    let err = match service
+        .prepare_execution(&sid, &token, GuiExecutionRequest { ticket })
+        .await
+    {
+        Err(err) => err,
+        Ok(_) => panic!("generic GUI V2 prepare_execution must reject price-write schema_version"),
+    };
+    assert!(
+        matches!(err, GuiInteractionError::TicketInvalid { .. }),
+        "expected TicketInvalid on schema_version mismatch, got: {err:?}"
+    );
+}

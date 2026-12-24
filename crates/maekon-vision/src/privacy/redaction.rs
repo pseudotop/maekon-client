@@ -46,13 +46,13 @@ pub fn mask_phone_numbers(text: &str) -> String {
         if i < covered_until {
             continue;
         }
-        // A dotted-quad IPv4 must not be masked as a phone now that '.' is a phone
-        // separator (#8041): copy it verbatim and skip so it survives at Standard
-        // (IP masking is Strict-only). Card (>=13 digits) already excludes IPv4.
+        // Skip IPv4 (#8041) and calendar dates (#14310) verbatim.
         if ch.is_ascii_digit() {
-            if let Some((ip_end, _)) = try_parse_ipv4(&chars, i, len) {
-                masked.extend(&chars[i..ip_end]);
-                covered_until = ip_end;
+            let skip = try_parse_ipv4(&chars, i, len).map(|p| p.0);
+            if let Some(end) = skip.or_else(|| super::detection::try_parse_calendar_date(&chars, i))
+            {
+                masked.extend(&chars[i..end]);
+                covered_until = end;
                 continue;
             }
         }
@@ -625,8 +625,9 @@ fn try_parse_iban(chars: &[char], start: usize, len: usize) -> Option<(usize, us
     if start + 15 > len {
         return None;
     }
-    // Must not be preceded by an alphanumeric char (avoid matching mid-word)
-    if start > 0 && chars[start - 1].is_alphanumeric() {
+    // Must not be preceded by an ASCII alphanumeric char (avoid matching mid-word).
+    // Korean text may touch the number, so other letters do not count.
+    if start > 0 && chars[start - 1].is_ascii_alphanumeric() {
         return None;
     }
     // First 2 chars: uppercase letters (country code)
@@ -676,43 +677,6 @@ fn try_parse_iban(chars: &[char], start: usize, len: usize) -> Option<(usize, us
     } else {
         None
     }
-}
-
-/// Mask passport numbers: a letter followed by 7-8 digits (common format across many countries).
-/// Only applied at Strict level due to high false positive risk.
-pub fn mask_passport(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
-    let chars: Vec<char> = text.chars().collect();
-    let len = chars.len();
-    let mut covered_until = 0;
-
-    for (i, &ch) in chars.iter().enumerate() {
-        if i < covered_until {
-            continue;
-        }
-        if ch.is_ascii_alphabetic() && i + 8 <= len {
-            // Must not be preceded by alphanumeric (avoid matching mid-word)
-            let preceded_by_alnum = i > 0 && chars[i - 1].is_alphanumeric();
-            if !preceded_by_alnum {
-                let mut j = i + 1;
-                let mut digit_count = 0;
-                while j < len && chars[j].is_ascii_digit() {
-                    digit_count += 1;
-                    j += 1;
-                }
-                // Must not be followed by alphanumeric
-                let followed_by_alnum = j < len && chars[j].is_alphanumeric();
-                if (7..=8).contains(&digit_count) && !followed_by_alnum {
-                    result.push_str("[PASSPORT]");
-                    covered_until = j;
-                    continue;
-                }
-            }
-        }
-        result.push(ch);
-    }
-
-    result
 }
 
 /// Replace OS-specific user-home path prefixes (`/Users/`, `/home/`, `C:\Users\`)

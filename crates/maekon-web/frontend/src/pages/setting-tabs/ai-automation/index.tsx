@@ -31,7 +31,11 @@ import {
 } from '../ai-automation-utils'
 import OAuthConnectionPanel from '../OAuthConnectionPanel'
 import { isProviderOAuthAccessMode } from '../oauth-panel-support'
-import ProviderWizard, { applyProviderWizardSelection, type ProviderDef } from '../ProviderWizard'
+import ProviderWizard, {
+  applyProviderWizardSelection,
+  type ProviderDef,
+  type ProviderWizardCliOptions,
+} from '../ProviderWizard'
 import ToggleRow from '../ToggleRow'
 import ChatHttpVerification from './ChatHttpVerification'
 import LlmEndpointConfig from './LlmEndpointConfig'
@@ -372,8 +376,8 @@ export default function AiAutomationTab() {
   const showSubprocessFields = (surface: ProviderSurfaceSpec | undefined): boolean =>
     surface?.execution_kind === 'subprocess_cli'
 
-  const handleProviderWizardSelect = (provider: ProviderDef, apiKey: string) => {
-    applyProviderWizardSelection(settingsForm, provider, apiKey)
+  const handleProviderWizardSelect = (provider: ProviderDef, apiKey: string, cliOptions?: ProviderWizardCliOptions) => {
+    applyProviderWizardSelection(settingsForm, provider, apiKey, cliOptions)
   }
 
   return (
@@ -842,6 +846,7 @@ export default function AiAutomationTab() {
               showDirectApiFields={showDirectApiFields(currentLlmSurface)}
               showManagedHttpFields={showManagedHttpFields(currentLlmSurface)}
               showSubprocessFields={showSubprocessFields(currentLlmSurface)}
+              onAcpSessionOptionChange={settingsForm.handleAcpSessionOptionChange}
             />
           )}
         </div>

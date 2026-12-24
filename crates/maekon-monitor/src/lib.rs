@@ -24,6 +24,7 @@ pub mod error;
 pub use error::MonitorError;
 
 pub mod activity;
+pub mod agent_fleet;
 pub mod capture_observer;
 pub mod clipboard;
 pub mod file_access;
@@ -31,20 +32,24 @@ pub mod file_access;
 // function compiles + unit-tests on every host; only platform-specific
 // coordinate collection is delegated to each OS module.
 pub mod foreground_fullscreen;
+pub mod front_window;
 // Shared running-flag + thread-handle + platform-wake skeleton for
 // `key_hook`/`mouse_hook` (#7727) -- private, reached crate-wide via
 // `crate::hook_lifecycle`, mirroring the `trusted_binary` mod pattern below.
 mod hook_lifecycle;
+pub mod host_pressure;
 pub mod idle;
 pub mod input_activity;
 pub mod input_detail;
 pub mod key_hook;
 pub mod keyboard_pattern;
+pub mod linux_pressure;
 pub mod mouse_hook;
 pub mod process;
 pub mod system;
 pub mod system_info;
 pub mod window_layout;
+pub mod windows_pressure;
 
 // Pure, cfg-free parsers for the Windows active-window FFI shim (#5120). Kept
 // un-gated so the logic is unit-testable on any OS, not only a Windows runner.

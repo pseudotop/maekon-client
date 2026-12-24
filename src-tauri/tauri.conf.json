@@ -17,7 +17,7 @@
         "title": "Maekon",
         "width": 1280,
         "height": 800,
-        "minWidth": 800,
+        "minWidth": 520,
         "minHeight": 600,
         "resizable": true,
         "center": true,

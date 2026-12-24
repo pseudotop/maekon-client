@@ -35,13 +35,19 @@
 //! [`resolver::resolve_activation`], which applies the same §10 trust gates the
 //! registry applies plus the skill-specific bounds below.
 
+#[cfg(test)]
+mod eligibility_tests;
+pub mod recommendation;
 mod resolver;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) mod tests_support;
 
-pub use resolver::{resolve_activation, SkillActivationRequest};
+pub use resolver::{
+    resolve_activation, resolve_eligibility, SkillActivationRequest, SkillEligibilityOutcome,
+    SkillEligibilityRequest,
+};
 
 use std::collections::BTreeMap;
 

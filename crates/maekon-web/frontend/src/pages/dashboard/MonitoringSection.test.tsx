@@ -115,6 +115,15 @@ describe('MonitoringSection as its own page (#13735)', () => {
     expect(screen.getByTestId('metric-card-events-value')).toHaveTextContent('56')
   })
 
+  // An endless animation makes the page repaint all day, even while the window is hidden in the tray.
+  it('shows nothing that keeps moving once it is connected and loaded', async () => {
+    const { container } = renderWithProviders(<MonitoringSection />)
+
+    expect(screen.getByText(i18n.t('dashboard.connected'))).toBeInTheDocument()
+    expect(screen.getByText(i18n.t('dashboard.realtimeMonitoring'))).toBeInTheDocument()
+    await waitFor(() => expect(container.querySelector('[class*="animate-"]')).toBeNull())
+  })
+
   it("reads today's summary for the capture counts", async () => {
     renderWithProviders(<MonitoringSection />)
     await waitFor(() => expect(fetchSummary).toHaveBeenCalledTimes(1))
