@@ -121,87 +121,6 @@ pub fn resolve_regime_label(regimes: &[Regime], regime_id: &str) -> Option<Strin
         .map(|r| r.name.clone().unwrap_or_else(|| r.auto_label.clone()))
 }
 
-#[cfg(test)]
-mod resolve_regime_label_tests {
-    use super::*;
-    use chrono::Utc;
-
-    fn make_regime(id: &str, name: Option<&str>, auto_label: &str, status: RegimeStatus) -> Regime {
-        Regime {
-            regime_id: id.to_string(),
-            name: name.map(String::from),
-            auto_label: auto_label.to_string(),
-            centroid: RegimeFeatures::default(),
-            optimal_params: TriggerParams::default(),
-            sample_count: 1,
-            first_seen: Utc::now(),
-            last_seen: Utc::now(),
-            status,
-        }
-    }
-
-    #[test]
-    fn prefers_name_over_auto_label() {
-        let regimes = vec![make_regime(
-            "regime-0",
-            Some("Deep Focus"),
-            "auto-label-0",
-            RegimeStatus::Active,
-        )];
-        assert_eq!(
-            resolve_regime_label(&regimes, "regime-0").as_deref(),
-            Some("Deep Focus")
-        );
-    }
-
-    #[test]
-    fn falls_back_to_auto_label_when_name_absent() {
-        let regimes = vec![make_regime(
-            "regime-0",
-            None,
-            "auto-label-0",
-            RegimeStatus::Active,
-        )];
-        assert_eq!(
-            resolve_regime_label(&regimes, "regime-0").as_deref(),
-            Some("auto-label-0")
-        );
-    }
-
-    #[test]
-    fn prefers_active_entry_over_stale_duplicate_id_inactive_entry() {
-        let regimes = vec![
-            make_regime(
-                "regime-0",
-                Some("Stale Name"),
-                "stale",
-                RegimeStatus::Inactive,
-            ),
-            make_regime(
-                "regime-0",
-                Some("Fresh Name"),
-                "fresh",
-                RegimeStatus::Active,
-            ),
-        ];
-        assert_eq!(
-            resolve_regime_label(&regimes, "regime-0").as_deref(),
-            Some("Fresh Name")
-        );
-    }
-
-    #[test]
-    fn unknown_id_returns_none_rather_than_leaking_opaque_id() {
-        let regimes = vec![make_regime(
-            "regime-0",
-            Some("Deep Focus"),
-            "auto-label-0",
-            RegimeStatus::Active,
-        )];
-        assert_eq!(resolve_regime_label(&regimes, "regime-9"), None);
-    }
-}
-
 // ---------------------------------------------------------------------------
 // RegimeNotification — regime transition events
 // ---------------------------------------------------------------------------
@@ -288,5 +207,86 @@ pub fn hydrate_regime_manager_state_json(
         })
     } else {
         serde_json::from_str::<RegimeManagerPolicySnapshot>(trimmed)
+    }
+}
+
+#[cfg(test)]
+mod resolve_regime_label_tests {
+    use super::*;
+    use chrono::Utc;
+
+    fn make_regime(id: &str, name: Option<&str>, auto_label: &str, status: RegimeStatus) -> Regime {
+        Regime {
+            regime_id: id.to_string(),
+            name: name.map(String::from),
+            auto_label: auto_label.to_string(),
+            centroid: RegimeFeatures::default(),
+            optimal_params: TriggerParams::default(),
+            sample_count: 1,
+            first_seen: Utc::now(),
+            last_seen: Utc::now(),
+            status,
+        }
+    }
+
+    #[test]
+    fn prefers_name_over_auto_label() {
+        let regimes = vec![make_regime(
+            "regime-0",
+            Some("Deep Focus"),
+            "auto-label-0",
+            RegimeStatus::Active,
+        )];
+        assert_eq!(
+            resolve_regime_label(&regimes, "regime-0").as_deref(),
+            Some("Deep Focus")
+        );
+    }
+
+    #[test]
+    fn falls_back_to_auto_label_when_name_absent() {
+        let regimes = vec![make_regime(
+            "regime-0",
+            None,
+            "auto-label-0",
+            RegimeStatus::Active,
+        )];
+        assert_eq!(
+            resolve_regime_label(&regimes, "regime-0").as_deref(),
+            Some("auto-label-0")
+        );
+    }
+
+    #[test]
+    fn prefers_active_entry_over_stale_duplicate_id_inactive_entry() {
+        let regimes = vec![
+            make_regime(
+                "regime-0",
+                Some("Stale Name"),
+                "stale",
+                RegimeStatus::Inactive,
+            ),
+            make_regime(
+                "regime-0",
+                Some("Fresh Name"),
+                "fresh",
+                RegimeStatus::Active,
+            ),
+        ];
+        assert_eq!(
+            resolve_regime_label(&regimes, "regime-0").as_deref(),
+            Some("Fresh Name")
+        );
+    }
+
+    #[test]
+    fn unknown_id_returns_none_rather_than_leaking_opaque_id() {
+        let regimes = vec![make_regime(
+            "regime-0",
+            Some("Deep Focus"),
+            "auto-label-0",
+            RegimeStatus::Active,
+        )];
+        assert_eq!(resolve_regime_label(&regimes, "regime-9"), None);
     }
 }

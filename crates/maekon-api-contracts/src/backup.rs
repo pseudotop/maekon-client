@@ -106,6 +106,32 @@ pub struct BackupArchive {
     pub frames: Option<Vec<FrameBackup>>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct RestoreResult {
+    pub success: bool,
+    pub restored: RestoredCounts,
+    pub errors: Vec<String>,
+    /// Things the caller should know that are NOT failures (#9714).
+    ///
+    /// Kept separate from `errors` because `success` is `errors.is_empty()`:
+    /// an archive that references frames this device no longer has is
+    /// data-hygiene noise, not a failed restore. Frame deletion does not clean
+    /// up `frame_tags` (#9721), so orphan relations are the steady state on any
+    /// device that has run retention — folding them into `errors` would report
+    /// `success: false` for essentially every real install.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct RestoredCounts {
+    pub settings: bool,
+    pub tags: u64,
+    pub frame_tags: u64,
+    pub events: u64,
+    pub frames: u64,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,30 +197,4 @@ mod tests {
         let decoded: BackupIncludes = serde_json::from_str(&json).unwrap();
         assert_eq!(original, decoded);
     }
-}
-
-#[derive(Debug, Serialize)]
-pub struct RestoreResult {
-    pub success: bool,
-    pub restored: RestoredCounts,
-    pub errors: Vec<String>,
-    /// Things the caller should know that are NOT failures (#9714).
-    ///
-    /// Kept separate from `errors` because `success` is `errors.is_empty()`:
-    /// an archive that references frames this device no longer has is
-    /// data-hygiene noise, not a failed restore. Frame deletion does not clean
-    /// up `frame_tags` (#9721), so orphan relations are the steady state on any
-    /// device that has run retention — folding them into `errors` would report
-    /// `success: false` for essentially every real install.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub notes: Vec<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct RestoredCounts {
-    pub settings: bool,
-    pub tags: u64,
-    pub frame_tags: u64,
-    pub events: u64,
-    pub frames: u64,
 }
