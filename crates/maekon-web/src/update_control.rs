@@ -5,6 +5,47 @@ pub use maekon_api_contracts::update::{
 use std::sync::Arc;
 use tokio::sync::{broadcast, mpsc, RwLock};
 
+#[derive(Clone)]
+pub struct UpdateControl {
+    pub state: Arc<RwLock<UpdateStatus>>,
+    pub action_tx: mpsc::UnboundedSender<UpdateAction>,
+    pub event_tx: broadcast::Sender<UpdateStatus>,
+}
+
+impl UpdateControl {
+    pub fn new(action_tx: mpsc::UnboundedSender<UpdateAction>, initial: UpdateStatus) -> Self {
+        let (event_tx, _) = broadcast::channel(64);
+        Self {
+            state: Arc::new(RwLock::new(initial)),
+            action_tx,
+            event_tx,
+        }
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<UpdateStatus> {
+        self.event_tx.subscribe()
+    }
+
+    /// Phase 4 D11: transition the status to `RolledBack` with the provided
+    /// RollbackInfo. Acquires the state lock, replaces phase + rollback
+    /// fields, touches the revision, and broadcasts the new status.
+    ///
+    /// Returns the updated `UpdateStatus`. Callers that need to also inspect
+    /// what changed can use the return value directly; subscribers receive
+    /// it via the broadcast channel.
+    pub async fn set_rolled_back(&self, info: RollbackInfo) -> UpdateStatus {
+        let mut guard = self.state.write().await;
+        guard.phase = UpdatePhase::RolledBack;
+        guard.rollback = Some(info);
+        guard.message = Some("Previous install reverted after repeated startup failures".into());
+        guard.touch();
+        let snapshot = guard.clone();
+        drop(guard);
+        let _ = self.event_tx.send(snapshot.clone());
+        snapshot
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,46 +91,5 @@ mod tests {
             broadcast.rollback.as_ref().unwrap().from_version,
             "0.5.0-rc.1"
         );
-    }
-}
-
-#[derive(Clone)]
-pub struct UpdateControl {
-    pub state: Arc<RwLock<UpdateStatus>>,
-    pub action_tx: mpsc::UnboundedSender<UpdateAction>,
-    pub event_tx: broadcast::Sender<UpdateStatus>,
-}
-
-impl UpdateControl {
-    pub fn new(action_tx: mpsc::UnboundedSender<UpdateAction>, initial: UpdateStatus) -> Self {
-        let (event_tx, _) = broadcast::channel(64);
-        Self {
-            state: Arc::new(RwLock::new(initial)),
-            action_tx,
-            event_tx,
-        }
-    }
-
-    pub fn subscribe(&self) -> broadcast::Receiver<UpdateStatus> {
-        self.event_tx.subscribe()
-    }
-
-    /// Phase 4 D11: transition the status to `RolledBack` with the provided
-    /// RollbackInfo. Acquires the state lock, replaces phase + rollback
-    /// fields, touches the revision, and broadcasts the new status.
-    ///
-    /// Returns the updated `UpdateStatus`. Callers that need to also inspect
-    /// what changed can use the return value directly; subscribers receive
-    /// it via the broadcast channel.
-    pub async fn set_rolled_back(&self, info: RollbackInfo) -> UpdateStatus {
-        let mut guard = self.state.write().await;
-        guard.phase = UpdatePhase::RolledBack;
-        guard.rollback = Some(info);
-        guard.message = Some("Previous install reverted after repeated startup failures".into());
-        guard.touch();
-        let snapshot = guard.clone();
-        drop(guard);
-        let _ = self.event_tx.send(snapshot.clone());
-        snapshot
     }
 }

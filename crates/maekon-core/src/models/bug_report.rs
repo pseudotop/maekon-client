@@ -36,6 +36,15 @@ impl std::fmt::Display for BugId {
     }
 }
 
+/// Runtime log snapshot for bug report inclusion.
+#[derive(Debug, Clone)]
+pub struct RuntimeLogSnapshot {
+    pub log_dir: String,
+    pub log_file: Option<String>,
+    pub line_count: usize,
+    pub recent_text: String,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,13 +135,4 @@ mod tests {
         let id = BugId::new("BUG-a1b2c3d4e5f6".to_string()).unwrap();
         assert_eq!(format!("{id}"), "BUG-a1b2c3d4e5f6");
     }
-}
-
-/// Runtime log snapshot for bug report inclusion.
-#[derive(Debug, Clone)]
-pub struct RuntimeLogSnapshot {
-    pub log_dir: String,
-    pub log_file: Option<String>,
-    pub line_count: usize,
-    pub recent_text: String,
 }
